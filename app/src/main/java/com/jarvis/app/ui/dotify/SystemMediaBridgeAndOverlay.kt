@@ -5,6 +5,7 @@ import android.media.session.MediaSessionManager
 import android.view.KeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,7 +55,8 @@ data class DotifyMediaState(
     val isLiked: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
-    val packageName: String = ""
+    val packageName: String = "",
+    val nextTrackHint: String = ""
 )
 
 class SystemMediaBridge(private val context: Context) {
@@ -118,6 +120,7 @@ fun GlassMiniPlayerPill(
     borderColor: Color,
     onTogglePlay: () -> Unit,
     onToggleLike: () -> Unit,
+    onExpandClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     if (state.title.isBlank()) return
@@ -130,6 +133,7 @@ fun GlassMiniPlayerPill(
             .clip(shape)
             .background(glassBg)
             .border(1.dp, borderColor, shape)
+            .clickable { onExpandClick() }
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
