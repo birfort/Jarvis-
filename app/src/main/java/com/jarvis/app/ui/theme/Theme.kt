@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
@@ -238,11 +239,40 @@ private fun typeFor(c: JColors) = Typography(
 )
 
 @Composable
+
+fun appTypography(fontStyle: Int): Typography {
+    val family = when (fontStyle) {
+        1 -> FontFamily.Monospace
+        2 -> FontFamily.Monospace
+        3 -> FontFamily.Serif
+        else -> FontFamily.Default
+    }
+    val ls = if (fontStyle == 2) 0.55.sp else 0.sp
+    val base = Typography()
+    return Typography(
+        displayLarge = base.displayLarge.copy(fontFamily = family, letterSpacing = ls),
+        displayMedium = base.displayMedium.copy(fontFamily = family, letterSpacing = ls),
+        displaySmall = base.displaySmall.copy(fontFamily = family, letterSpacing = ls),
+        headlineLarge = base.headlineLarge.copy(fontFamily = family, letterSpacing = ls),
+        headlineMedium = base.headlineMedium.copy(fontFamily = family, letterSpacing = ls),
+        headlineSmall = base.headlineSmall.copy(fontFamily = family, letterSpacing = ls),
+        titleLarge = base.titleLarge.copy(fontFamily = family, letterSpacing = ls),
+        titleMedium = base.titleMedium.copy(fontFamily = family, letterSpacing = ls),
+        titleSmall = base.titleSmall.copy(fontFamily = family, letterSpacing = ls),
+        bodyLarge = base.bodyLarge.copy(fontFamily = family, letterSpacing = ls),
+        bodyMedium = base.bodyMedium.copy(fontFamily = family, letterSpacing = ls),
+        bodySmall = base.bodySmall.copy(fontFamily = family, letterSpacing = ls),
+        labelLarge = base.labelLarge.copy(fontFamily = family, letterSpacing = ls),
+        labelMedium = base.labelMedium.copy(fontFamily = family, letterSpacing = ls),
+        labelSmall = base.labelSmall.copy(fontFamily = family, letterSpacing = ls)
+    )
+}
+
 fun JarvisTheme(
     look: String,
     accentArgb: Int,
     surface: String = "solid",
-    content: @Composable () -> Unit
+    content: @Composable (, fontStyle: Int = 0) -> Unit
 ) {
     val override = if (accentArgb == 0) null else Color(accentArgb)
     val dynamic = look == "you" && Build.VERSION.SDK_INT >= 31

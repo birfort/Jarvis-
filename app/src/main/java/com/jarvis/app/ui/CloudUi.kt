@@ -362,7 +362,7 @@ private fun ProfileHome(st: CloudState, theme: ThemeController, onOpen: (String)
                 RowDivider()
                 ProfileRow(Icons.Filled.Hub, "Орбиты друзей", "поиск по #ID · комнаты 1/2 · вкус") { onOpen("orbits") }
                 RowDivider()
-                ProfileRow(Icons.Filled.Palette, "Темы и Видео-фон", null) { showTheme = true }
+                ProfileRow(Icons.Filled.Palette, "Кастомизация и Темы", "шрифты · плеер · стекло · живой фон") { showTheme = true }
                 RowDivider()
                 ProfileRow(Icons.Filled.SystemUpdate, "Обновления (OTA)", "версия " + GithubUpdater.currentVersion(ctx)) { onOpen("ota") }
                 if (me.isRoot) {
@@ -372,7 +372,7 @@ private fun ProfileHome(st: CloudState, theme: ThemeController, onOpen: (String)
             }
         }
     }
-    if (showTheme) ThemeSettingsSheet(controller = theme, onDismiss = { showTheme = false })
+    if (showTheme) ThemeSettingsSheet(controller = theme, isPro = me.isRoot || me.effectiveTier(now) != "FREE", onDismiss = { showTheme = false })
     if (showFame) {
         val lvl = me.level.toInt().coerceAtLeast(1)
         FameBottomSheet(

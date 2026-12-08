@@ -77,6 +77,13 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -905,7 +912,7 @@ fun GlassMiniPlayerPill(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 4. Полноэкранный плеер
+// 4. Полноэкранный плеер + 90 Гц побуквенное караоке + 7 стилей ползунка
 // ─────────────────────────────────────────────────────────────────────────────
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -914,10 +921,18 @@ fun DotifyNowPlayingSheet(
     state: NowPlayingState,
     bridge: SystemMediaBridge,
     accentColor: Color,
+    theme: ThemeController? = null,
+    isPro: Boolean = false,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
+
+    val playerStyle by (theme?.playerStyle ?: remember { kotlinx.coroutines.flow.MutableStateFlow(0) }).collectAsState()
+    val playerBgStyle by (theme?.playerBgStyle ?: remember { kotlinx.coroutines.flow.MutableStateFlow(0) }).collectAsState()
+    val seekBarStyle by (theme?.seekBarStyle ?: remember { kotlinx.coroutines.flow.MutableStateFlow(5) }).collectAsState()
+    val coverInCover by (theme?.coverInCover ?: remember { kotlinx.coroutines.flow.MutableStateFlow(true) }).collectAsState()
+    val ecoMode by (theme?.ecoMode ?: remember { kotlinx.coroutines.flow.MutableStateFlow(false) }).collectAsState()
 
     var showLyrics by remember { mutableStateOf(false) }
     var glassEffect by remember { mutableStateOf(true) }
@@ -941,10 +956,27 @@ fun DotifyNowPlayingSheet(
     }
 
     val duration = state.durationMs
-    val progress = if (duration > 0L) (state.positionMs.toFloat() / duration).coerceIn(0f, 1f) else 0f
-    val shownProgress = scrub ?: progress
-    val shownPosition = if (scrub != null) (shownProgress * duration).toLong() else state.positionMs
-    val panelAlpha = if (glassEffect) 0.10f else 0.06f
+
+    var smoothPositionMs by remember(state.positionMs, state.isPlaying, scrub) {
+        mutableLongStateOf(state.positionMs)
+    }
+    LaunchedEffect(state.positionMs, state.isPlaying, scrub) {
+        smoothPositionMs = state.positionMs
+        if (state.isPlaying && scrub == null && duration > 0L) {
+            var startNanos = -1L
+            while (true) {
+                withFrameNanos { now ->
+                    if (startNanos < 0L) startNanos = now
+                    val next = state.positionMs + (now - startNanos) / 1_000_000L
+                    smoothPositionMs = next.coerceAtMost(duration)
+                }
+            }
+        }
+    }
+
+    val effectivePos = scrub?.let { (it * duration).toLong() } ?: smoothPositionMs
+    val shownProgress = if (duration > 0L) (effectivePos.toFloat() / duration).coerceIn(0f, 1f) else 0f
+    val panelAlpha = if (glassEffect) 0.11f else 0.06f
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -956,22 +988,34 @@ fun DotifyNowPlayingSheet(
         windowInsets = WindowInsets(0, 0, 0, 0)
     ) {
         Box(Modifier.fillMaxWidth().fillMaxHeight()) {
-            // Фон: подсветка темы + размытая обложка в режиме «стекла»
+            val topGradAlpha = when (playerBgStyle) {
+                1 -> 0.06f
+                2 -> 0.52f
+                4 -> 0.65f
+                else -> if (glassEffect) 0.38f else 0.20f
+            }
+            val bottomGradColor = if (playerBgStyle == 4) lerp(DotifyDark, accentColor, 0.24f) else DotifyDark
             Box(
                 Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            listOf(accentColor.copy(alpha = if (glassEffect) 0.38f else 0.22f), DotifyDark, DotifyDark)
+                            listOf(accentColor.copy(alpha = topGradAlpha), DotifyDark, bottomGradColor)
                         )
                     )
             )
-            if (glassEffect && state.albumArt != null) {
+            val showBgArt = glassEffect && state.albumArt != null && playerBgStyle != 1 && playerBgStyle != 4
+            if (showBgArt && state.albumArt != null) {
+                val bgAlpha = if (playerBgStyle == 3) 0.42f else 0.26f
                 Image(
                     bitmap = state.albumArt.asImageBitmap(),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize().alpha(0.28f).blur(26.dp)
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                        .alpha(bgAlpha)
+                        .then(if (!ecoMode) Modifier.blur(24.dp) else Modifier)
                 )
             }
 
@@ -984,72 +1028,105 @@ fun DotifyNowPlayingSheet(
                     .padding(horizontal = 22.dp, vertical = 14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Верхняя панель
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Spacer(Modifier.size(40.dp))
-                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    GlyphButton(Glyph.Down, Color.White.copy(alpha = 0.85f), onClick = ::close, buttonSize = 40.dp, iconSize = 22.dp)
+                    if (showLyrics && coverInCover && isPro && state.title.isNotBlank()) {
                         Row(
-                            Modifier
-                                .glassPanel(RoundedCornerShape(50), panelAlpha)
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 10.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(Color.White.copy(alpha = 0.10f))
+                                .border(1.dp, Color.White.copy(alpha = 0.15f), RoundedCornerShape(50))
+                                .clickable { showLyrics = false }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            val dotAlpha by rememberInfiniteTransition(label = "dot").animateFloat(
-                                initialValue = 0.35f, targetValue = 1f,
-                                animationSpec = infiniteRepeatable(tween(800), RepeatMode.Reverse),
-                                label = "dotAlpha"
-                            )
-                            Box(
-                                Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(accentColor.copy(alpha = if (state.isPlaying) dotAlpha else 0.5f))
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text("Сейчас играет", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            if (state.albumArt != null) {
+                                Image(
+                                    bitmap = state.albumArt.asImageBitmap(),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.size(26.dp).clip(RoundedCornerShape(8.dp))
+                                )
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(state.title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(state.artist, color = Color.White.copy(alpha = 0.65f), fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    } else {
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Color.White.copy(alpha = 0.08f))
+                                .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(50))
+                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(7.dp).clip(CircleShape).background(accentColor))
+                                Spacer(Modifier.width(7.dp))
+                                Text(
+                                    if (state.isPlaying) "Сейчас играет" else "На паузе",
+                                    color = Color.White.copy(alpha = 0.85f),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
                         }
                     }
-                    GlyphButton(Glyph.Close, Color.White, onClick = { close() })
+                    Spacer(Modifier.size(40.dp))
                 }
 
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(16.dp))
 
-                // Обложка / живой текст
-                val coverShape = RoundedCornerShape(24.dp)
+                val cardShape = if (playerStyle == 2) RoundedCornerShape(28.dp) else RoundedCornerShape(24.dp)
+                val cardAspect = if (playerStyle == 2 && !showLyrics) 0.92f else 1f
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 6.dp)
-                        .aspectRatio(1f)
-                        .shadow(28.dp, coverShape, clip = false, ambientColor = accentColor, spotColor = accentColor)
-                        .clip(coverShape)
-                        .background(Color(0xFF14141C))
-                        .border(1.dp, Color.White.copy(alpha = 0.10f), coverShape)
-                        .clickable { showLyrics = !showLyrics }
+                        .aspectRatio(cardAspect)
+                        .shadow(24.dp, cardShape, clip = false, ambientColor = accentColor.copy(alpha = 0.35f))
+                        .clip(cardShape)
+                        .border(1.dp, Color.White.copy(alpha = 0.15f), cardShape)
                 ) {
-                    Crossfade(targetState = showLyrics, animationSpec = tween(350), label = "coverLyrics") { lyricsMode ->
-                        if (lyricsMode) {
-                            LyricsPanel(
-                                lyrics = lyrics,
-                                loading = lyricsLoading,
-                                positionMs = state.positionMs,
-                                accent = accentColor,
-                                onSeek = { bridge.seekTo(it) }
-                            )
-                        } else {
-                            CoverArt(state = state, accent = accentColor)
+                    if (showLyrics) {
+                        LyricsPanel(
+                            lyrics = lyrics,
+                            loading = lyricsLoading,
+                            positionProvider = { effectivePos },
+                            accent = accentColor,
+                            onSeek = { bridge.seekTo(it) }
+                        )
+                    } else {
+                        when (playerStyle) {
+                            1 -> {
+                                Box(
+                                    Modifier
+                                        .fillMaxSize()
+                                        .background(Brush.radialGradient(listOf(accentColor.copy(alpha = 0.30f), Color(0xFF0A0A10)))),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    SpinningDisc(art = state.albumArt, playing = state.isPlaying, accent = accentColor, size = 230.dp)
+                                }
+                            }
+                            else -> CoverArt(state = state, accent = accentColor)
                         }
                     }
                 }
 
-                Spacer(Modifier.height(22.dp))
+                Spacer(Modifier.height(20.dp))
 
-                // Название и автор
                 Column(Modifier.fillMaxWidth()) {
                     Text(
                         text = state.title.ifBlank { "Ничего не играет" },
                         color = Color.White,
-                        fontSize = 26.sp,
+                        fontSize = 25.sp,
                         fontWeight = FontWeight.ExtraBold,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
@@ -1058,7 +1135,7 @@ fun DotifyNowPlayingSheet(
                     Text(
                         text = state.artist,
                         color = DotifyGray,
-                        fontSize = 16.sp,
+                        fontSize = 15.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -1074,28 +1151,27 @@ fun DotifyNowPlayingSheet(
                     }
                 }
 
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(16.dp))
 
-                // Waveform
-                WaveformSeekBar(
+                CustomSeekBar(
+                    style = seekBarStyle,
                     seed = (state.title + state.artist).hashCode(),
                     progress = shownProgress,
-                    isPlaying = state.isPlaying,
+                    isPlaying = state.isPlaying && !ecoMode,
                     accent = accentColor,
                     enabled = duration > 0L,
                     onScrubChange = { scrub = it },
                     onSeekCommit = { f -> if (duration > 0L) bridge.seekTo((f * duration).toLong()) },
-                    modifier = Modifier.fillMaxWidth().height(56.dp)
+                    modifier = Modifier.fillMaxWidth().height(52.dp)
                 )
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(4.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(formatTime(shownPosition), color = DotifyGray, fontSize = 12.sp)
+                    Text(formatTime(effectivePos), color = DotifyGray, fontSize = 12.sp)
                     Text(formatTime(duration), color = DotifyGray, fontSize = 12.sp)
                 }
 
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(16.dp))
 
-                // Капсула управления
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -1113,7 +1189,7 @@ fun DotifyNowPlayingSheet(
                     GlyphButton(Glyph.Prev, Color.White, onClick = { bridge.skipPrevious() }, buttonSize = 52.dp, iconSize = 28.dp)
                     Box(
                         Modifier
-                            .size(68.dp)
+                            .size(66.dp)
                             .shadow(18.dp, CircleShape, clip = false, ambientColor = accentColor, spotColor = accentColor)
                             .clip(CircleShape)
                             .background(Color.White)
@@ -1123,7 +1199,7 @@ fun DotifyNowPlayingSheet(
                         GlyphIcon(
                             if (state.isPlaying) Glyph.Pause else Glyph.Play,
                             Color(0xFF0B0B10),
-                            Modifier.size(34.dp)
+                            Modifier.size(32.dp)
                         )
                     }
                     GlyphButton(Glyph.Next, Color.White, onClick = { bridge.skipNext() }, buttonSize = 52.dp, iconSize = 28.dp)
@@ -1135,9 +1211,8 @@ fun DotifyNowPlayingSheet(
                     )
                 }
 
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(14.dp))
 
-                // Нижний ряд пилюль
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     ActionPill(
                         label = "Лайк",
@@ -1232,14 +1307,14 @@ private fun CoverArt(state: NowPlayingState, accent: Color) {
 private fun LyricsPanel(
     lyrics: List<Pair<Long, String>>,
     loading: Boolean,
-    positionMs: Long,
+    positionProvider: () -> Long,
     accent: Color,
     onSeek: (Long) -> Unit
 ) {
     Box(
         Modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(accent.copy(alpha = 0.40f), Color(0xFF0A0A10)))),
+            .background(Brush.verticalGradient(listOf(accent.copy(alpha = 0.36f), Color(0xFF0A0A10)))),
         contentAlignment = Alignment.Center
     ) {
         when {
@@ -1251,13 +1326,19 @@ private fun LyricsPanel(
                 textAlign = TextAlign.Center
             )
             else -> {
-                val synced = lyrics.first().first >= 0L
-                val currentIndex = if (synced) lyrics.indexOfLast { it.first <= positionMs + 200L } else -1
+                val synced = remember(lyrics) { lyrics.first().first >= 0L }
+                val currentIndex by remember(lyrics, synced) {
+                    derivedStateOf {
+                        if (synced) lyrics.indexOfLast { it.first <= positionProvider() + 140L } else -1
+                    }
+                }
                 val listState = rememberLazyListState()
                 BoxWithConstraints(Modifier.fillMaxSize()) {
-                    val pad = (maxHeight / 2 - 24.dp).coerceAtLeast(0.dp)
+                    val pad = (maxHeight / 2 - 26.dp).coerceAtLeast(0.dp)
                     LaunchedEffect(currentIndex) {
-                        if (synced && currentIndex >= 0) listState.animateScrollToItem(currentIndex)
+                        if (synced && currentIndex >= 0) {
+                            listState.animateScrollToItem(currentIndex)
+                        }
                     }
                     LazyColumn(
                         state = listState,
@@ -1266,33 +1347,63 @@ private fun LyricsPanel(
                     ) {
                         itemsIndexed(lyrics) { index, line ->
                             val isCurrent = synced && index == currentIndex
-                            val targetAlpha = when {
-                                !synced -> 0.9f
-                                isCurrent -> 1f
-                                index < currentIndex -> 0.35f
-                                else -> 0.5f
-                            }
-                            val alpha by animateFloatAsState(targetAlpha, tween(300), label = "lyricAlpha")
-                            val scale by animateFloatAsState(if (isCurrent || !synced) 1f else 0.88f, tween(300), label = "lyricScale")
-                            Text(
-                                text = line.second.ifBlank { "♪" },
-                                color = Color.White.copy(alpha = alpha),
-                                fontSize = 24.sp,
-                                lineHeight = 30.sp,
-                                fontWeight = FontWeight.Bold,
-                                style = TextStyle(
-                                    shadow = if (isCurrent) Shadow(accent.copy(alpha = 0.85f), Offset.Zero, 22f) else null
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .graphicsLayer {
-                                        scaleX = scale
-                                        scaleY = scale
-                                        transformOrigin = TransformOrigin(0f, 0.5f)
+                            val rawText = line.second.ifBlank { "♪" }
+                            if (isCurrent) {
+                                val nextStart = lyrics.getOrNull(index + 1)?.first ?: (line.first + 3500L)
+                                val lineDur = (nextStart - line.first).coerceIn(500L, 9000L)
+                                val litChars by remember(line.first, lineDur, rawText.length) {
+                                    derivedStateOf {
+                                        val frac = ((positionProvider() - line.first).toFloat() / lineDur.toFloat()).coerceIn(0f, 1f)
+                                        (frac * rawText.length).toInt().coerceIn(0, rawText.length)
                                     }
-                                    .clickable(enabled = synced) { onSeek(line.first) }
-                                    .padding(vertical = 8.dp)
-                            )
+                                }
+                                val styledLine = remember(rawText, litChars, accent) {
+                                    buildAnnotatedString {
+                                        if (litChars > 0) {
+                                            withStyle(
+                                                SpanStyle(
+                                                    color = Color.White,
+                                                    shadow = Shadow(accent.copy(alpha = 0.85f), Offset.Zero, 18f)
+                                                )
+                                            ) {
+                                                append(rawText.substring(0, litChars))
+                                            }
+                                        }
+                                        if (litChars < rawText.length) {
+                                            withStyle(SpanStyle(color = Color.White.copy(alpha = 0.42f))) {
+                                                append(rawText.substring(litChars))
+                                            }
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = styledLine,
+                                    fontSize = 23.sp,
+                                    lineHeight = 29.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(enabled = synced) { onSeek(line.first) }
+                                        .padding(vertical = 8.dp)
+                                )
+                            } else {
+                                val lineAlpha = when {
+                                    !synced -> 0.88f
+                                    index < currentIndex -> 0.34f
+                                    else -> 0.50f
+                                }
+                                Text(
+                                    text = rawText,
+                                    color = Color.White.copy(alpha = lineAlpha),
+                                    fontSize = 20.sp,
+                                    lineHeight = 26.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(enabled = synced) { onSeek(line.first) }
+                                        .padding(vertical = 7.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -1302,7 +1413,8 @@ private fun LyricsPanel(
 }
 
 @Composable
-private fun WaveformSeekBar(
+private fun CustomSeekBar(
+    style: Int,
     seed: Int,
     progress: Float,
     isPlaying: Boolean,
@@ -1320,13 +1432,14 @@ private fun WaveformSeekBar(
             (envelope * (0.30f + 0.70f * rnd.nextFloat())).coerceIn(0.16f, 1f)
         }
     }
-    val pulse = if (isPlaying) {
-        rememberInfiniteTransition(label = "wavePulse").animateFloat(
-            initialValue = 0.88f, targetValue = 1.12f,
-            animationSpec = infiniteRepeatable(tween(500, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-            label = "pulse"
+    val wavePhase = if (isPlaying && (style == 3 || style == 5 || style == 6)) {
+        rememberInfiniteTransition(label = "waveLoop").animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(tween(1800, easing = LinearEasing)),
+            label = "phase"
         ).value
-    } else 1f
+    } else 0f
 
     var widthPx by remember { mutableFloatStateOf(1f) }
     var lastFraction by remember { mutableFloatStateOf(0f) }
@@ -1338,73 +1451,116 @@ private fun WaveformSeekBar(
 
     Canvas(
         modifier = modifier
-            .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
+            .onSizeChanged { widthPx = it.width.coerceAtLeast(1).toFloat() }
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
-                    if (currentEnabled) currentOnCommit(fraction(offset.x))
+                    if (!currentEnabled) return@detectTapGestures
+                    currentOnCommit(fraction(offset.x))
                 }
             }
             .pointerInput(Unit) {
                 detectHorizontalDragGestures(
                     onDragStart = { offset ->
-                        if (currentEnabled) {
-                            lastFraction = fraction(offset.x)
-                            currentOnScrub(lastFraction)
-                        }
+                        if (!currentEnabled) return@detectHorizontalDragGestures
+                        lastFraction = fraction(offset.x)
+                        currentOnScrub(lastFraction)
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        if (!currentEnabled) return@detectHorizontalDragGestures
+                        change.consume()
+                        lastFraction = fraction(change.position.x)
+                        currentOnScrub(lastFraction)
                     },
                     onDragEnd = {
-                        if (currentEnabled) currentOnCommit(lastFraction)
+                        if (!currentEnabled) return@detectHorizontalDragGestures
+                        currentOnCommit(lastFraction)
                         currentOnScrub(null)
                     },
-                    onDragCancel = { currentOnScrub(null) },
-                    onHorizontalDrag = { change, _ ->
-                        if (currentEnabled) {
-                            change.consume()
-                            lastFraction = fraction(change.position.x)
-                            currentOnScrub(lastFraction)
-                        }
-                    }
+                    onDragCancel = { currentOnScrub(null) }
                 )
             }
     ) {
-        val gapRatio = 0.7f
-        val barW = size.width / (barCount + (barCount - 1) * gapRatio)
-        val gap = barW * gapRatio
-        val filled = progress * barCount
-        val currentBar = filled.toInt().coerceIn(0, barCount - 1)
+        val w = size.width
+        val h = size.height
+        val cy = h / 2f
+        val px = (w * progress).coerceIn(0f, w)
+        val inactiveColor = Color.White.copy(alpha = 0.22f)
 
-        for (i in 0 until barCount) {
-            var factor = heights[i]
-            if (isPlaying && i == currentBar) factor = (factor * pulse).coerceAtMost(1f)
-            val barH = size.height * factor
-            val x = i * (barW + gap)
-            val y = (size.height - barH) / 2f
-            val passed = (i + 1) <= filled || (i < filled)
-            val color = if (passed) {
-                lerp(Color.White, accent, i / barCount.toFloat())
-            } else {
-                Color.White.copy(alpha = 0.22f)
+        when (style) {
+            0 -> {
+                val stroke = 4.dp.toPx()
+                drawLine(inactiveColor, Offset(0f, cy), Offset(w, cy), strokeWidth = stroke, cap = StrokeCap.Round)
+                drawLine(accent, Offset(0f, cy), Offset(px, cy), strokeWidth = stroke, cap = StrokeCap.Round)
+                drawCircle(Color.White, radius = 7.dp.toPx(), center = Offset(px, cy))
             }
-            if (passed) {
-                // мягкое свечение пройденной части
-                drawRoundRect(
-                    color = accent.copy(alpha = 0.22f),
-                    topLeft = Offset(x - barW * 0.35f, y - barW * 0.35f),
-                    size = Size(barW * 1.7f, barH + barW * 0.7f),
-                    cornerRadius = CornerRadius(barW)
-                )
+            1 -> {
+                val stroke = 2.dp.toPx()
+                drawLine(inactiveColor, Offset(0f, cy), Offset(w, cy), strokeWidth = stroke, cap = StrokeCap.Round)
+                drawLine(accent, Offset(0f, cy), Offset(px, cy), strokeWidth = stroke, cap = StrokeCap.Round)
+                drawCircle(accent, radius = 5.dp.toPx(), center = Offset(px, cy))
             }
-            drawRoundRect(
-                color = color,
-                topLeft = Offset(x, y),
-                size = Size(barW, barH),
-                cornerRadius = CornerRadius(barW / 2f)
-            )
+            2 -> {
+                val stroke = 4.dp.toPx()
+                drawLine(inactiveColor, Offset(0f, cy), Offset(w, cy), strokeWidth = stroke, cap = StrokeCap.Round)
+                drawLine(accent, Offset(0f, cy), Offset(px, cy), strokeWidth = stroke, cap = StrokeCap.Round)
+                drawLine(Color.White, Offset(px, cy - 11.dp.toPx()), Offset(px, cy + 11.dp.toPx()), strokeWidth = 3.dp.toPx(), cap = StrokeCap.Round)
+            }
+            3, 6 -> {
+                val stroke = 3.dp.toPx()
+                drawLine(inactiveColor, Offset(px, cy), Offset(w, cy), strokeWidth = stroke, cap = StrokeCap.Round)
+                val amp = if (style == 6) 5.dp.toPx() else 4.dp.toPx()
+                val freq = 0.085f
+                val step = 4f
+                var x = 0f
+                var prev = Offset(0f, cy + sin(wavePhase) * amp)
+                while (x <= px) {
+                    val y = cy + sin(x * freq + wavePhase) * amp
+                    val cur = Offset(x, y)
+                    drawLine(accent, prev, cur, strokeWidth = stroke, cap = StrokeCap.Round)
+                    prev = cur
+                    x += step
+                }
+                if (style == 6) {
+                    drawLine(Color.White, Offset(px, cy - 10.dp.toPx()), Offset(px, cy + 10.dp.toPx()), strokeWidth = 2.8.dp.toPx(), cap = StrokeCap.Round)
+                } else {
+                    drawCircle(Color.White, radius = 5.5.dp.toPx(), center = Offset(px, cy))
+                }
+            }
+            4 -> {
+                val stroke = 5.dp.toPx()
+                drawLine(inactiveColor, Offset(0f, cy), Offset(w, cy), strokeWidth = 3.dp.toPx(), cap = StrokeCap.Round)
+                if (px > 1f) {
+                    drawLine(
+                        brush = Brush.horizontalGradient(listOf(accent.copy(alpha = 0.35f), accent, Color.White)),
+                        start = Offset(0f, cy),
+                        end = Offset(px, cy),
+                        strokeWidth = stroke,
+                        cap = StrokeCap.Round
+                    )
+                }
+                drawCircle(accent.copy(alpha = 0.35f), radius = 11.dp.toPx(), center = Offset(px, cy))
+                drawCircle(Color.White, radius = 6.dp.toPx(), center = Offset(px, cy))
+            }
+            else -> {
+                val gap = w / barCount
+                val barW = (gap * 0.56f).coerceIn(2.dp.toPx(), 5.dp.toPx())
+                val pulseScale = if (isPlaying) 0.92f + 0.10f * sin(wavePhase) else 1f
+                for (i in 0 until barCount) {
+                    val frac = (i + 0.5f) / barCount
+                    val active = frac <= progress
+                    val barH = (h * 0.85f * heights[i] * (if (active) pulseScale else 1f)).coerceAtLeast(4.dp.toPx())
+                    val x = i * gap + (gap - barW) / 2f
+                    drawRoundRect(
+                        color = if (active) accent else inactiveColor,
+                        topLeft = Offset(x, cy - barH / 2f),
+                        size = Size(barW, barH),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(barW / 2f, barW / 2f)
+                    )
+                }
+            }
         }
     }
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
 // 5. Dynamic Island: музыка + голос Jarvis
 // ─────────────────────────────────────────────────────────────────────────────
 

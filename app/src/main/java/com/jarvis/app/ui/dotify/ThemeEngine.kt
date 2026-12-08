@@ -8,6 +8,7 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.view.Surface
 import android.view.TextureView
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.LinearEasing
@@ -19,6 +20,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -39,17 +42,21 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -73,12 +80,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.PI
 import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.sin
 import kotlin.random.Random
 
 private val TAU: Float = (2.0 * PI).toFloat()
-
-// ───────────────────────────── МОДЕЛЬ ТЕМЫ ─────────────────────────────
 
 data class JarvisThemePreset(
     val id: String,
@@ -86,10 +92,9 @@ data class JarvisThemePreset(
     val accent: Color,
     val secondary: Color,
     val glassBg: Color,
-    val glassBorder: Color
+    val glassBorder: Color,
+    val proOnly: Boolean = false
 )
-
-// ───────────────────────────── КОНТРОЛЛЕР ─────────────────────────────
 
 class ThemeController(context: Context) {
 
@@ -98,44 +103,64 @@ class ThemeController(context: Context) {
 
     val presets: List<JarvisThemePreset> = listOf(
         JarvisThemePreset(
-            id = "sakura_midnight", name = "Sakura Midnight",
+            id = "sakura_midnight", name = "Мята / Sakura",
             accent = Color(0xFF2EE59D), secondary = Color(0xFFFF8FB1),
-            glassBg = Color(0xFF14171A), glassBorder = Color(0xFFBFFFE6)
+            glassBg = Color(0xFF14171A), glassBorder = Color(0xFFBFFFE6),
+            proOnly = false
         ),
         JarvisThemePreset(
-            id = "cyber_cyan", name = "Cyber Cyan",
-            accent = Color(0xFF00E5FF), secondary = Color(0xFF7C4DFF),
-            glassBg = Color(0xFF0A1519), glassBorder = Color(0xFF9CF3FF)
-        ),
-        JarvisThemePreset(
-            id = "obsidian_void", name = "Obsidian Void",
+            id = "obsidian_void", name = "AMOLED",
             accent = Color(0xFFE6E6EA), secondary = Color(0xFF8A8F98),
-            glassBg = Color(0xFF060607), glassBorder = Color(0xFFFFFFFF)
+            glassBg = Color(0xFF060607), glassBorder = Color(0xFFFFFFFF),
+            proOnly = false
         ),
         JarvisThemePreset(
-            id = "crimson_emo", name = "Crimson Emo",
+            id = "neutral_graphite", name = "Нейтральная",
+            accent = Color(0xFF7CA4FF), secondary = Color(0xFF9FB4D6),
+            glassBg = Color(0xFF12151C), glassBorder = Color(0xFFD5E2FF),
+            proOnly = false
+        ),
+        JarvisThemePreset(
+            id = "cyber_cyan", name = "Небо / Cyan",
+            accent = Color(0xFF00E5FF), secondary = Color(0xFF7C4DFF),
+            glassBg = Color(0xFF0A1519), glassBorder = Color(0xFF9CF3FF),
+            proOnly = true
+        ),
+        JarvisThemePreset(
+            id = "crimson_emo", name = "Кримсон",
             accent = Color(0xFFFF2D4A), secondary = Color(0xFFB00020),
-            glassBg = Color(0xFF150708), glassBorder = Color(0xFFFF8A96)
+            glassBg = Color(0xFF150708), glassBorder = Color(0xFFFF8A96),
+            proOnly = true
         ),
         JarvisThemePreset(
-            id = "neon_pink", name = "Neon Glitch Pink",
+            id = "neon_pink", name = "Цветочная",
             accent = Color(0xFFFF2BD6), secondary = Color(0xFFFF5CAA),
-            glassBg = Color(0xFF130613), glassBorder = Color(0xFFFFA3EC)
+            glassBg = Color(0xFF130613), glassBorder = Color(0xFFFFA3EC),
+            proOnly = true
         ),
         JarvisThemePreset(
-            id = "tokyo_rain", name = "Tokyo Rain",
+            id = "tokyo_rain", name = "Фиолетовая",
             accent = Color(0xFF8B7CFF), secondary = Color(0xFFC77DFF),
-            glassBg = Color(0xFF0E1030), glassBorder = Color(0xFFB7B0FF)
+            glassBg = Color(0xFF0E1030), glassBorder = Color(0xFFB7B0FF),
+            proOnly = true
         ),
         JarvisThemePreset(
-            id = "toxic_matrix", name = "Toxic Matrix",
+            id = "toxic_matrix", name = "Матрица",
             accent = Color(0xFFB6FF00), secondary = Color(0xFF00FF66),
-            glassBg = Color(0xFF07110A), glassBorder = Color(0xFFD9FF7A)
+            glassBg = Color(0xFF07110A), glassBorder = Color(0xFFD9FF7A),
+            proOnly = true
         ),
         JarvisThemePreset(
-            id = "frost_glass", name = "Frost Glass",
-            accent = Color(0xFF7CC8FF), secondary = Color(0xFFDDF1FF),
-            glassBg = Color(0xFF244560), glassBorder = Color(0xFFEAF6FF)
+            id = "sunset_amber", name = "Закат",
+            accent = Color(0xFFFF8C42), secondary = Color(0xFFFF3C6F),
+            glassBg = Color(0xFF180D08), glassBorder = Color(0xFFFFC89E),
+            proOnly = true
+        ),
+        JarvisThemePreset(
+            id = "frost_glass", name = "Аква / Лёд",
+            accent = Color(0xFF42F5E6), secondary = Color(0xFF7CC8FF),
+            glassBg = Color(0xFF0B1C22), glassBorder = Color(0xFFDDF9FF),
+            proOnly = true
         )
     )
 
@@ -150,14 +175,38 @@ class ThemeController(context: Context) {
     private val _canvasBgMode = MutableStateFlow(prefs.getInt(KEY_MODE, 1).coerceIn(0, 3))
     val canvasBgMode: StateFlow<Int> = _canvasBgMode.asStateFlow()
 
-    private val _bgDimAlpha = MutableStateFlow(prefs.getFloat(KEY_DIM, 0.45f).coerceIn(0.10f, 0.85f))
+    private val _bgDimAlpha = MutableStateFlow(prefs.getFloat(KEY_DIM, 0.45f).coerceIn(0.05f, 0.85f))
     val bgDimAlpha: StateFlow<Float> = _bgDimAlpha.asStateFlow()
 
     private val _glassAlpha = MutableStateFlow(prefs.getFloat(KEY_GLASS, 0.78f).coerceIn(0.35f, 0.95f))
     val glassAlpha: StateFlow<Float> = _glassAlpha.asStateFlow()
 
-    private val _borderAlpha = MutableStateFlow(prefs.getFloat(KEY_BORDER, 0.10f).coerceIn(0.0f, 0.40f))
+    private val _borderAlpha = MutableStateFlow(prefs.getFloat(KEY_BORDER, 0.12f).coerceIn(0.0f, 0.40f))
     val borderAlpha: StateFlow<Float> = _borderAlpha.asStateFlow()
+
+    private val _fontStyle = MutableStateFlow(prefs.getInt(KEY_FONT_STYLE, 0).coerceIn(0, 3))
+    val fontStyle: StateFlow<Int> = _fontStyle.asStateFlow()
+
+    private val _glassType = MutableStateFlow(prefs.getInt(KEY_GLASS_TYPE, 0).coerceIn(0, 1))
+    val glassType: StateFlow<Int> = _glassType.asStateFlow()
+
+    private val _glassBlurDp = MutableStateFlow(prefs.getFloat(KEY_GLASS_BLUR, 0f).coerceIn(0f, 22f))
+    val glassBlurDp: StateFlow<Float> = _glassBlurDp.asStateFlow()
+
+    private val _playerStyle = MutableStateFlow(prefs.getInt(KEY_PLAYER_STYLE, 0).coerceIn(0, 2))
+    val playerStyle: StateFlow<Int> = _playerStyle.asStateFlow()
+
+    private val _playerBgStyle = MutableStateFlow(prefs.getInt(KEY_PLAYER_BG, 0).coerceIn(0, 4))
+    val playerBgStyle: StateFlow<Int> = _playerBgStyle.asStateFlow()
+
+    private val _seekBarStyle = MutableStateFlow(prefs.getInt(KEY_SEEKBAR_STYLE, 5).coerceIn(0, 6))
+    val seekBarStyle: StateFlow<Int> = _seekBarStyle.asStateFlow()
+
+    private val _coverInCover = MutableStateFlow(prefs.getBoolean(KEY_COVER_IN_COVER, true))
+    val coverInCover: StateFlow<Boolean> = _coverInCover.asStateFlow()
+
+    private val _ecoMode = MutableStateFlow(prefs.getBoolean(KEY_ECO_MODE, false))
+    val ecoMode: StateFlow<Boolean> = _ecoMode.asStateFlow()
 
     fun selectPreset(id: String) {
         val p = presets.firstOrNull { it.id == id } ?: return
@@ -179,7 +228,7 @@ class ThemeController(context: Context) {
     }
 
     fun setBgDimAlpha(v: Float) {
-        val x = v.coerceIn(0.10f, 0.85f)
+        val x = v.coerceIn(0.05f, 0.85f)
         _bgDimAlpha.value = x
         prefs.edit().putFloat(KEY_DIM, x).apply()
     }
@@ -196,6 +245,52 @@ class ThemeController(context: Context) {
         prefs.edit().putFloat(KEY_BORDER, x).apply()
     }
 
+    fun setFontStyle(v: Int) {
+        val x = v.coerceIn(0, 3)
+        _fontStyle.value = x
+        prefs.edit().putInt(KEY_FONT_STYLE, x).apply()
+    }
+
+    fun setGlassType(v: Int) {
+        val x = v.coerceIn(0, 1)
+        _glassType.value = x
+        prefs.edit().putInt(KEY_GLASS_TYPE, x).apply()
+    }
+
+    fun setGlassBlurDp(v: Float) {
+        val x = v.coerceIn(0f, 22f)
+        _glassBlurDp.value = x
+        prefs.edit().putFloat(KEY_GLASS_BLUR, x).apply()
+    }
+
+    fun setPlayerStyle(v: Int) {
+        val x = v.coerceIn(0, 2)
+        _playerStyle.value = x
+        prefs.edit().putInt(KEY_PLAYER_STYLE, x).apply()
+    }
+
+    fun setPlayerBgStyle(v: Int) {
+        val x = v.coerceIn(0, 4)
+        _playerBgStyle.value = x
+        prefs.edit().putInt(KEY_PLAYER_BG, x).apply()
+    }
+
+    fun setSeekBarStyle(v: Int) {
+        val x = v.coerceIn(0, 6)
+        _seekBarStyle.value = x
+        prefs.edit().putInt(KEY_SEEKBAR_STYLE, x).apply()
+    }
+
+    fun setCoverInCover(v: Boolean) {
+        _coverInCover.value = v
+        prefs.edit().putBoolean(KEY_COVER_IN_COVER, v).apply()
+    }
+
+    fun setEcoMode(v: Boolean) {
+        _ecoMode.value = v
+        prefs.edit().putBoolean(KEY_ECO_MODE, v).apply()
+    }
+
     private companion object {
         const val KEY_PRESET = "preset_id"
         const val KEY_VIDEO = "video_uri"
@@ -203,10 +298,16 @@ class ThemeController(context: Context) {
         const val KEY_DIM = "bg_dim"
         const val KEY_GLASS = "glass_alpha"
         const val KEY_BORDER = "border_alpha"
+        const val KEY_FONT_STYLE = "font_style"
+        const val KEY_GLASS_TYPE = "glass_type"
+        const val KEY_GLASS_BLUR = "glass_blur"
+        const val KEY_PLAYER_STYLE = "player_style"
+        const val KEY_PLAYER_BG = "player_bg"
+        const val KEY_SEEKBAR_STYLE = "seekbar_style"
+        const val KEY_COVER_IN_COVER = "cover_in_cover"
+        const val KEY_ECO_MODE = "eco_mode"
     }
 }
-
-// ───────────────────────────── ЖИВОЙ ФОН ─────────────────────────────
 
 @Composable
 fun LiveGlassBackground(controller: ThemeController, modifier: Modifier = Modifier) {
@@ -214,6 +315,7 @@ fun LiveGlassBackground(controller: ThemeController, modifier: Modifier = Modifi
     val videoUri by controller.videoUri.collectAsState()
     val mode by controller.canvasBgMode.collectAsState()
     val dim by controller.bgDimAlpha.collectAsState()
+    val ecoMode by controller.ecoMode.collectAsState()
 
     var failedUri by remember { mutableStateOf<String?>(null) }
     val currentVideo: String? = videoUri
@@ -236,6 +338,7 @@ fun LiveGlassBackground(controller: ThemeController, modifier: Modifier = Modifi
         } else {
             AnimatedCanvasLayer(
                 mode = mode,
+                ecoMode = ecoMode,
                 accent = preset.accent,
                 secondary = preset.secondary,
                 modifier = Modifier.fillMaxSize()
@@ -248,8 +351,6 @@ fun LiveGlassBackground(controller: ThemeController, modifier: Modifier = Modifi
         )
     }
 }
-
-// ───────────────────────────── ВИДЕО ─────────────────────────────
 
 private class VideoSession {
     var player: MediaPlayer? = null
@@ -379,8 +480,6 @@ private fun LoopingVideoLayer(uri: String, onError: () -> Unit, modifier: Modifi
     )
 }
 
-// ───────────────────────────── CANVAS-АНИМАЦИИ ─────────────────────────────
-
 private data class Petal(
     val x0: Float,
     val phase: Float,
@@ -411,58 +510,82 @@ private val PetalColors = listOf(
 @Composable
 private fun AnimatedCanvasLayer(
     mode: Int,
+    ecoMode: Boolean,
     accent: Color,
     secondary: Color,
     modifier: Modifier = Modifier
 ) {
     if (mode == 0) return
 
-    val transition = rememberInfiniteTransition(label = "bgLoop")
-    val t by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(durationMillis = 30000, easing = LinearEasing)),
-        label = "bgT"
-    )
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isActive by remember { mutableStateOf(true) }
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> isActive = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> isActive = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+
+    val t = if (isActive) {
+        val transition = rememberInfiniteTransition(label = "bgLoop")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(durationMillis = 32000, easing = LinearEasing)),
+            label = "bgT"
+        ).value
+    } else {
+        0.25f
+    }
 
     val petals = remember {
         val r = Random(7)
-        List(34) {
+        List(30) {
             Petal(
                 x0 = r.nextFloat(),
                 phase = r.nextFloat(),
-                size = 9f + r.nextFloat() * 17f,
+                size = 9f + r.nextFloat() * 16f,
                 speed = 1 + r.nextInt(3),
-                amp = 0.02f + r.nextFloat() * 0.06f,
+                amp = 0.02f + r.nextFloat() * 0.055f,
                 swayK = 1 + r.nextInt(3),
                 rot0 = r.nextFloat() * 360f,
                 rotSpeed = 1 + r.nextInt(3),
-                alpha = 0.55f + r.nextFloat() * 0.4f,
+                alpha = 0.55f + r.nextFloat() * 0.38f,
                 tint = r.nextInt(PetalColors.size)
             )
         }
     }
     val particles = remember {
         val r = Random(21)
-        List(42) {
+        List(32) {
             Particle(
                 x0 = r.nextFloat(),
                 y0 = r.nextFloat(),
                 speed = 1 + r.nextInt(2),
-                amp = 0.01f + r.nextFloat() * 0.05f,
+                amp = 0.01f + r.nextFloat() * 0.045f,
                 k = 1 + r.nextInt(3),
                 phase = r.nextFloat(),
-                radius = 1.5f + r.nextFloat() * 2.5f
+                radius = 1.6f + r.nextFloat() * 2.2f
             )
         }
     }
+
+    val ptsX = remember { FloatArray(32) }
+    val ptsY = remember { FloatArray(32) }
 
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
         when (mode) {
             1 -> {
-                for (p in petals) {
+                val count = if (ecoMode) 16 else petals.size
+                for (i in 0 until count) {
+                    val p = petals[i]
                     val prog = (p.phase + t * p.speed) % 1f
                     val y = -0.1f * h + prog * 1.2f * h
                     val x = (p.x0 + sin(TAU * (t * p.swayK + p.phase)) * p.amp) * w
@@ -475,46 +598,43 @@ private fun AnimatedCanvasLayer(
                             topLeft = Offset(x - sz / 2f, y - sz * 0.3f),
                             size = Size(sz, sz * 0.6f)
                         )
-                        drawOval(
-                            color = Color.White.copy(alpha = 0.18f * p.alpha),
-                            topLeft = Offset(x - sz * 0.35f, y - sz * 0.18f),
-                            size = Size(sz * 0.5f, sz * 0.22f)
-                        )
+                        if (!ecoMode) {
+                            drawOval(
+                                color = Color.White.copy(alpha = 0.18f * p.alpha),
+                                topLeft = Offset(x - sz * 0.35f, y - sz * 0.18f),
+                                size = Size(sz * 0.5f, sz * 0.22f)
+                            )
+                        }
                     }
                 }
             }
 
             2 -> {
                 val horizon = h * 0.52f
-                // свечение горизонта
                 drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(secondary.copy(alpha = 0.45f), Color.Transparent),
-                        center = Offset(w / 2f, horizon),
-                        radius = w * 0.6f
-                    ),
-                    radius = w * 0.6f,
+                    color = secondary.copy(alpha = 0.18f),
+                    radius = w * 0.55f,
                     center = Offset(w / 2f, horizon)
                 )
-                val lines = 14
+                val lines = if (ecoMode) 8 else 12
                 for (i in -lines..lines) {
-                    val xb = w / 2f + i * (w * 0.14f)
+                    val xb = w / 2f + i * (w * 0.15f)
                     drawLine(
-                        color = accent.copy(alpha = 0.35f),
+                        color = accent.copy(alpha = 0.32f),
                         start = Offset(w / 2f, horizon),
                         end = Offset(xb, h),
                         strokeWidth = 1.2.dp.toPx()
                     )
                 }
-                val rows = 10
+                val rows = if (ecoMode) 7 else 10
                 for (k in 0 until rows) {
                     val frac = ((k + t * rows) % rows) / rows
                     val y = horizon + (h - horizon) * frac * frac
                     drawLine(
-                        color = accent.copy(alpha = 0.10f + 0.50f * frac),
+                        color = accent.copy(alpha = 0.10f + 0.48f * frac),
                         start = Offset(0f, y),
                         end = Offset(w, y),
-                        strokeWidth = (0.8f + 1.6f * frac).dp.toPx()
+                        strokeWidth = (0.8f + 1.5f * frac).dp.toPx()
                     )
                 }
                 drawLine(
@@ -526,45 +646,41 @@ private fun AnimatedCanvasLayer(
             }
 
             3 -> {
-                val pts = ArrayList<Offset>(particles.size)
-                for (p in particles) {
+                val count = if (ecoMode) 18 else particles.size
+                for (i in 0 until count) {
+                    val p = particles[i]
                     val y = (((p.y0 - t * p.speed) % 1f) + 1f) % 1f
                     val x = (p.x0 + sin(TAU * (t * p.k + p.phase)) * p.amp)
-                    pts.add(Offset(x * w, y * h))
+                    ptsX[i] = x * w
+                    ptsY[i] = y * h
                 }
-                val maxDist = 120.dp.toPx()
-                for (i in pts.indices) {
-                    for (j in i + 1 until pts.size) {
-                        val d = hypot(pts[i].x - pts[j].x, pts[i].y - pts[j].y)
-                        if (d < maxDist) {
-                            drawLine(
-                                color = accent.copy(alpha = 0.28f * (1f - d / maxDist)),
-                                start = pts[i],
-                                end = pts[j],
-                                strokeWidth = 1.dp.toPx()
-                            )
+                if (!ecoMode) {
+                    val maxDist = 115.dp.toPx()
+                    for (i in 0 until count) {
+                        val endJ = min(i + 7, count - 1)
+                        for (j in i + 1..endJ) {
+                            val d = hypot(ptsX[i] - ptsX[j], ptsY[i] - ptsY[j])
+                            if (d < maxDist) {
+                                drawLine(
+                                    color = accent.copy(alpha = 0.25f * (1f - d / maxDist)),
+                                    start = Offset(ptsX[i], ptsY[i]),
+                                    end = Offset(ptsX[j], ptsY[j]),
+                                    strokeWidth = 1.dp.toPx()
+                                )
+                            }
                         }
                     }
                 }
-                for (i in pts.indices) {
+                for (i in 0 until count) {
                     val r = particles[i].radius.dp.toPx()
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(accent.copy(alpha = 0.5f), Color.Transparent),
-                            center = pts[i],
-                            radius = r * 4f
-                        ),
-                        radius = r * 4f,
-                        center = pts[i]
-                    )
-                    drawCircle(color = Color.White.copy(alpha = 0.85f), radius = r, center = pts[i])
+                    val center = Offset(ptsX[i], ptsY[i])
+                    drawCircle(color = accent.copy(alpha = 0.22f), radius = r * 3.2f, center = center)
+                    drawCircle(color = Color.White.copy(alpha = 0.85f), radius = r, center = center)
                 }
             }
         }
     }
 }
-
-// ───────────────────────────── СТЕКЛЯННАЯ КАРТОЧКА ─────────────────────────────
 
 @Composable
 fun GlassCard(
@@ -576,24 +692,33 @@ fun GlassCard(
     val preset by controller.currentPreset.collectAsState()
     val glassAlpha by controller.glassAlpha.collectAsState()
     val borderAlpha by controller.borderAlpha.collectAsState()
+    val glassType by controller.glassType.collectAsState()
+    val blurDp by controller.glassBlurDp.collectAsState()
+    val ecoMode by controller.ecoMode.collectAsState()
     val shape = RoundedCornerShape(cornerRadius)
+
+    val effectiveBlur = if (!ecoMode && glassType == 1 && blurDp > 0.5f) blurDp.dp else 0.dp
 
     Column(
         modifier = modifier
             .clip(shape)
+            .then(if (effectiveBlur > 0.dp) Modifier.blur(effectiveBlur) else Modifier)
             .background(preset.glassBg.copy(alpha = glassAlpha))
             .border(1.dp, preset.glassBorder.copy(alpha = borderAlpha), shape),
         content = content
     )
 }
 
-// ───────────────────────────── НАСТРОЙКИ ТЕМЫ ─────────────────────────────
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ThemeSettingsSheet(controller: ThemeController, onDismiss: () -> Unit) {
+fun ThemeSettingsSheet(
+    controller: ThemeController,
+    isPro: Boolean = false,
+    onDismiss: () -> Unit
+) {
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var tabIndex by remember { mutableIntStateOf(0) }
 
     val preset by controller.currentPreset.collectAsState()
     val videoUri by controller.videoUri.collectAsState()
@@ -601,6 +726,22 @@ fun ThemeSettingsSheet(controller: ThemeController, onDismiss: () -> Unit) {
     val dim by controller.bgDimAlpha.collectAsState()
     val glass by controller.glassAlpha.collectAsState()
     val border by controller.borderAlpha.collectAsState()
+    val fontStyle by controller.fontStyle.collectAsState()
+    val glassType by controller.glassType.collectAsState()
+    val glassBlur by controller.glassBlurDp.collectAsState()
+    val playerStyle by controller.playerStyle.collectAsState()
+    val playerBg by controller.playerBgStyle.collectAsState()
+    val seekStyle by controller.seekBarStyle.collectAsState()
+    val coverInCover by controller.coverInCover.collectAsState()
+    val ecoMode by controller.ecoMode.collectAsState()
+
+    fun requirePro(featureName: String, action: () -> Unit) {
+        if (isPro) {
+            action()
+        } else {
+            Toast.makeText(context, "$featureName — доступно в PRO / PLUS", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     val videoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -610,10 +751,7 @@ fun ThemeSettingsSheet(controller: ThemeController, onDismiss: () -> Unit) {
                 context.contentResolver.takePersistableUriPermission(
                     uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
-            } catch (e: SecurityException) {
-                // разрешение не удалось закрепить — видео будет работать до перезапуска
-            } catch (e: Exception) {
-                // игнорируем
+            } catch (_: Exception) {
             }
             controller.setVideoUri(uri.toString())
         }
@@ -632,93 +770,381 @@ fun ThemeSettingsSheet(controller: ThemeController, onDismiss: () -> Unit) {
                 .padding(horizontal = 20.dp)
                 .navigationBarsPadding()
         ) {
-            Text("Оформление", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
-            Spacer(Modifier.height(4.dp))
-            Text("Темы, живой фон и стекло", fontSize = 13.sp, color = Color.White.copy(alpha = 0.55f))
-
-            Spacer(Modifier.height(18.dp))
-            SectionTitle("Тема")
-            Spacer(Modifier.height(8.dp))
-            controller.presets.chunked(2).forEach { row ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {
-                    row.forEach { p ->
-                        PresetTile(
-                            preset = p,
-                            selected = p.id == preset.id,
-                            onClick = { controller.selectPreset(p.id) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    if (row.size == 1) Spacer(Modifier.weight(1f))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text("Кастомизация", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    Text(
+                        if (isPro) "PRO активен · открыты все эффекты" else "FREE · часть эффектов в PRO",
+                        fontSize = 12.sp,
+                        color = if (isPro) preset.accent else Color.White.copy(alpha = 0.55f)
+                    )
                 }
-                Spacer(Modifier.height(10.dp))
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(if (isPro) preset.accent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f))
+                        .border(1.dp, if (isPro) preset.accent else Color.White.copy(alpha = 0.16f), RoundedCornerShape(50))
+                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        if (isPro) "PRO" else "FREE",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isPro) preset.accent else Color.White.copy(alpha = 0.8f)
+                    )
+                }
             }
 
-            Spacer(Modifier.height(8.dp))
-            SectionTitle("Видео-фон")
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {
-                ActionButton(
-                    text = if (videoUri == null) "Выбрать видео" else "Сменить видео",
-                    accent = preset.accent,
-                    filled = true,
-                    onClick = { videoPicker.launch(arrayOf("video/mp4", "video/webm")) },
-                    modifier = Modifier.weight(1f)
-                )
-                ActionButton(
-                    text = "Сбросить",
-                    accent = preset.accent,
-                    filled = false,
-                    enabled = videoUri != null,
-                    onClick = { controller.setVideoUri(null) },
-                    modifier = Modifier.weight(1f)
-                )
-            }
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = if (videoUri == null) "Сейчас: анимированный Canvas-фон (.mp4 / .webm из галереи)"
-                else "Видео зациклено и без звука",
-                fontSize = 12.sp,
-                color = Color.White.copy(alpha = 0.5f)
-            )
+            Spacer(Modifier.height(14.dp))
 
-            Spacer(Modifier.height(18.dp))
-            SectionTitle("Анимация Canvas")
-            Spacer(Modifier.height(8.dp))
-            val labels = listOf("Нет", "Лепестки", "Сетка", "Частицы")
-            Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
-                labels.forEachIndexed { index, label ->
-                    val selected = mode == index
+            val tabs = listOf("Вид и Шрифт", "Плеер", "Фон и FPS")
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                tabs.forEachIndexed { idx, label ->
+                    val sel = tabIndex == idx
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (selected) preset.accent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.06f))
-                            .border(
-                                1.dp,
-                                if (selected) preset.accent else Color.White.copy(alpha = 0.08f),
-                                RoundedCornerShape(12.dp)
-                            )
-                            .clickable { controller.setCanvasBgMode(index) }
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (sel) preset.accent else Color.White.copy(alpha = 0.07f))
+                            .clickable { tabIndex = idx }
                             .padding(vertical = 10.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = label,
+                            label,
                             fontSize = 12.sp,
-                            maxLines = 1,
-                            color = if (selected) preset.accent else Color.White.copy(alpha = 0.8f)
+                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                            color = if (sel) Color(0xFF06120D) else Color.White.copy(alpha = 0.85f),
+                            maxLines = 1
                         )
                     }
                 }
             }
 
             Spacer(Modifier.height(18.dp))
-            SliderRow("Затемнение фона", dim, 0.10f..0.85f, preset.accent) { controller.setBgDimAlpha(it) }
-            SliderRow("Плотность стекла", glass, 0.35f..0.95f, preset.accent) { controller.setGlassAlpha(it) }
-            SliderRow("Свечение рамок", border, 0.0f..0.40f, preset.accent) { controller.setBorderAlpha(it) }
+
+            when (tabIndex) {
+                0 -> {
+                    SectionTitle("Палитра темы")
+                    Spacer(Modifier.height(8.dp))
+                    controller.presets.chunked(2).forEach { row ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            row.forEach { p ->
+                                PresetTile(
+                                    preset = p,
+                                    selected = p.id == preset.id,
+                                    locked = p.proOnly && !isPro,
+                                    onClick = {
+                                        if (p.proOnly) {
+                                            requirePro("Тема «${p.name}»") { controller.selectPreset(p.id) }
+                                        } else {
+                                            controller.selectPreset(p.id)
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            if (row.size == 1) Spacer(Modifier.weight(1f))
+                        }
+                        Spacer(Modifier.height(10.dp))
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    SectionTitle("Шрифт приложения")
+                    Spacer(Modifier.height(8.dp))
+                    val fonts = listOf(
+                        Triple(0, "Стандарт", false),
+                        Triple(1, "Моно", false),
+                        Triple(2, "Minecraft", true),
+                        Triple(3, "Готика", true)
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        fonts.forEach { (id, label, pro) ->
+                            OptionPill(
+                                label = label,
+                                selected = fontStyle == id,
+                                proBadge = pro && !isPro,
+                                accent = preset.accent,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    if (pro) requirePro("Шрифт $label") { controller.setFontStyle(id) }
+                                    else controller.setFontStyle(id)
+                                }
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(18.dp))
+                    SectionTitle("Стекло и прозрачность")
+                    Spacer(Modifier.height(8.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OptionPill(
+                            label = "Лёгкое 90 Гц",
+                            selected = glassType == 0,
+                            proBadge = false,
+                            accent = preset.accent,
+                            modifier = Modifier.weight(1f),
+                            onClick = { controller.setGlassType(0) }
+                        )
+                        OptionPill(
+                            label = "Глубокое Blur",
+                            selected = glassType == 1,
+                            proBadge = !isPro,
+                            accent = preset.accent,
+                            modifier = Modifier.weight(1f),
+                            onClick = { requirePro("Глубокое стекло") { controller.setGlassType(1) } }
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    SliderRow("Прозрачность стекла", glass, 0.35f..0.95f, preset.accent) { controller.setGlassAlpha(it) }
+                    SliderRow("Свечение рамок", border, 0.0f..0.40f, preset.accent) { controller.setBorderAlpha(it) }
+                    if (isPro) {
+                        SliderRow("Размытие стекла", glassBlur / 22f, 0f..1f, preset.accent) {
+                            controller.setGlassBlurDp(it * 22f)
+                        }
+                    }
+                }
+
+                1 -> {
+                    SectionTitle("Стиль плеера")
+                    Spacer(Modifier.height(8.dp))
+                    val styles = listOf(
+                        Triple(0, "Стандартный", false),
+                        Triple(1, "Пластинка", false),
+                        Triple(2, "Большой", true)
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        styles.forEach { (id, label, pro) ->
+                            OptionPill(
+                                label = label,
+                                selected = playerStyle == id,
+                                proBadge = pro && !isPro,
+                                accent = preset.accent,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    if (pro) requirePro("Стиль «$label»") { controller.setPlayerStyle(id) }
+                                    else controller.setPlayerStyle(id)
+                                }
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+                    SectionTitle("Фон плеера")
+                    Spacer(Modifier.height(8.dp))
+                    val bgStyles = listOf(
+                        Triple(0, "Объединённый", false),
+                        Triple(1, "Нет", false),
+                        Triple(2, "Оттенок", true),
+                        Triple(3, "Обложка", true),
+                        Triple(4, "Цвет", true)
+                    )
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        bgStyles.forEach { (id, label, pro) ->
+                            OptionPill(
+                                label = label,
+                                selected = playerBg == id,
+                                proBadge = pro && !isPro,
+                                accent = preset.accent,
+                                modifier = Modifier.width(108.dp),
+                                onClick = {
+                                    if (pro) requirePro("Фон «$label»") { controller.setPlayerBgStyle(id) }
+                                    else controller.setPlayerBgStyle(id)
+                                }
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+                    SectionTitle("Ползунок перемотки (7 стилей)")
+                    Spacer(Modifier.height(8.dp))
+                    val seekStyles = listOf(
+                        Triple(0, "Классический", false),
+                        Triple(1, "Тонкий", false),
+                        Triple(5, "Волновой", false),
+                        Triple(2, "Плавный", true),
+                        Triple(3, "Волнистый", true),
+                        Triple(4, "Переливы", true),
+                        Triple(6, "Живая волна", true)
+                    )
+                    seekStyles.chunked(2).forEach { row ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            row.forEach { (id, label, pro) ->
+                                OptionPill(
+                                    label = label,
+                                    selected = seekStyle == id,
+                                    proBadge = pro && !isPro,
+                                    accent = preset.accent,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        if (pro) requirePro("Ползунок «$label»") { controller.setSeekBarStyle(id) }
+                                        else controller.setSeekBarStyle(id)
+                                    }
+                                )
+                            }
+                            if (row.size == 1) Spacer(Modifier.weight(1f))
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color.White.copy(alpha = 0.06f))
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Обложка в обложке", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                                if (!isPro) {
+                                    Spacer(Modifier.width(6.dp))
+                                    ProChip(preset.accent)
+                                }
+                            }
+                            Text("Мини-капсула трека сверху на экране текста", fontSize = 11.sp, color = Color.White.copy(alpha = 0.55f))
+                        }
+                        Switch(
+                            checked = coverInCover && isPro,
+                            onCheckedChange = { v ->
+                                requirePro("Обложка в обложке") { controller.setCoverInCover(v) }
+                            },
+                            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = preset.accent)
+                        )
+                    }
+                }
+
+                else -> {
+                    SectionTitle("Оптимизация 90 Гц")
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color.White.copy(alpha = 0.06f))
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Режим стабильного FPS", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                            Text("Облегчает частицы и отключает тяжёлое размытие", fontSize = 11.sp, color = Color.White.copy(alpha = 0.55f))
+                        }
+                        Switch(
+                            checked = ecoMode,
+                            onCheckedChange = { controller.setEcoMode(it) },
+                            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = preset.accent)
+                        )
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+                    SectionTitle("Анимация Canvas")
+                    Spacer(Modifier.height(8.dp))
+                    val labels = listOf(
+                        Triple(0, "Нет", false),
+                        Triple(1, "Лепестки", false),
+                        Triple(2, "Сетка", true),
+                        Triple(3, "Частицы", true)
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        labels.forEach { (index, label, pro) ->
+                            OptionPill(
+                                label = label,
+                                selected = mode == index,
+                                proBadge = pro && !isPro,
+                                accent = preset.accent,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    if (pro) requirePro("Эффект «$label»") { controller.setCanvasBgMode(index) }
+                                    else controller.setCanvasBgMode(index)
+                                }
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+                    SectionTitle("Видео-фон (.mp4 / .webm)")
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        ActionButton(
+                            text = if (videoUri == null) "Выбрать видео" else "Сменить видео",
+                            accent = preset.accent,
+                            filled = true,
+                            onClick = { videoPicker.launch(arrayOf("video/mp4", "video/webm")) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        ActionButton(
+                            text = "Сбросить",
+                            accent = preset.accent,
+                            filled = false,
+                            enabled = videoUri != null,
+                            onClick = { controller.setVideoUri(null) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+                    SliderRow("Затемнение фона", dim, 0.05f..0.85f, preset.accent) { controller.setBgDimAlpha(it) }
+                }
+            }
 
             Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun ProChip(accent: Color) {
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(accent.copy(alpha = 0.22f))
+            .padding(horizontal = 5.dp, vertical = 1.dp)
+    ) {
+        Text("PRO", fontSize = 9.sp, fontWeight = FontWeight.ExtraBold, color = accent)
+    }
+}
+
+@Composable
+private fun OptionPill(
+    label: String,
+    selected: Boolean,
+    proBadge: Boolean,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(12.dp)
+    Row(
+        modifier = modifier
+            .clip(shape)
+            .background(if (selected) accent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.06f))
+            .border(1.dp, if (selected) accent else Color.White.copy(alpha = 0.09f), shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            maxLines = 1,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) accent else Color.White.copy(alpha = 0.85f)
+        )
+        if (proBadge) {
+            Spacer(Modifier.width(4.dp))
+            ProChip(accent)
         }
     }
 }
@@ -732,6 +1158,7 @@ private fun SectionTitle(text: String) {
 private fun PresetTile(
     preset: JarvisThemePreset,
     selected: Boolean,
+    locked: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -746,30 +1173,34 @@ private fun PresetTile(
                 shape = shape
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 12.dp),
+            .padding(horizontal = 10.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             Modifier
-                .size(22.dp)
+                .size(20.dp)
                 .clip(CircleShape)
                 .background(preset.accent)
         )
         Box(
             Modifier
                 .padding(start = 4.dp)
-                .size(14.dp)
+                .size(12.dp)
                 .clip(CircleShape)
                 .background(preset.secondary)
         )
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(8.dp))
         Text(
             text = preset.name,
             fontSize = 12.sp,
-            maxLines = 2,
+            maxLines = 1,
             color = Color.White,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            modifier = Modifier.weight(1f)
         )
+        if (locked) {
+            ProChip(preset.accent)
+        }
     }
 }
 
@@ -812,7 +1243,7 @@ private fun SliderRow(
     onChange: (Float) -> Unit
 ) {
     Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(label, fontSize = 14.sp, color = Color.White.copy(alpha = 0.9f))
             Text("${(value * 100).toInt()}%", fontSize = 13.sp, color = Color.White.copy(alpha = 0.55f))
         }

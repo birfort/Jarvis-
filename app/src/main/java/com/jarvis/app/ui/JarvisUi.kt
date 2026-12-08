@@ -21,6 +21,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -146,10 +149,12 @@ fun JarvisRoot(vm: JarvisViewModel) {
         "roomy" -> 1.08f
         else -> 1f
     }
+    val theme = remember { ThemeController(rootCtx.applicationContext) }
+    val fontStyle by theme.fontStyle.collectAsState()
     CompositionLocalProvider(LocalDensity provides Density(base.density * mul, base.fontScale * state.font)) {
-        JarvisTheme(state.theme, state.accent, state.surface) {
+        JarvisTheme(state.theme, state.accent, state.surface, fontStyle) {
             Box(Modifier.fillMaxSize()) {
-                if (!state.onboardingDone) Onboarding(state, vm) else MainShell(state, vm)
+                if (!state.onboardingDone) Onboarding(state, vm) else MainShell(state, vm, theme)
                 CrashOverlay()
             }
         }
@@ -157,7 +162,7 @@ fun JarvisRoot(vm: JarvisViewModel) {
 }
 
 @Composable
-private fun MainShell(state: UiState, vm: JarvisViewModel) {
+private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeController) {
     val fxCtx = LocalContext.current
     remember { Fx.load(UserPrefs(fxCtx.applicationContext)) }
     remember {
@@ -193,7 +198,6 @@ private fun MainShell(state: UiState, vm: JarvisViewModel) {
         }
     }
 
-    val theme = remember { ThemeController(fxCtx.applicationContext) }
     val preset by theme.currentPreset.collectAsState()
     val glassAlpha by theme.glassAlpha.collectAsState()
     val borderAlpha by theme.borderAlpha.collectAsState()
@@ -251,7 +255,15 @@ private fun MainShell(state: UiState, vm: JarvisViewModel) {
                     }
                 }
             ) { padding ->
+                val islandVisible = state.listening || (nowPlaying.title.isNotBlank() &&
+                    (nowPlaying.isPlaying || nowPlaying.nextTrackHint.isNotBlank() || nowPlaying.positionMs > 0L))
+                val islandReserve by animateDpAsState(
+                    targetValue = if (islandVisible) 48.dp else 0.dp,
+                    animationSpec = tween(220),
+                    label = "islandReserve"
+                )
                 Column(Modifier.fillMaxSize().padding(padding)) {
+                    Spacer(Modifier.statusBarsPadding().height(islandReserve))
                     state.banner?.let { b ->
                         Banner(b, vm::dismissBanner, if (b.startsWith("Было падение")) ({ CrashHub.open(fxCtx) }) else null)
                     }
@@ -296,10 +308,14 @@ private fun MainShell(state: UiState, vm: JarvisViewModel) {
             )
 
             if (showNowPlaying) {
+                val cloudState by com.jarvis.app.cloud.Cloud.state.collectAsState()
+                val isPro = cloudState.me?.let { it.isRoot || it.effectiveTier(System.currentTimeMillis()) != "FREE" } ?: false
                 DotifyNowPlayingSheet(
                     state = nowPlaying,
                     bridge = mediaBridge,
                     accentColor = accent,
+                    theme = theme,
+                    isPro = isPro,
                     onDismiss = { showNowPlaying = false }
                 )
             }
@@ -373,7 +389,6 @@ private fun CoreSwitcher(tab: Tab, theme: ThemeController, onPick: (Tab) -> Unit
     Row(
         Modifier
             .fillMaxWidth()
-            .statusBarsPadding()
             .padding(horizontal = 16.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -425,91 +440,110 @@ private fun HomeScreen(state: UiState, vm: JarvisViewModel, modifier: Modifier, 
         if (state.feed.isNotEmpty()) list.animateScrollToItem(state.feed.lastIndex)
     }
     Column(modifier.padding(horizontal = 16.dp)) {
-        if (state.whatsNew) {
-            GlassCard(theme, Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Что нового", color = accent, fontWeight = FontWeight.SemiBold)
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            val compact = maxHeight < 460.dp
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .then(if (compact) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+            ) {
+                if (state.whatsNew) {
+                    GlassCard(theme, Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Что нового", color = accent, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "10.0.0: эстетика тёмного стекла Dotify, побуквенное караоке 90 Гц, кастомизация тем и плеера, отступ под Dynamic Island.",
+                                color = Color.White.copy(alpha = 0.85f),
+                                fontSize = 12.sp
+                            )
+                            TextButton(onClick = vm::dismissNews) { Text("Понятно", color = accent) }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
+                if (!state.hasKey) {
+                    GlassCard(theme, Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp)) {
+                            Text(stringResource(R.string.need_key), color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp)
+                            TextButton(onClick = {
+                                vm.openPage(SettingsPage.BRAIN)
+                                vm.selectTab(Tab.SETTINGS)
+                            }) { Text(stringResource(R.string.settings_brain), color = accent) }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
+                Text("BIRFORT", color = accent, fontSize = 13.sp, letterSpacing = 6.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
+                Text(state.statusLine, color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
+                JarvisOrbHost(
+                    mode = if (state.listening) OrbMode.LISTEN else state.orb,
+                    level = state.level,
+                    animate = state.screenOn && state.anim != "off",
+                    rich = state.anim == "full",
+                    style = state.orbStyle,
+                    pixel = state.orbPixel,
+                    flow = state.colorFlow,
+                    onClick = vm::toggleMic,
+                    modifier = Modifier.align(Alignment.CenterHorizontally).padding(vertical = if (compact) 2.dp else 6.dp)
+                )
+                if (state.partial.isNotBlank()) Text(state.partial, color = accent, modifier = Modifier.align(Alignment.CenterHorizontally))
+                if (state.agentLine.isNotBlank() && state.subtitles) {
+                    Text(state.agentLine, color = preset.secondary, fontSize = 13.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
+                }
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GlassQuickChip(stringResource(R.string.chip_flash), accent, vm::toggleTorch)
+                    GlassQuickChip(stringResource(R.string.chip_silence), accent) { vm.runScenario("тишина") }
+                    GlassQuickChip(stringResource(R.string.chip_night), accent) { vm.runScenario("ночь") }
+                    GlassQuickChip(stringResource(R.string.chip_note), accent) { vm.selectTab(Tab.NOTES) }
+                }
+                Spacer(Modifier.height(6.dp))
+                val bgShape = RoundedCornerShape(18.dp)
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(bgShape)
+                        .background(if (state.bgRunning) j.bad.copy(alpha = 0.22f) else accent.copy(alpha = 0.88f))
+                        .border(1.dp, if (state.bgRunning) j.bad.copy(alpha = 0.55f) else accent, bgShape)
+                        .clickable(onClick = vm::toggleBackground)
+                        .padding(vertical = if (compact) 10.dp else 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
                     Text(
-                        "7.0.0: эстетика тёмного стекла Dotify, живой мини-плеер, шифр ачивок, неоновая рамка экрана и комнаты орбит.",
-                        color = Color.White.copy(alpha = 0.85f),
-                        fontSize = 13.sp
+                        text = if (state.bgRunning) "Остановить фон" else stringResource(R.string.bg_button),
+                        color = if (state.bgRunning) Color.White else Color(0xFF04140D),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
-                    TextButton(onClick = vm::dismissNews) { Text("Понятно", color = accent) }
+                }
+                if (!compact) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(stringResource(R.string.bg_hint), color = Color.White.copy(alpha = 0.5f), fontSize = 11.sp)
+                }
+                Spacer(Modifier.height(6.dp))
+                IslandPanel(state.aliases, vm)
+                if (state.download in 0f..0.99f) {
+                    LinearProgressIndicator(progress = { state.download }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp), color = accent)
+                }
+                if (compact) {
+                    if (state.feed.isNotEmpty()) {
+                        Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            state.feed.takeLast(4).forEach { FeedCard(it) }
+                        }
+                    }
+                } else {
+                    LazyColumn(state = list, modifier = Modifier.weight(1f).padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(state.feed, key = { it.id }) { FeedCard(it) }
+                    }
                 }
             }
-            Spacer(Modifier.height(8.dp))
-        }
-        if (!state.hasKey) {
-            GlassCard(theme, Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(14.dp)) {
-                    Text(stringResource(R.string.need_key), color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp)
-                    TextButton(onClick = {
-                        vm.openPage(SettingsPage.BRAIN)
-                        vm.selectTab(Tab.SETTINGS)
-                    }) { Text(stringResource(R.string.settings_brain), color = accent) }
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-        }
-        Text("BIRFORT", color = accent, fontSize = 13.sp, letterSpacing = 6.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
-        Text(state.statusLine, color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
-        JarvisOrbHost(
-            mode = if (state.listening) OrbMode.LISTEN else state.orb,
-            level = state.level,
-            animate = state.screenOn && state.anim != "off",
-            rich = state.anim == "full",
-            style = state.orbStyle,
-            pixel = state.orbPixel,
-            flow = state.colorFlow,
-            onClick = vm::toggleMic,
-            modifier = Modifier.align(Alignment.CenterHorizontally).padding(vertical = 6.dp)
-        )
-        if (state.partial.isNotBlank()) Text(state.partial, color = accent, modifier = Modifier.align(Alignment.CenterHorizontally))
-        if (state.agentLine.isNotBlank() && state.subtitles) {
-            Text(state.agentLine, color = preset.secondary, fontSize = 13.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
-        }
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GlassQuickChip(stringResource(R.string.chip_flash), accent, vm::toggleTorch)
-            GlassQuickChip(stringResource(R.string.chip_silence), accent) { vm.runScenario("тишина") }
-            GlassQuickChip(stringResource(R.string.chip_night), accent) { vm.runScenario("ночь") }
-            GlassQuickChip(stringResource(R.string.chip_note), accent) { vm.selectTab(Tab.NOTES) }
-        }
-        Spacer(Modifier.height(8.dp))
-        val bgShape = RoundedCornerShape(18.dp)
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .clip(bgShape)
-                .background(if (state.bgRunning) j.bad.copy(alpha = 0.22f) else accent.copy(alpha = 0.88f))
-                .border(1.dp, if (state.bgRunning) j.bad.copy(alpha = 0.55f) else accent, bgShape)
-                .clickable(onClick = vm::toggleBackground)
-                .padding(vertical = 13.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = if (state.bgRunning) "Остановить фон" else stringResource(R.string.bg_button),
-                color = if (state.bgRunning) Color.White else Color(0xFF04140D),
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-        }
-        Spacer(Modifier.height(4.dp))
-        Text(stringResource(R.string.bg_hint), color = Color.White.copy(alpha = 0.5f), fontSize = 12.sp)
-        Spacer(Modifier.height(6.dp))
-        IslandPanel(state.aliases, vm)
-        if (state.download in 0f..0.99f) {
-            LinearProgressIndicator(progress = { state.download }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp), color = accent)
-        }
-        LazyColumn(state = list, modifier = Modifier.weight(1f).padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(state.feed, key = { it.id }) { FeedCard(it) }
         }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(vertical = 6.dp)
                 .clip(RoundedCornerShape(26.dp))
-                .background(Color(0xFF0B0E12).copy(alpha = 0.78f))
-                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(26.dp))
+                .background(Color(0xFF0B0E12).copy(alpha = 0.84f))
+                .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(26.dp))
                 .padding(horizontal = 8.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
