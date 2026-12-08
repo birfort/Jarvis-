@@ -268,6 +268,7 @@ fun appTypography(fontStyle: Int, base: Typography = Typography()): Typography {
     )
 }
 
+@Composable
 fun JarvisTheme(
     look: String,
     accentArgb: Int,

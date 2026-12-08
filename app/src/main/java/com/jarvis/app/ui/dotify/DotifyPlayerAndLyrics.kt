@@ -1,5 +1,7 @@
 package com.jarvis.app.ui.dotify
 
+import androidx.compose.runtime.collectAsState
+
 import androidx.compose.animation.core.animateFloat
 
 import android.content.ComponentName
