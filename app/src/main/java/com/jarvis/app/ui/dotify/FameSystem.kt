@@ -132,9 +132,9 @@ object FameCipherEngine {
             achievements.firstOrNull { it.id == id && !it.unlocked }
         }
         if (manual != null) return manual
-        return achievements
-            .filter { !it.unlocked }
-            .maxByOrNull { it.currentCount.toFloat() / it.targetCount.toFloat() }
+        val open = achievements.filter { !it.unlocked }
+        val pool = open.filter { it.artistQuery.isNotBlank() }.ifEmpty { open }
+        return pool.maxByOrNull { it.currentCount.toFloat() / it.targetCount.toFloat() }
     }
 
     // ── Прогресс ──
@@ -364,10 +364,10 @@ fun FameProgressPill(
             }
             Text(
                 text = text,
-                fontSize = 14.sp,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 color = Color.White,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(Modifier.height(7.dp))

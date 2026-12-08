@@ -344,7 +344,7 @@ private fun ProfileHome(st: CloudState, theme: ThemeController, onOpen: (String)
                         else -> "$tier · осталось " + fmtLeft(me.tierExpiresAt - now)
                     }
                     Text(sub, color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
-                    Text("◈ ${me.crystals} · Серия ${me.streakDays} дн. · Треков ${me.tracksListened}", color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
+                    Text("◈ ${me.crystals} · Серия ${me.streakDays} дн. · Треков ${maxOf(me.tracksListened, com.jarvis.app.ui.dotify.FameCipherEngine.getTotalPlays(androidx.compose.ui.platform.LocalContext.current).toLong())}", color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
                 }
             }
         }

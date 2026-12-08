@@ -407,7 +407,7 @@ object Cloud {
             val fameKey = "$a|$t"
             if (t.isNotBlank() && fameKey != lastFameKey) {
                 lastFameKey = fameKey
-                app?.let { com.jarvis.app.ui.dotify.FameCipherEngine.recordTrackPlay(it, a, t) }
+                app?.let { com.jarvis.app.ui.dotify.FameCipherEngine.recordTrackPlay(it, a, t); com.jarvis.app.ui.dotify.TasteStatsTracker.recordListen(it, a, t) }
             }
             if (!s.shareTrack || s.phase != "ready") continue
             val key = "$a|$t"

@@ -476,40 +476,18 @@ class SystemMediaBridge(context: Context) {
             val key = "${a.lowercase()}|${t.lowercase()}"
             lyricsCache.get(key)?.let { return@withContext it }
 
-            var result: List<Pair<Long, String>> = emptyList()
-            try {
-                val body = httpGet(
-                    "https://lrclib.net/api/get?artist_name=${enc(a)}&track_name=${enc(t)}"
-                )
-                if (body != null) result = parseLyricsObject(JSONObject(body))
-
-                if (result.isEmpty()) {
-                    val searchBody = httpGet(
-                        "https://lrclib.net/api/search?artist_name=${enc(a)}&track_name=${enc(t)}"
-                    )
-                    if (searchBody != null) {
-                        val arr = JSONArray(searchBody)
-                        var plainFallback: List<Pair<Long, String>> = emptyList()
-                        for (i in 0 until arr.length()) {
-                            val parsed = parseLyricsObject(arr.getJSONObject(i))
-                            if (parsed.isEmpty()) continue
-                            if (parsed.first().first >= 0L) {
-                                result = parsed
-                                break
-                            } else if (plainFallback.isEmpty()) {
-                                plainFallback = parsed
-                            }
-                        }
-                        if (result.isEmpty()) result = plainFallback
-                    }
-                }
+            val resolved = try {
+                com.jarvis.app.island.LyricsRepository.resolve(a, t, _state.value.durationMs)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
+                null
             }
+            val result = resolved?.lyrics?.lines
+                ?.map { line -> (if (resolved.lyrics.virtual) -1L else line.timeMs) to line.text }
+                .orEmpty()
             if (result.isNotEmpty()) lyricsCache.put(key, result)
             result
         }
-
     private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
 
     private fun httpGet(url: String): String? {
@@ -993,7 +971,7 @@ fun DotifyNowPlayingSheet(
                     bitmap = state.albumArt.asImageBitmap(),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize().alpha(0.28f).blur(60.dp)
+                    modifier = Modifier.fillMaxSize().alpha(0.28f).blur(26.dp)
                 )
             }
 
@@ -1342,11 +1320,13 @@ private fun WaveformSeekBar(
             (envelope * (0.30f + 0.70f * rnd.nextFloat())).coerceIn(0.16f, 1f)
         }
     }
-    val pulse by rememberInfiniteTransition(label = "wavePulse").animateFloat(
-        initialValue = 0.88f, targetValue = 1.12f,
-        animationSpec = infiniteRepeatable(tween(500, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "pulse"
-    )
+    val pulse = if (isPlaying) {
+        rememberInfiniteTransition(label = "wavePulse").animateFloat(
+            initialValue = 0.88f, targetValue = 1.12f,
+            animationSpec = infiniteRepeatable(tween(500, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "pulse"
+        ).value
+    } else 1f
 
     var widthPx by remember { mutableFloatStateOf(1f) }
     var lastFraction by remember { mutableFloatStateOf(0f) }
@@ -1509,21 +1489,25 @@ fun DynamicIslandMusicOverlay(
 
 @Composable
 private fun EqualizerBars(playing: Boolean, accent: Color, modifier: Modifier = Modifier) {
-    val transition = rememberInfiniteTransition(label = "eq")
-    val specs = listOf(420 to 0.30f, 560 to 0.55f, 380 to 0.20f, 640 to 0.45f, 480 to 0.35f)
-    val values = specs.mapIndexed { i, (duration, min) ->
-        transition.animateFloat(
-            initialValue = min, targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(duration, easing = LinearOutSlowInEasing), RepeatMode.Reverse),
-            label = "eq$i"
-        )
+    val barValues: List<Float> = if (playing) {
+        val transition = rememberInfiniteTransition(label = "eq")
+        val specs = listOf(420 to 0.30f, 560 to 0.55f, 380 to 0.20f, 640 to 0.45f, 480 to 0.35f)
+        specs.mapIndexed { i, (duration, min) ->
+            transition.animateFloat(
+                initialValue = min, targetValue = 1f,
+                animationSpec = infiniteRepeatable(tween(duration, easing = LinearOutSlowInEasing), RepeatMode.Reverse),
+                label = "eq$i"
+            ).value
+        }
+    } else {
+        listOf(0.2f, 0.2f, 0.2f, 0.2f, 0.2f)
     }
     Canvas(modifier) {
-        val n = values.size
+        val n = barValues.size
         val barW = size.width / (n + (n - 1) * 0.6f)
         val gap = barW * 0.6f
         for (i in 0 until n) {
-            val f = if (playing) values[i].value else 0.2f
+            val f = barValues[i]
             val barH = size.height * f
             drawRoundRect(
                 color = lerp(accent, Color.White, 0.25f + 0.1f * i),

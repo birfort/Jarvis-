@@ -344,13 +344,14 @@ private fun GlassDock(selected: Int, theme: ThemeController, onSelect: (Int) -> 
                 val sel = i == selected
                 val w by animateFloatAsState(if (sel) 1.35f else 1f, spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMediumLow), label = "slotW")
                 val hl by animateFloatAsState(if (sel) 1f else 0f, spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMedium), label = "slotHl")
-                val tint = lerp(Color.White.copy(alpha = 0.55f), accent, hl)
+                val hlC = hl.coerceIn(0f, 1f)
+                val tint = lerp(Color.White.copy(alpha = 0.55f), accent, hlC)
                 Box(
                     Modifier
                         .weight(w)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(22.dp))
-                        .background(accent.copy(alpha = 0.16f * hl))
+                        .background(accent.copy(alpha = 0.16f * hlC))
                         .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) { onSelect(i) },
                     contentAlignment = Alignment.Center
                 ) {
