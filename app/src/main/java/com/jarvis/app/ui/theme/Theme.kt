@@ -240,7 +240,8 @@ private fun typeFor(c: JColors) = Typography(
 
 @Composable
 
-fun appTypography(fontStyle: Int): Typography {
+fun appTypography(fontStyle: Int, base: Typography = Typography()): Typography {
+    if (fontStyle == 0) return base
     val family = when (fontStyle) {
         1 -> FontFamily.Monospace
         2 -> FontFamily.Monospace
@@ -248,7 +249,6 @@ fun appTypography(fontStyle: Int): Typography {
         else -> FontFamily.Default
     }
     val ls = if (fontStyle == 2) 0.55.sp else 0.sp
-    val base = Typography()
     return Typography(
         displayLarge = base.displayLarge.copy(fontFamily = family, letterSpacing = ls),
         displayMedium = base.displayMedium.copy(fontFamily = family, letterSpacing = ls),
@@ -272,7 +272,8 @@ fun JarvisTheme(
     look: String,
     accentArgb: Int,
     surface: String = "solid",
-    content: @Composable (, fontStyle: Int = 0) -> Unit
+    fontStyle: Int = 0,
+    content: @Composable () -> Unit
 ) {
     val override = if (accentArgb == 0) null else Color(accentArgb)
     val dynamic = look == "you" && Build.VERSION.SDK_INT >= 31
@@ -301,7 +302,7 @@ fun JarvisTheme(
     CompositionLocalProvider(LocalJColors provides colors, LocalSurface provides surface) {
         MaterialTheme(
             colorScheme = scheme,
-            typography = typeFor(colors),
+            typography = appTypography(fontStyle, typeFor(colors)),
             content = content
         )
     }
