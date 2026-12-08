@@ -1,0 +1,663 @@
+package com.jarvis.app.ui
+
+import android.Manifest
+import android.app.Activity
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Storefront
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.jarvis.app.CrashInfo
+import com.jarvis.app.R
+import com.jarvis.app.data.UserPrefs
+import com.jarvis.app.model.OrbMode
+import com.jarvis.app.model.SettingsPage
+import com.jarvis.app.model.Tab
+import com.jarvis.app.ui.dotify.DotifyNowPlayingSheet
+import com.jarvis.app.ui.dotify.DynamicIslandMusicOverlay
+import com.jarvis.app.ui.dotify.FameCipherEngine
+import com.jarvis.app.ui.dotify.GlassCard
+import com.jarvis.app.ui.dotify.GlassMiniPlayerPill
+import com.jarvis.app.ui.dotify.LiveGlassBackground
+import com.jarvis.app.ui.dotify.SystemMediaBridge
+import com.jarvis.app.ui.dotify.TasteStatsTracker
+import com.jarvis.app.ui.dotify.ThemeController
+import com.jarvis.app.ui.theme.J
+import com.jarvis.app.ui.theme.JarvisTheme
+import com.jarvis.app.vm.JarvisViewModel
+import com.jarvis.app.vm.UiState
+import kotlinx.coroutines.delay
+
+val LocalThemeController = compositionLocalOf<ThemeController?> { null }
+
+@Composable
+fun JarvisRoot(vm: JarvisViewModel) {
+    val state by vm.state.collectAsState()
+    val life = LocalLifecycleOwner.current
+    DisposableEffect(life) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    vm.setScreen(true)
+                    vm.refreshDevice()
+                }
+                Lifecycle.Event.ON_STOP -> vm.setScreen(false)
+                else -> Unit
+            }
+        }
+        life.lifecycle.addObserver(observer)
+        onDispose { life.lifecycle.removeObserver(observer) }
+    }
+    val mic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    val cam = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    val notif = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    LaunchedEffect(state.permAsk) {
+        when (state.permAsk) {
+            "mic" -> mic.launch(Manifest.permission.RECORD_AUDIO)
+            "cam" -> cam.launch(Manifest.permission.CAMERA)
+            "notif" -> notif.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (state.permAsk != null) vm.consumePerm()
+    }
+    val rootCtx = LocalContext.current
+    LaunchedEffect(Unit) { CrashHub.init(rootCtx.applicationContext) }
+    VoiceHost(state.voiceSession, vm::onPartial, vm::onSpeechResult, vm::onSpeechError, vm::onListening)
+    val base = LocalDensity.current
+    val mul = when (state.density) {
+        "compact" -> 0.92f
+        "roomy" -> 1.08f
+        else -> 1f
+    }
+    CompositionLocalProvider(LocalDensity provides Density(base.density * mul, base.fontScale * state.font)) {
+        JarvisTheme(state.theme, state.accent, state.surface) {
+            Box(Modifier.fillMaxSize()) {
+                if (!state.onboardingDone) Onboarding(state, vm) else MainShell(state, vm)
+                CrashOverlay()
+            }
+        }
+    }
+}
+
+@Composable
+private fun MainShell(state: UiState, vm: JarvisViewModel) {
+    val fxCtx = LocalContext.current
+    remember { Fx.load(UserPrefs(fxCtx.applicationContext)) }
+    remember {
+        SiteHub.editHandler = { t -> SiteHub.html = null; vm.submitText("измени сайт: " + t) }
+        0
+    }
+    LaunchedEffect(SiteHub.openSites) {
+        if (SiteHub.openSites) {
+            SiteHub.openSites = false
+            ChatNav.section = "sites"
+            vm.selectTab(Tab.CHAT)
+        }
+    }
+    val lastBack = remember { LongArray(1) }
+    BackHandler(enabled = SiteHub.html == null) {
+        if (state.tab == Tab.SETTINGS && state.page != SettingsPage.ROOT) {
+            vm.backPage()
+        } else if (state.tab != Tab.HOME) {
+            vm.selectTab(Tab.HOME)
+        } else {
+            val now = System.currentTimeMillis()
+            if (now - lastBack[0] < 2000L) {
+                (fxCtx as? Activity)?.finish()
+            } else {
+                lastBack[0] = now
+                Toast.makeText(fxCtx, "Нажмите «назад» ещё раз, чтобы выйти", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    LaunchedEffect(Unit) {
+        if (CrashInfo.exists(fxCtx)) {
+            vm.showBanner("Было падение приложения. Нажмите сюда, чтобы открыть и скопировать текст ошибки.")
+        }
+    }
+
+    val theme = remember { ThemeController(fxCtx.applicationContext) }
+    val preset by theme.currentPreset.collectAsState()
+    val glassAlpha by theme.glassAlpha.collectAsState()
+    val borderAlpha by theme.borderAlpha.collectAsState()
+    val accent = preset.accent
+    val glassBg = preset.glassBg.copy(alpha = glassAlpha)
+    val borderColor = preset.glassBorder.copy(alpha = borderAlpha)
+
+    val mediaBridge = remember { SystemMediaBridge(fxCtx.applicationContext) }
+    DisposableEffect(mediaBridge) {
+        onDispose { mediaBridge.release() }
+    }
+    val nowPlaying by mediaBridge.state.collectAsState()
+    var showNowPlaying by remember { mutableStateOf(false) }
+    var lastRecordedKey by remember { mutableStateOf("") }
+
+    LaunchedEffect(nowPlaying.title, nowPlaying.artist, nowPlaying.isPlaying) {
+        val key = "${nowPlaying.artist.lowercase()}|${nowPlaying.title.lowercase()}"
+        if (nowPlaying.isPlaying && nowPlaying.title.isNotBlank() && key != lastRecordedKey) {
+            delay(4000L)
+            lastRecordedKey = key
+            FameCipherEngine.recordTrackPlay(fxCtx, nowPlaying.artist, nowPlaying.title)
+            TasteStatsTracker.recordListen(fxCtx, nowPlaying.artist, nowPlaying.title)
+        }
+    }
+
+    val dock = dockIndex(state.tab)
+
+    CompositionLocalProvider(LocalThemeController provides theme) {
+        Box(Modifier.fillMaxSize()) {
+            LiveGlassBackground(controller = theme, modifier = Modifier.fillMaxSize())
+            Scaffold(
+                modifier = Modifier.fillMaxSize().imePadding(),
+                containerColor = Color.Transparent,
+                bottomBar = {
+                    Column {
+                        state.undo?.let { UndoBar(it.description, it.secondsLeft, vm::cancelUndo) }
+                        GlassMiniPlayerPill(
+                            state = nowPlaying,
+                            accentColor = accent,
+                            glassBg = glassBg,
+                            borderColor = borderColor,
+                            onTogglePlay = { mediaBridge.togglePlayPause() },
+                            onToggleLike = { mediaBridge.toggleLike() },
+                            onExpandClick = { showNowPlaying = true },
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                        )
+                        GlassDock(dock, theme) { i ->
+                            when (i) {
+                                0 -> vm.selectTab(Tab.HOME)
+                                1 -> vm.selectTab(Tab.CHAT)
+                                2 -> { DockNav.cloudSection = "market"; vm.selectTab(Tab.CLOUD) }
+                                else -> { DockNav.cloudSection = "profile"; vm.selectTab(Tab.CLOUD) }
+                            }
+                        }
+                    }
+                }
+            ) { padding ->
+                Column(Modifier.fillMaxSize().padding(padding)) {
+                    state.banner?.let { b ->
+                        Banner(b, vm::dismissBanner, if (b.startsWith("Было падение")) ({ CrashHub.open(fxCtx) }) else null)
+                    }
+                    if (dock == 0) CoreSwitcher(state.tab, theme) { vm.selectTab(it) }
+                    val screenKey = if (dock == 0) state.tab.ordinal else dock * 10
+                    AnimatedContent(
+                        targetState = screenKey,
+                        modifier = Modifier.weight(1f),
+                        transitionSpec = {
+                            (fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) +
+                                scaleIn(spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow), initialScale = 0.96f)) togetherWith
+                                fadeOut(spring(stiffness = Spring.StiffnessMedium))
+                        },
+                        label = "dockScreen"
+                    ) { key ->
+                        val m = Modifier.fillMaxSize()
+                        when {
+                            key == 10 -> ChatScreen(state, vm, m)
+                            key == 20 -> CloudScreen(m, "market", theme)
+                            key == 30 -> CloudScreen(m, "profile", theme)
+                            else -> when (Tab.values()[key]) {
+                                Tab.TASKS -> TasksScreen(state, vm, m, theme)
+                                Tab.SYSTEM -> SystemScreen(state, vm, m, theme)
+                                Tab.NOTES -> NotesScreen(state, vm, m, theme)
+                                Tab.SETTINGS -> SettingsScreen(state, vm, m)
+                                else -> HomeScreen(state, vm, m, theme)
+                            }
+                        }
+                    }
+                }
+            }
+
+            DynamicIslandMusicOverlay(
+                state = nowPlaying,
+                accentColor = accent,
+                isJarvisListening = state.listening,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 4.dp)
+                    .clickable { if (nowPlaying.title.isNotBlank()) showNowPlaying = true }
+            )
+
+            if (showNowPlaying) {
+                DotifyNowPlayingSheet(
+                    state = nowPlaying,
+                    bridge = mediaBridge,
+                    accentColor = accent,
+                    onDismiss = { showNowPlaying = false }
+                )
+            }
+
+            SiteHub.html?.let { h -> SitePreview(h) { SiteHub.html = null } }
+            UpdateHost()
+        }
+    }
+}
+
+object DockNav {
+    var cloudSection by mutableStateOf("profile")
+}
+
+private fun dockIndex(tab: Tab): Int = when (tab) {
+    Tab.CHAT -> 1
+    Tab.CLOUD -> if (DockNav.cloudSection == "market") 2 else 3
+    else -> 0
+}
+
+@Composable
+private fun GlassDock(selected: Int, theme: ThemeController, onSelect: (Int) -> Unit) {
+    val labels = listOf("Ядро", "Студия", "Маркет", "Профиль")
+    val icons = listOf(Icons.Filled.Hub, Icons.Filled.AutoAwesome, Icons.Filled.Storefront, Icons.Filled.Person)
+    val preset by theme.currentPreset.collectAsState()
+    val accent = preset.accent
+    val shape = RoundedCornerShape(28.dp)
+    Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(64.dp)
+                .clip(shape)
+                .background(Color(0xFF0B0E10).copy(alpha = 0.82f))
+                .border(1.dp, Color.White.copy(alpha = 0.12f), shape)
+                .animateContentSize(spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow))
+                .padding(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            labels.forEachIndexed { i, label ->
+                if (i > 0) Box(Modifier.width(1.dp).height(28.dp).background(Color.White.copy(alpha = 0.08f)))
+                val sel = i == selected
+                val w by animateFloatAsState(if (sel) 1.35f else 1f, spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMediumLow), label = "slotW")
+                val hl by animateFloatAsState(if (sel) 1f else 0f, spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMedium), label = "slotHl")
+                val tint = lerp(Color.White.copy(alpha = 0.55f), accent, hl)
+                Box(
+                    Modifier
+                        .weight(w)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(accent.copy(alpha = 0.16f * hl))
+                        .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) { onSelect(i) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        Icon(icons[i], contentDescription = label, tint = tint, modifier = Modifier.size(24.dp))
+                        Text(label, color = tint, fontSize = 11.sp, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CoreSwitcher(tab: Tab, theme: ThemeController, onPick: (Tab) -> Unit) {
+    val items = listOf("Орб" to Tab.HOME, "Задачи" to Tab.TASKS, "Система" to Tab.SYSTEM, "Настройки" to Tab.SETTINGS)
+    val preset by theme.currentPreset.collectAsState()
+    val accent = preset.accent
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        items.forEach { (label, t) ->
+            val sel = tab == t
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(if (sel) accent else Color.White.copy(alpha = 0.08f))
+                    .border(1.dp, if (sel) accent else Color.White.copy(alpha = 0.12f), RoundedCornerShape(50))
+                    .clickable { onPick(t) }
+                    .padding(horizontal = 14.dp, vertical = 7.dp)
+            ) {
+                Text(
+                    label,
+                    color = if (sel) Color(0xFF04140D) else Color.White.copy(alpha = 0.80f),
+                    fontSize = 13.sp,
+                    fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GlassQuickChip(label: String, accent: Color, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(50)
+    Box(
+        Modifier
+            .clip(shape)
+            .background(Color.White.copy(alpha = 0.08f))
+            .border(1.dp, accent.copy(alpha = 0.30f), shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+    ) {
+        Text(label, color = Color.White.copy(alpha = 0.90f), fontSize = 13.sp, maxLines = 1)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HomeScreen(state: UiState, vm: JarvisViewModel, modifier: Modifier, theme: ThemeController) {
+    val j = J()
+    val preset by theme.currentPreset.collectAsState()
+    val accent = preset.accent
+    val list = rememberLazyListState()
+    LaunchedEffect(state.feed.size) {
+        if (state.feed.isNotEmpty()) list.animateScrollToItem(state.feed.lastIndex)
+    }
+    Column(modifier.padding(horizontal = 16.dp)) {
+        if (state.whatsNew) {
+            GlassCard(theme, Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Что нового", color = accent, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "7.0.0: эстетика тёмного стекла Dotify, живой мини-плеер, шифр ачивок, неоновая рамка экрана и комнаты орбит.",
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontSize = 13.sp
+                    )
+                    TextButton(onClick = vm::dismissNews) { Text("Понятно", color = accent) }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+        if (!state.hasKey) {
+            GlassCard(theme, Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp)) {
+                    Text(stringResource(R.string.need_key), color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp)
+                    TextButton(onClick = {
+                        vm.openPage(SettingsPage.BRAIN)
+                        vm.selectTab(Tab.SETTINGS)
+                    }) { Text(stringResource(R.string.settings_brain), color = accent) }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+        Text("BIRFORT", color = accent, fontSize = 13.sp, letterSpacing = 6.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
+        Text(state.statusLine, color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
+        JarvisOrbHost(
+            mode = if (state.listening) OrbMode.LISTEN else state.orb,
+            level = state.level,
+            animate = state.screenOn && state.anim != "off",
+            rich = state.anim == "full",
+            style = state.orbStyle,
+            pixel = state.orbPixel,
+            flow = state.colorFlow,
+            onClick = vm::toggleMic,
+            modifier = Modifier.align(Alignment.CenterHorizontally).padding(vertical = 6.dp)
+        )
+        if (state.partial.isNotBlank()) Text(state.partial, color = accent, modifier = Modifier.align(Alignment.CenterHorizontally))
+        if (state.agentLine.isNotBlank() && state.subtitles) {
+            Text(state.agentLine, color = preset.secondary, fontSize = 13.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GlassQuickChip(stringResource(R.string.chip_flash), accent, vm::toggleTorch)
+            GlassQuickChip(stringResource(R.string.chip_silence), accent) { vm.runScenario("тишина") }
+            GlassQuickChip(stringResource(R.string.chip_night), accent) { vm.runScenario("ночь") }
+            GlassQuickChip(stringResource(R.string.chip_note), accent) { vm.selectTab(Tab.NOTES) }
+        }
+        Spacer(Modifier.height(8.dp))
+        val bgShape = RoundedCornerShape(18.dp)
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .clip(bgShape)
+                .background(if (state.bgRunning) j.bad.copy(alpha = 0.22f) else accent.copy(alpha = 0.88f))
+                .border(1.dp, if (state.bgRunning) j.bad.copy(alpha = 0.55f) else accent, bgShape)
+                .clickable(onClick = vm::toggleBackground)
+                .padding(vertical = 13.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = if (state.bgRunning) "Остановить фон" else stringResource(R.string.bg_button),
+                color = if (state.bgRunning) Color.White else Color(0xFF04140D),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(stringResource(R.string.bg_hint), color = Color.White.copy(alpha = 0.5f), fontSize = 12.sp)
+        Spacer(Modifier.height(6.dp))
+        IslandPanel(state.aliases, vm)
+        if (state.download in 0f..0.99f) {
+            LinearProgressIndicator(progress = { state.download }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp), color = accent)
+        }
+        LazyColumn(state = list, modifier = Modifier.weight(1f).padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(state.feed, key = { it.id }) { FeedCard(it) }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 6.dp)
+                .clip(RoundedCornerShape(26.dp))
+                .background(Color(0xFF0B0E12).copy(alpha = 0.78f))
+                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(26.dp))
+                .padding(horizontal = 8.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = state.input,
+                onValueChange = vm::setInput,
+                modifier = Modifier.weight(1f),
+                placeholder = { Text(stringResource(R.string.input_hint), color = Color.White.copy(alpha = 0.45f)) },
+                colors = fieldColors(),
+                singleLine = true
+            )
+            IconButton(onClick = vm::toggleMic) {
+                Icon(Icons.Filled.Mic, contentDescription = "Микрофон", tint = if (state.listening) j.bad else accent)
+            }
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(accent)
+                    .clickable(onClick = vm::submitFromField),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Filled.Send, contentDescription = stringResource(R.string.send), tint = Color(0xFF04140D), modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun TasksScreen(state: UiState, vm: JarvisViewModel, modifier: Modifier, theme: ThemeController) {
+    val preset by theme.currentPreset.collectAsState()
+    val accent = preset.accent
+    LazyColumn(modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item { Text("Очередь", color = accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
+        if (state.tasks.isEmpty()) {
+            item { Text("Экранных задач нет. Простые команды сюда не встают — они выполняются сразу.", color = Color.White.copy(alpha = 0.55f), fontSize = 13.sp) }
+        }
+        items(state.tasks) { task ->
+            GlassCard(theme, Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(task.title, color = Color.White, fontWeight = FontWeight.SemiBold)
+                    Text("${task.status}. ${task.detail}", color = Color.White.copy(alpha = 0.65f), fontSize = 13.sp)
+                    Row {
+                        TextButton(onClick = { vm.cancelTask(task.id) }) { Text("Отмена", color = accent) }
+                        TextButton(onClick = { vm.retryTask(task.id) }) { Text("Повтор", color = accent) }
+                    }
+                }
+            }
+        }
+        item { Text("Журнал", color = accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp)) }
+        items(state.feed.takeLast(40)) { FeedCard(it) }
+        item { JOutlinedButton(onClick = vm::clearJournal) { Text("Очистить журнал") } }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SystemScreen(state: UiState, vm: JarvisViewModel, modifier: Modifier, theme: ThemeController) {
+    val preset by theme.currentPreset.collectAsState()
+    val accent = preset.accent
+    val r = state.readings
+    var volume by remember(r.volume) { mutableFloatStateOf(r.volume.toFloat()) }
+    var bright by remember(r.brightness) { mutableFloatStateOf((r.brightness ?: 40).toFloat()) }
+    val sliderColors = SliderDefaults.colors(
+        thumbColor = accent,
+        activeTrackColor = accent,
+        inactiveTrackColor = Color.White.copy(alpha = 0.14f)
+    )
+    Column(modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        GlassCard(theme, Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Громкость ${volume.toInt()}%", color = Color.White, fontWeight = FontWeight.Medium)
+                Slider(
+                    value = volume,
+                    onValueChange = { volume = it },
+                    onValueChangeFinished = { vm.setVolume(volume.toInt()) },
+                    valueRange = 0f..100f,
+                    colors = sliderColors
+                )
+                Text(
+                    "Яркость ${bright.toInt()}%" + if (r.canWriteSettings) "" else " · нет разрешения",
+                    color = Color.White,
+                    fontWeight = FontWeight.Medium
+                )
+                Slider(
+                    value = bright,
+                    onValueChange = { bright = it },
+                    onValueChangeFinished = { vm.setBrightness(bright.toInt()) },
+                    valueRange = 0f..100f,
+                    colors = sliderColors
+                )
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GlassQuickChip(if (r.torch) "Фонарик выкл" else "Фонарик вкл", accent, vm::toggleTorch)
+            GlassQuickChip("Утро", accent) { vm.runScenario("утро") }
+            GlassQuickChip("Что в буфере", accent, vm::readClipboard)
+        }
+        GlassCard(theme, Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Wi‑Fi: ${onOff(r.wifiOn)}. На Android 10+ открывается системная панель.", color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp)
+                JOutlinedButton(onClick = vm::openWifi) { Text("Панель Wi‑Fi") }
+                Text("Bluetooth: ${onOff(r.bluetoothOn)}.", color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp)
+                JOutlinedButton(onClick = vm::openBluetooth) { Text("Настройки Bluetooth") }
+                Text("Приложений в списке запуска: ${r.appCount}.", color = Color.White.copy(alpha = 0.5f), fontSize = 12.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun NotesScreen(state: UiState, vm: JarvisViewModel, modifier: Modifier, theme: ThemeController) {
+    val preset by theme.currentPreset.collectAsState()
+    val accent = preset.accent
+    Column(modifier.padding(16.dp)) {
+        TextButton(onClick = { vm.selectTab(Tab.HOME) }) { Text(stringResource(R.string.back), color = Color.White.copy(alpha = 0.8f)) }
+        Text(stringResource(R.string.nav_notes), color = accent, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        GlassCard(theme, Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = state.noteDraft,
+                    onValueChange = vm::setNoteDraft,
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("Текст заметки", color = Color.White.copy(alpha = 0.45f)) },
+                    colors = fieldColors()
+                )
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(accent)
+                        .clickable(onClick = vm::addNote)
+                        .padding(vertical = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("Записать", color = Color(0xFF04140D), fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+        LazyColumn(Modifier.weight(1f).padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(state.notes) { note ->
+                GlassCard(theme, Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp)) {
+                        Text(note.text, color = Color.White)
+                        TextButton(onClick = { vm.deleteNote(note.id) }) { Text("Удалить", color = accent) }
+                    }
+                }
+            }
+        }
+    }
+}
