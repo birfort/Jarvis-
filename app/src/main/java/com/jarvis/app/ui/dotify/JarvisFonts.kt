@@ -14,7 +14,7 @@ import java.io.File
  * Кастомные шрифты (.ttf / .otf), в том числе пиксельный «Minecraft».
  *
  * Источники (по приоритету для стиля 2 «Minecraft»):
- *  1) файл, выбранный пользователем (filesDir/fonts/*.ttf, активный — [activeName]);
+ *  1) файл, выбранный пользователем (filesDir/fonts/имя_файла.ttf, активный — [activeName]);
  *  2) assets/fonts/pixel.ttf (кладётся в репозиторий);
  *  3) системный Monospace.
  *
