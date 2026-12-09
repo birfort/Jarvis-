@@ -2,6 +2,7 @@
 
 package com.jarvis.app.ui
 
+import com.jarvis.app.cloud.currentTier
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -74,7 +75,7 @@ import com.jarvis.app.ui.dotify.ListeningRoomUi
 import com.jarvis.app.ui.dotify.OrbitFriendUi
 import com.jarvis.app.ui.dotify.OrbitSocialScreen
 import com.jarvis.app.ui.dotify.ThemeController
-import com.jarvis.app.ui.dotify.ThemeSettingsSheet
+import com.jarvis.app.ui.dotify.DotifyCustomizationHost
 import com.jarvis.app.ui.theme.J
 import kotlinx.coroutines.delay
 
@@ -372,7 +373,7 @@ private fun ProfileHome(st: CloudState, theme: ThemeController, onOpen: (String)
             }
         }
     }
-    if (showTheme) ThemeSettingsSheet(controller = theme, isPro = me.isRoot || me.effectiveTier(now) != "FREE", onDismiss = { showTheme = false })
+    if (showTheme) DotifyCustomizationHost(controller = theme, tier = me.currentTier(now), onDismiss = { showTheme = false })
     if (showFame) {
         val lvl = me.level.toInt().coerceAtLeast(1)
         FameBottomSheet(

@@ -94,11 +94,16 @@ import com.jarvis.app.data.UserPrefs
 import com.jarvis.app.model.OrbMode
 import com.jarvis.app.model.SettingsPage
 import com.jarvis.app.model.Tab
+import com.jarvis.app.cloud.currentTier
 import com.jarvis.app.ui.dotify.DotifyNowPlayingSheet
 import com.jarvis.app.ui.dotify.DynamicIslandMusicOverlay
 import com.jarvis.app.ui.dotify.FameCipherEngine
 import com.jarvis.app.ui.dotify.GlassCard
 import com.jarvis.app.ui.dotify.GlassMiniPlayerPill
+import com.jarvis.app.ui.dotify.GestureAction
+import com.jarvis.app.ui.dotify.GestureSurface
+import com.jarvis.app.ui.dotify.dotifySwipe
+import com.jarvis.app.ui.dotify.performGesture
 import com.jarvis.app.ui.dotify.LiveGlassBackground
 import com.jarvis.app.ui.dotify.SystemMediaBridge
 import com.jarvis.app.ui.dotify.TasteStatsTracker
@@ -211,6 +216,18 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
     }
     val nowPlaying by mediaBridge.state.collectAsState()
     var showNowPlaying by remember { mutableStateOf(false) }
+    // жесты «Библиотека»: свайп по основному экрану (по умолчанию выключены)
+    val libL by theme.player.swipe(GestureSurface.LIBRARY, true).flow.collectAsState()
+    val libR by theme.player.swipe(GestureSurface.LIBRARY, false).flow.collectAsState()
+
+    // Единая точка тарифа: облако (Profile.tier) -> Entitlements -> UI. Больше нигде тариф не вычисляется.
+    val cloudState by com.jarvis.app.cloud.Cloud.state.collectAsState()
+    val tier by com.jarvis.app.island.Entitlements.tierFlow.collectAsState()
+    val meTier = cloudState.me?.currentTier(System.currentTimeMillis())
+    LaunchedEffect(meTier) {
+        if (meTier != null) com.jarvis.app.island.Entitlements.setTier(meTier)
+    }
+    LaunchedEffect(tier) { theme.enforceTier(tier) }
     var lastRecordedKey by remember { mutableStateOf("") }
 
     LaunchedEffect(nowPlaying.title, nowPlaying.artist, nowPlaying.isPlaying) {
@@ -226,7 +243,16 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
     val dock = dockIndex(state.tab)
 
     CompositionLocalProvider(LocalThemeController provides theme) {
-        Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier.fillMaxSize().then(
+                if (libL != GestureAction.NONE || libR != GestureAction.NONE) {
+                    Modifier.dotifySwipe(
+                        onLeft = { performGesture(libL, mediaBridge, onOpenPlayer = { showNowPlaying = true }, onLyrics = { showNowPlaying = true }, onQueue = { showNowPlaying = true }) },
+                        onRight = { performGesture(libR, mediaBridge, onOpenPlayer = { showNowPlaying = true }, onLyrics = { showNowPlaying = true }, onQueue = { showNowPlaying = true }) }
+                    )
+                } else Modifier
+            )
+        ) {
             LiveGlassBackground(controller = theme, modifier = Modifier.fillMaxSize())
             Scaffold(
                 modifier = Modifier.fillMaxSize().imePadding(),
@@ -242,7 +268,8 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
                             onTogglePlay = { mediaBridge.togglePlayPause() },
                             onToggleLike = { mediaBridge.toggleLike() },
                             onExpandClick = { showNowPlaying = true },
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                            modifier = Modifier.padding(horizontal = 0.dp, vertical = 0.dp),
+                            bridge = mediaBridge
                         )
                         GlassDock(dock, theme) { i ->
                             when (i) {
@@ -308,14 +335,12 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
             )
 
             if (showNowPlaying) {
-                val cloudState by com.jarvis.app.cloud.Cloud.state.collectAsState()
-                val isPro = cloudState.me?.let { it.isRoot || it.effectiveTier(System.currentTimeMillis()) != "FREE" } ?: false
                 DotifyNowPlayingSheet(
                     state = nowPlaying,
                     bridge = mediaBridge,
                     accentColor = accent,
                     theme = theme,
-                    isPro = isPro,
+                    tier = tier,
                     onDismiss = { showNowPlaying = false }
                 )
             }

@@ -242,13 +242,16 @@ private fun typeFor(c: JColors) = Typography(
 
 fun appTypography(fontStyle: Int, base: Typography = Typography()): Typography {
     if (fontStyle == 0) return base
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    @Suppress("UNUSED_VARIABLE")
+    val fontVersion = com.jarvis.app.ui.dotify.JarvisFonts.version // пересборка при смене/импорте .ttf
     val family = when (fontStyle) {
         1 -> FontFamily.Monospace
-        2 -> FontFamily.Monospace
+        2 -> com.jarvis.app.ui.dotify.JarvisFonts.pixelFamily(ctx)
         3 -> FontFamily.Serif
         else -> FontFamily.Default
     }
-    val ls = if (fontStyle == 2) 0.55.sp else 0.sp
+    val ls = if (fontStyle == 2) 0.2.sp else 0.sp
     return Typography(
         displayLarge = base.displayLarge.copy(fontFamily = family, letterSpacing = ls),
         displayMedium = base.displayMedium.copy(fontFamily = family, letterSpacing = ls),

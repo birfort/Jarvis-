@@ -9,6 +9,7 @@ import android.net.Uri
 import android.view.Surface
 import android.view.TextureView
 import android.widget.Toast
+import com.jarvis.app.cloud.Tier
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.LinearEasing
@@ -93,7 +94,7 @@ data class JarvisThemePreset(
     val secondary: Color,
     val glassBg: Color,
     val glassBorder: Color,
-    val proOnly: Boolean = false
+    val minTier: Tier = Tier.FREE
 )
 
 class ThemeController(context: Context) {
@@ -101,66 +102,69 @@ class ThemeController(context: Context) {
     private val prefs = context.applicationContext
         .getSharedPreferences("jarvis_theme_prefs", Context.MODE_PRIVATE)
 
+    /** Настройки плеера / мини-плеера / жестов / пресетов / библиотеки (см. PlayerSettings.kt). */
+    val player = PlayerSettings(context)
+
     val presets: List<JarvisThemePreset> = listOf(
         JarvisThemePreset(
             id = "sakura_midnight", name = "Мята / Sakura",
             accent = Color(0xFF2EE59D), secondary = Color(0xFFFF8FB1),
             glassBg = Color(0xFF14171A), glassBorder = Color(0xFFBFFFE6),
-            proOnly = false
+            minTier = Tier.FREE
         ),
         JarvisThemePreset(
             id = "obsidian_void", name = "AMOLED",
             accent = Color(0xFFE6E6EA), secondary = Color(0xFF8A8F98),
             glassBg = Color(0xFF060607), glassBorder = Color(0xFFFFFFFF),
-            proOnly = false
+            minTier = Tier.FREE
         ),
         JarvisThemePreset(
             id = "neutral_graphite", name = "Нейтральная",
             accent = Color(0xFF7CA4FF), secondary = Color(0xFF9FB4D6),
             glassBg = Color(0xFF12151C), glassBorder = Color(0xFFD5E2FF),
-            proOnly = false
+            minTier = Tier.FREE
         ),
         JarvisThemePreset(
             id = "cyber_cyan", name = "Небо / Cyan",
             accent = Color(0xFF00E5FF), secondary = Color(0xFF7C4DFF),
             glassBg = Color(0xFF0A1519), glassBorder = Color(0xFF9CF3FF),
-            proOnly = true
+            minTier = Tier.CORE
         ),
         JarvisThemePreset(
             id = "crimson_emo", name = "Кримсон",
             accent = Color(0xFFFF2D4A), secondary = Color(0xFFB00020),
             glassBg = Color(0xFF150708), glassBorder = Color(0xFFFF8A96),
-            proOnly = true
+            minTier = Tier.CORE
         ),
         JarvisThemePreset(
             id = "neon_pink", name = "Цветочная",
             accent = Color(0xFFFF2BD6), secondary = Color(0xFFFF5CAA),
             glassBg = Color(0xFF130613), glassBorder = Color(0xFFFFA3EC),
-            proOnly = true
+            minTier = Tier.CORE
         ),
         JarvisThemePreset(
             id = "tokyo_rain", name = "Фиолетовая",
             accent = Color(0xFF8B7CFF), secondary = Color(0xFFC77DFF),
             glassBg = Color(0xFF0E1030), glassBorder = Color(0xFFB7B0FF),
-            proOnly = true
+            minTier = Tier.CORE
         ),
         JarvisThemePreset(
             id = "toxic_matrix", name = "Матрица",
             accent = Color(0xFFB6FF00), secondary = Color(0xFF00FF66),
             glassBg = Color(0xFF07110A), glassBorder = Color(0xFFD9FF7A),
-            proOnly = true
+            minTier = Tier.APEX
         ),
         JarvisThemePreset(
             id = "sunset_amber", name = "Закат",
             accent = Color(0xFFFF8C42), secondary = Color(0xFFFF3C6F),
             glassBg = Color(0xFF180D08), glassBorder = Color(0xFFFFC89E),
-            proOnly = true
+            minTier = Tier.APEX
         ),
         JarvisThemePreset(
             id = "frost_glass", name = "Аква / Лёд",
             accent = Color(0xFF42F5E6), secondary = Color(0xFF7CC8FF),
             glassBg = Color(0xFF0B1C22), glassBorder = Color(0xFFDDF9FF),
-            proOnly = true
+            minTier = Tier.APEX
         )
     )
 
@@ -243,6 +247,21 @@ class ThemeController(context: Context) {
         val x = v.coerceIn(0.0f, 0.40f)
         _borderAlpha.value = x
         prefs.edit().putFloat(KEY_BORDER, x).apply()
+    }
+
+    /** Тариф упал (подписка истекла) — откатываем то, что больше не положено. */
+    fun enforceTier(tier: Tier) {
+        val cur = _currentPreset.value
+        if (!tier.atLeast(cur.minTier)) selectPreset(presets.first { it.minTier == Tier.FREE }.id)
+        if (!seekStyleAllowed(_seekBarStyle.value, tier)) setSeekBarStyle(0)
+        if (!tier.atLeast(Tier.CORE)) {
+            if (_playerStyle.value == 2) setPlayerStyle(0)
+            if (_playerBgStyle.value == 3 || _playerBgStyle.value == 4) setPlayerBgStyle(0)
+            if (_glassType.value == 1) setGlassType(0)
+            if (_canvasBgMode.value == 2) setCanvasBgMode(1)
+        }
+        if (!tier.atLeast(Tier.APEX) && _canvasBgMode.value == 3) setCanvasBgMode(1)
+        player.enforceTier(tier)
     }
 
     fun setFontStyle(v: Int) {
@@ -713,10 +732,12 @@ fun GlassCard(
 @Composable
 fun ThemeSettingsSheet(
     controller: ThemeController,
-    isPro: Boolean = false,
+    tier: Tier = Tier.FREE,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val limits = tier.limits
+    var fontTick by remember { mutableIntStateOf(0) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var tabIndex by remember { mutableIntStateOf(0) }
 
@@ -735,11 +756,33 @@ fun ThemeSettingsSheet(
     val coverInCover by controller.coverInCover.collectAsState()
     val ecoMode by controller.ecoMode.collectAsState()
 
-    fun requirePro(featureName: String, action: () -> Unit) {
-        if (isPro) {
+    /** Блокировка по тарифу: [min] — минимальный тариф, при отказе показываем, какой нужен. */
+    fun requireTier(min: Tier, featureName: String, action: () -> Unit) {
+        if (tier.atLeast(min)) {
             action()
         } else {
-            Toast.makeText(context, "$featureName — доступно в PRO / PLUS", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "$featureName — с тарифа ${min.label}", Toast.LENGTH_SHORT).show()
+        }
+    }
+    fun lockOf(min: Tier): Tier? = if (tier.atLeast(min)) null else min
+
+    val fontPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            when (val r = JarvisFonts.importFont(context, uri, limits.customFontSlots)) {
+                is ImportResult.Ok -> {
+                    controller.setFontStyle(2)
+                    fontTick++
+                    Toast.makeText(
+                        context,
+                        if (r.cyrillic) "Шрифт «${r.name}» подключён" else "Шрифт «${r.name}» подключён, но без кириллицы — русские буквы будут системными",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+                ImportResult.NoSlots -> Toast.makeText(context, "Слоты шрифтов заняты (${tier.label}: ${limits.customFontSlots}). Удали старый.", Toast.LENGTH_LONG).show()
+                ImportResult.BadFile -> Toast.makeText(context, "Нужен рабочий .ttf / .otf до 8 МБ", Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -778,23 +821,27 @@ fun ThemeSettingsSheet(
                 Column {
                     Text("Кастомизация", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
                     Text(
-                        if (isPro) "PRO активен · открыты все эффекты" else "FREE · часть эффектов в PRO",
+                        when (tier) {
+                            Tier.FREE -> "FREE · базовые лимиты"
+                            Tier.CORE -> "CORE · расширенные лимиты"
+                            Tier.APEX -> "APEX · максимум и все лимиты"
+                        },
                         fontSize = 12.sp,
-                        color = if (isPro) preset.accent else Color.White.copy(alpha = 0.55f)
+                        color = if (tier != Tier.FREE) preset.accent else Color.White.copy(alpha = 0.55f)
                     )
                 }
                 Box(
                     Modifier
                         .clip(RoundedCornerShape(50))
-                        .background(if (isPro) preset.accent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f))
-                        .border(1.dp, if (isPro) preset.accent else Color.White.copy(alpha = 0.16f), RoundedCornerShape(50))
+                        .background(if (tier != Tier.FREE) preset.accent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f))
+                        .border(1.dp, if (tier != Tier.FREE) preset.accent else Color.White.copy(alpha = 0.16f), RoundedCornerShape(50))
                         .padding(horizontal = 12.dp, vertical = 5.dp)
                 ) {
                     Text(
-                        if (isPro) "PRO" else "FREE",
+                        tier.label,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
-                        color = if (isPro) preset.accent else Color.White.copy(alpha = 0.8f)
+                        color = if (tier != Tier.FREE) preset.accent else Color.White.copy(alpha = 0.8f)
                     )
                 }
             }
@@ -837,13 +884,9 @@ fun ThemeSettingsSheet(
                                 PresetTile(
                                     preset = p,
                                     selected = p.id == preset.id,
-                                    locked = p.proOnly && !isPro,
+                                    lock = lockOf(p.minTier),
                                     onClick = {
-                                        if (p.proOnly) {
-                                            requirePro("Тема «${p.name}»") { controller.selectPreset(p.id) }
-                                        } else {
-                                            controller.selectPreset(p.id)
-                                        }
+                                        requireTier(p.minTier, "Тема «${p.name}»") { controller.selectPreset(p.id) }
                                     },
                                     modifier = Modifier.weight(1f)
                                 )
@@ -857,25 +900,65 @@ fun ThemeSettingsSheet(
                     SectionTitle("Шрифт приложения")
                     Spacer(Modifier.height(8.dp))
                     val fonts = listOf(
-                        Triple(0, "Стандарт", false),
-                        Triple(1, "Моно", false),
-                        Triple(2, "Minecraft", true),
-                        Triple(3, "Готика", true)
+                        0 to "Стандарт",
+                        1 to "Моно",
+                        2 to "Minecraft",
+                        3 to "Готика"
                     )
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        fonts.forEach { (id, label, pro) ->
+                        fonts.forEach { (id, label) ->
                             OptionPill(
                                 label = label,
                                 selected = fontStyle == id,
-                                proBadge = pro && !isPro,
+                                lock = null,
                                 accent = preset.accent,
                                 modifier = Modifier.weight(1f),
+                                onClick = { controller.setFontStyle(id) }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    // Свой .ttf / .otf (для стиля «Minecraft»). Слоты зависят от тарифа.
+                    val files = remember(fontTick, JarvisFonts.version) { JarvisFonts.list(context) }
+                    val activeFont = remember(fontTick, JarvisFonts.version) { JarvisFonts.activeName(context) }
+                    Text(
+                        "Свой шрифт (.ttf): ${files.size}/${limits.customFontSlots}",
+                        fontSize = 12.sp, color = Color.White.copy(alpha = 0.6f)
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        files.forEach { f ->
+                            OptionPill(
+                                label = f.removeSuffix(".ttf").removeSuffix(".otf"),
+                                selected = f == activeFont,
+                                lock = null,
+                                accent = preset.accent,
+                                modifier = Modifier.width(130.dp),
                                 onClick = {
-                                    if (pro) requirePro("Шрифт $label") { controller.setFontStyle(id) }
-                                    else controller.setFontStyle(id)
+                                    if (f == activeFont) JarvisFonts.delete(context, f)
+                                    else { JarvisFonts.setActive(context, f); controller.setFontStyle(2) }
+                                    fontTick++
                                 }
                             )
                         }
+                        OptionPill(
+                            label = "+ Загрузить",
+                            selected = false,
+                            lock = lockOf(Tier.CORE),
+                            accent = preset.accent,
+                            modifier = Modifier.width(130.dp),
+                            onClick = {
+                                requireTier(Tier.CORE, "Свой шрифт") {
+                                    fontPicker.launch(arrayOf("font/ttf", "font/otf", "application/x-font-ttf", "application/octet-stream"))
+                                }
+                            }
+                        )
+                    }
+                    if (files.isNotEmpty()) {
+                        Text("Тап по активному шрифту — удалить", fontSize = 10.sp, color = Color.White.copy(alpha = 0.4f), modifier = Modifier.padding(top = 4.dp))
                     }
 
                     Spacer(Modifier.height(18.dp))
@@ -885,7 +968,7 @@ fun ThemeSettingsSheet(
                         OptionPill(
                             label = "Лёгкое 90 Гц",
                             selected = glassType == 0,
-                            proBadge = false,
+                            lock = null,
                             accent = preset.accent,
                             modifier = Modifier.weight(1f),
                             onClick = { controller.setGlassType(0) }
@@ -893,16 +976,16 @@ fun ThemeSettingsSheet(
                         OptionPill(
                             label = "Глубокое Blur",
                             selected = glassType == 1,
-                            proBadge = !isPro,
+                            lock = lockOf(Tier.CORE),
                             accent = preset.accent,
                             modifier = Modifier.weight(1f),
-                            onClick = { requirePro("Глубокое стекло") { controller.setGlassType(1) } }
+                            onClick = { requireTier(Tier.CORE, "Глубокое стекло") { controller.setGlassType(1) } }
                         )
                     }
                     Spacer(Modifier.height(12.dp))
                     SliderRow("Прозрачность стекла", glass, 0.35f..0.95f, preset.accent) { controller.setGlassAlpha(it) }
                     SliderRow("Свечение рамок", border, 0.0f..0.40f, preset.accent) { controller.setBorderAlpha(it) }
-                    if (isPro) {
+                    if (tier.atLeast(Tier.CORE)) {
                         SliderRow("Размытие стекла", glassBlur / 22f, 0f..1f, preset.accent) {
                             controller.setGlassBlurDp(it * 22f)
                         }
@@ -913,22 +996,19 @@ fun ThemeSettingsSheet(
                     SectionTitle("Стиль плеера")
                     Spacer(Modifier.height(8.dp))
                     val styles = listOf(
-                        Triple(0, "Стандартный", false),
-                        Triple(1, "Пластинка", false),
-                        Triple(2, "Большой", true)
+                        Triple(0, "Стандартный", Tier.FREE),
+                        Triple(1, "Пластинка", Tier.FREE),
+                        Triple(2, "Большой", Tier.CORE)
                     )
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        styles.forEach { (id, label, pro) ->
+                        styles.forEach { (id, label, min) ->
                             OptionPill(
                                 label = label,
                                 selected = playerStyle == id,
-                                proBadge = pro && !isPro,
+                                lock = lockOf(min),
                                 accent = preset.accent,
                                 modifier = Modifier.weight(1f),
-                                onClick = {
-                                    if (pro) requirePro("Стиль «$label»") { controller.setPlayerStyle(id) }
-                                    else controller.setPlayerStyle(id)
-                                }
+                                onClick = { requireTier(min, "Стиль «$label»") { controller.setPlayerStyle(id) } }
                             )
                         }
                     }
@@ -937,55 +1017,54 @@ fun ThemeSettingsSheet(
                     SectionTitle("Фон плеера")
                     Spacer(Modifier.height(8.dp))
                     val bgStyles = listOf(
-                        Triple(0, "Объединённый", false),
-                        Triple(1, "Нет", false),
-                        Triple(2, "Оттенок", true),
-                        Triple(3, "Обложка", true),
-                        Triple(4, "Цвет", true)
+                        Triple(0, "Объединённый", Tier.FREE),
+                        Triple(1, "Нет", Tier.FREE),
+                        Triple(2, "Оттенок", Tier.FREE),
+                        Triple(3, "Обложка", Tier.CORE),
+                        Triple(4, "Цвет", Tier.CORE)
                     )
                     Row(
                         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        bgStyles.forEach { (id, label, pro) ->
+                        bgStyles.forEach { (id, label, min) ->
                             OptionPill(
                                 label = label,
                                 selected = playerBg == id,
-                                proBadge = pro && !isPro,
+                                lock = lockOf(min),
                                 accent = preset.accent,
                                 modifier = Modifier.width(108.dp),
-                                onClick = {
-                                    if (pro) requirePro("Фон «$label»") { controller.setPlayerBgStyle(id) }
-                                    else controller.setPlayerBgStyle(id)
-                                }
+                                onClick = { requireTier(min, "Фон «$label»") { controller.setPlayerBgStyle(id) } }
                             )
                         }
                     }
 
                     Spacer(Modifier.height(16.dp))
-                    SectionTitle("Ползунок перемотки (7 стилей)")
+                    SectionTitle("Ползунок перемотки (${limits.seekStyles} из 7)")
                     Spacer(Modifier.height(8.dp))
                     val seekStyles = listOf(
-                        Triple(0, "Классический", false),
-                        Triple(1, "Тонкий", false),
-                        Triple(5, "Волновой", false),
-                        Triple(2, "Плавный", true),
-                        Triple(3, "Волнистый", true),
-                        Triple(4, "Переливы", true),
-                        Triple(6, "Живая волна", true)
+                        0 to "Классический",
+                        1 to "Тонкий",
+                        5 to "Волновой",
+                        2 to "Плавный",
+                        3 to "Волнистый",
+                        4 to "Переливы",
+                        6 to "Живая волна"
                     )
                     seekStyles.chunked(2).forEach { row ->
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            row.forEach { (id, label, pro) ->
+                            row.forEach { (id, label) ->
+                                val ok = seekStyleAllowed(id, tier)
+                                val need = if (SEEK_STYLE_ORDER.indexOf(id) < Tier.CORE.limits.seekStyles) Tier.CORE else Tier.APEX
                                 OptionPill(
                                     label = label,
                                     selected = seekStyle == id,
-                                    proBadge = pro && !isPro,
+                                    lock = if (ok) null else need,
                                     accent = preset.accent,
                                     modifier = Modifier.weight(1f),
                                     onClick = {
-                                        if (pro) requirePro("Ползунок «$label»") { controller.setSeekBarStyle(id) }
-                                        else controller.setSeekBarStyle(id)
+                                        if (ok) controller.setSeekBarStyle(id)
+                                        else Toast.makeText(context, "Ползунок «$label» — с тарифа ${need.label}", Toast.LENGTH_SHORT).show()
                                     }
                                 )
                             }
@@ -1007,17 +1086,17 @@ fun ThemeSettingsSheet(
                         Column(Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("Обложка в обложке", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
-                                if (!isPro) {
+                                if (!tier.atLeast(Tier.CORE)) {
                                     Spacer(Modifier.width(6.dp))
-                                    ProChip(preset.accent)
+                                    TierChip(preset.accent, Tier.CORE)
                                 }
                             }
                             Text("Мини-капсула трека сверху на экране текста", fontSize = 11.sp, color = Color.White.copy(alpha = 0.55f))
                         }
                         Switch(
-                            checked = coverInCover && isPro,
+                            checked = coverInCover && tier.atLeast(Tier.CORE),
                             onCheckedChange = { v ->
-                                requirePro("Обложка в обложке") { controller.setCoverInCover(v) }
+                                requireTier(Tier.CORE, "Обложка в обложке") { controller.setCoverInCover(v) }
                             },
                             colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = preset.accent)
                         )
@@ -1051,23 +1130,20 @@ fun ThemeSettingsSheet(
                     SectionTitle("Анимация Canvas")
                     Spacer(Modifier.height(8.dp))
                     val labels = listOf(
-                        Triple(0, "Нет", false),
-                        Triple(1, "Лепестки", false),
-                        Triple(2, "Сетка", true),
-                        Triple(3, "Частицы", true)
+                        Triple(0, "Нет", Tier.FREE),
+                        Triple(1, "Лепестки", Tier.FREE),
+                        Triple(2, "Сетка", Tier.CORE),
+                        Triple(3, "Частицы", Tier.APEX)
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        labels.forEach { (index, label, pro) ->
+                        labels.forEach { (index, label, min) ->
                             OptionPill(
                                 label = label,
                                 selected = mode == index,
-                                proBadge = pro && !isPro,
+                                lock = lockOf(min),
                                 accent = preset.accent,
                                 modifier = Modifier.weight(1f),
-                                onClick = {
-                                    if (pro) requirePro("Эффект «$label»") { controller.setCanvasBgMode(index) }
-                                    else controller.setCanvasBgMode(index)
-                                }
+                                onClick = { requireTier(min, "Эффект «$label»") { controller.setCanvasBgMode(index) } }
                             )
                         }
                     }
@@ -1104,14 +1180,14 @@ fun ThemeSettingsSheet(
 }
 
 @Composable
-private fun ProChip(accent: Color) {
+private fun TierChip(accent: Color, tier: Tier) {
     Box(
         Modifier
             .clip(RoundedCornerShape(6.dp))
             .background(accent.copy(alpha = 0.22f))
             .padding(horizontal = 5.dp, vertical = 1.dp)
     ) {
-        Text("PRO", fontSize = 9.sp, fontWeight = FontWeight.ExtraBold, color = accent)
+        Text(tier.label, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold, color = accent)
     }
 }
 
@@ -1119,7 +1195,7 @@ private fun ProChip(accent: Color) {
 private fun OptionPill(
     label: String,
     selected: Boolean,
-    proBadge: Boolean,
+    lock: Tier?,
     accent: Color,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
@@ -1142,9 +1218,9 @@ private fun OptionPill(
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             color = if (selected) accent else Color.White.copy(alpha = 0.85f)
         )
-        if (proBadge) {
+        if (lock != null) {
             Spacer(Modifier.width(4.dp))
-            ProChip(accent)
+            TierChip(accent, lock)
         }
     }
 }
@@ -1158,7 +1234,7 @@ private fun SectionTitle(text: String) {
 private fun PresetTile(
     preset: JarvisThemePreset,
     selected: Boolean,
-    locked: Boolean,
+    lock: Tier?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1198,8 +1274,8 @@ private fun PresetTile(
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
             modifier = Modifier.weight(1f)
         )
-        if (locked) {
-            ProChip(preset.accent)
+        if (lock != null) {
+            TierChip(preset.accent, lock)
         }
     }
 }
