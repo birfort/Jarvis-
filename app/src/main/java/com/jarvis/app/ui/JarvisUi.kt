@@ -506,7 +506,7 @@ private fun HomeScreen(state: UiState, vm: JarvisViewModel, modifier: Modifier, 
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("Что нового", color = accent, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "10.0.0: эстетика тёмного стекла Dotify, побуквенное караоке 90 Гц, кастомизация тем и плеера, отступ под Dynamic Island.",
+                                "10.2.0: встроенный плеер Media3 с 6-полосным эквалайзером, 8D/16D и Slowed/Sped Up, плавное караоке, инвентарь с предпросмотром и Орбиты.",
                                 color = Color.White.copy(alpha = 0.85f),
                                 fontSize = 12.sp
                             )

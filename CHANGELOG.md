@@ -1,5 +1,9 @@
 # Changelog
 
+## 10.2.0
+- Полная интеграция модуля `com.jarvis.app.v101` (`JarvisCloudManager`, `JarvisAuthGate`, `JarvisBuiltInPlayer`, `AudioFxEngine`, `ProfileAndSettingsScreen`, `InventoryCardsGridWithPreview`).
+- `compileSdk = 35`, `targetSdk = 35`, `versionName = "10.2.0"`, `versionCode = 1020`.
+
 ## 10.1.0
 - Встроенный плеер `Media3 ExoPlayer` + `AudioFxEngine` (`com.jarvis.app.v101`): 6-полосный эквалайзер (`60`, `150`, `400`, `1k`, `2.4k`, `15k`), режимы скорости (`Slowed`, `Default`, `Sped Up`, `Своя`), пространственное панорамирование `8D` / `16D` и реверберация `PresetReverb`.
 - Плавный синхронизированный текст песен без рывков (`SmoothKaraokeLyrics`) и шторка очереди/истории (`Далее` / `Играло`).

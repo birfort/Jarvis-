@@ -189,7 +189,8 @@ fun DotifyBirfortLyricsPane(
             )
     ) {
         val density = LocalDensity.current
-        val centerOffsetPx = with(density) { (maxHeight * 0.35f).roundToPx() }
+        val paneMaxHeight = maxHeight
+        val centerOffsetPx = with(density) { (paneMaxHeight * 0.35f).roundToPx() }
 
         // Автоскролл срабатывает ТОЛЬКО при смене активной строки (0 дёрганий)
         LaunchedEffect(activeIndex, userScrolling, trackKey) {
@@ -269,7 +270,7 @@ fun DotifyBirfortLyricsPane(
                             start = 22.dp,
                             end = 22.dp,
                             top = 20.dp,
-                            bottom = maxHeight * 0.46f
+                            bottom = paneMaxHeight * 0.46f
                         ),
                         verticalArrangement = Arrangement.spacedBy(18.dp)
                     ) {
@@ -306,7 +307,7 @@ fun DotifyBirfortLyricsPane(
                     }
                 }
 
-                AnimatedVisibility(
+                androidx.compose.animation.AnimatedVisibility(
                     visible = userScrolling && activeIndex >= 0,
                     enter = fadeIn(tween(180)),
                     exit = fadeOut(tween(180)),

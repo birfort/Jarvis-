@@ -34,7 +34,7 @@ internal fun JSONObject.bool(key: String): Boolean = when (val v = raw(key)) {
 internal fun parseTs(s: String?): Long {
     if (s.isNullOrBlank()) return 0L
     var t = s.trim().replace(' ', 'T')
-    if (Regex(".*[+-]\d\d$").matches(t) && t.contains('T')) t += ":00"
+    if (Regex(".*[+-]\\d\\d$").matches(t) && t.contains('T')) t += ":00"
     return try {
         OffsetDateTime.parse(t).toInstant().toEpochMilli()
     } catch (_: Exception) {
