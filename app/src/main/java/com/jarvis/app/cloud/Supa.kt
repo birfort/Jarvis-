@@ -36,6 +36,18 @@ class SupaException(val status: Int, val code: String, override val message: Str
 
 data class Session(val access: String, val refresh: String, val userId: String, val expiresAtSec: Long)
 
+/**
+ * Единый источник сессии после входа по email: токены ведёт supabase-kt (JarvisCloudManager),
+ * а старый слой Supa берёт их отсюда и сам НЕ обновляет refresh_token (иначе два клиента
+ * по очереди «сжигают» одну и ту же ротацию и выкидывают друг друга).
+ */
+interface ExternalSession {
+    fun accessToken(): String?
+    fun userId(): String?
+    fun expiresAtSec(): Long
+    suspend fun refresh(): Boolean
+}
+
 /** Токены лежат в EncryptedSharedPreferences (через SecureStore). Если шифрованное хранилище не открылось — обычные приватные prefs, чтобы не плодить анонимных юзеров при каждом запуске. */
 internal class TokenStore(ctx: Context) {
     private val app = ctx.applicationContext
@@ -60,6 +72,14 @@ internal class TokenStore(ctx: Context) {
         }
         if (ok) fb.edit().remove(key).apply() else fb.edit().putString(key, value).apply()
     }
+
+    fun remove(key: String) {
+        try {
+            secure()?.setSecret(key, "")
+        } catch (_: Exception) {
+        }
+        fb.edit().remove(key).apply()
+    }
 }
 
 object Supa {
@@ -75,6 +95,14 @@ object Supa {
     @Volatile
     private var session: Session? = null
 
+    /** Сессия от JarvisAuthGate / JarvisCloudManager. Пока null — работаем по старой (локальной) сессии. */
+    @Volatile
+    var external: ExternalSession? = null
+
+    /** Приложение теперь требует вход по email: новых анонимных пользователей больше не создаём. */
+    @Volatile
+    var anonymousAllowed: Boolean = false
+
     fun init(ctx: Context) {
         if (store != null) return
         val s = TokenStore(ctx)
@@ -86,8 +114,21 @@ object Supa {
         }
     }
 
-    fun userId(): String = session?.userId.orEmpty()
-    fun accessToken(): String = session?.access.orEmpty()
+    /** Полная очистка локальной и внешней сессии при выходе из аккаунта. */
+    fun clearSession() {
+        session = null
+        external = null
+        store?.let {
+            it.remove("sb_access")
+            it.remove("sb_refresh")
+            it.remove("sb_uid")
+            it.remove("sb_exp")
+            it.remove("kv_fp_bound")
+        }
+    }
+
+    fun userId(): String = external?.userId() ?: session?.userId.orEmpty()
+    fun accessToken(): String = external?.accessToken() ?: session?.access.orEmpty()
     fun kv(key: String): String = store?.get("kv_$key").orEmpty()
     fun setKv(key: String, value: String) { store?.put("kv_$key", value) }
 
@@ -128,6 +169,15 @@ object Supa {
 
     /** Тихий анонимный вход при первом запуске, дальше — обновление токена по refresh_token. */
     suspend fun ensureSession(force: Boolean = false): Session = authLock.withLock {
+        external?.let { ext ->
+            val uid = ext.userId()
+            if (uid != null && ext.accessToken() != null) {
+                val nowSec = System.currentTimeMillis() / 1000
+                if (force || ext.expiresAtSec() - nowSec <= 60) ext.refresh()
+                val tok = ext.accessToken()
+                if (tok != null) return@withLock Session(tok, "", uid, ext.expiresAtSec())
+            }
+        }
         val cur = session
         val now = System.currentTimeMillis() / 1000
         if (cur != null && !force && cur.expiresAtSec - now > 60) return@withLock cur
@@ -140,6 +190,7 @@ object Supa {
                 if (e.status !in 400..404) throw e
             }
         }
+        if (!anonymousAllowed) throw SupaException(401, "no_session", "Войдите в аккаунт")
         save(parseAuth(exec("POST", url("auth/v1/signup"), "{}", null, null)))
     }
 

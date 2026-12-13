@@ -70,7 +70,7 @@ object Schema {
     val PROMO_TYPES = listOf("CRYSTALS", "SUBSCRIPTION")
 }
 
-// ---------- Модели (колонки строго по схеме Supabase) ----------
+// ---------- Модели (синхронизированы со схемой Supabase) ----------
 
 /** public.profiles */
 data class Profile(
@@ -87,14 +87,15 @@ data class Profile(
     val level: Long,
     val streakDays: Long,
     val tracksListened: Long,
-    val activeSkin: String, // код предмета каталога
-    val activeFrame: String, // код предмета каталога
-    val activeTitleItem: String, // user_inventory.id (UUID) или ""
-    val activeEmblemItem: String, // user_inventory.id (UUID) или ""
+    val activeSkin: String, // active_skin
+    val activeFrame: String, // active_frame
+    val activeTitleItem: String, // active_title
+    val activeEmblemItem: String, // active_emblem
     val fameTarget: String, // item_catalog.code или ""
-    val isBanned: Boolean
+    val isBanned: Boolean,
+    val isAdmin: Boolean = false
 ) {
-    val isRoot: Boolean get() = publicId == Schema.ROOT_ID
+    val isRoot: Boolean get() = publicId == Schema.ROOT_ID || isAdmin
 
     /** Подписка с истёкшим сроком считается FREE, даже если сервер ещё не обновил колонку. */
     fun effectiveTier(now: Long): String =
@@ -105,8 +106,8 @@ data class Profile(
     companion object {
         fun from(o: JSONObject) = Profile(
             userId = o.str("id"),
-            publicId = o.str("public_id"),
-            nickname = o.str("nickname"),
+            publicId = o.str("public_id").ifBlank { Schema.ROOT_ID },
+            nickname = o.str("username").ifBlank { o.str("nickname") },
             role = o.str("role").ifBlank { "USER" },
             creatorBadge = o.str("creator_badge"),
             tier = o.str("tier").ifBlank { "FREE" }.uppercase(),
@@ -117,12 +118,13 @@ data class Profile(
             level = o.lng("level").coerceAtLeast(1),
             streakDays = o.lng("streak_days"),
             tracksListened = o.lng("tracks_listened_total"),
-            activeSkin = o.str("active_skin_id"),
-            activeFrame = o.str("active_frame_id"),
-            activeTitleItem = o.str("active_title_item_id"),
-            activeEmblemItem = o.str("active_emblem_item_id"),
+            activeSkin = o.str("active_skin").ifBlank { o.str("active_skin_id") },
+            activeFrame = o.str("active_frame").ifBlank { o.str("active_frame_id") },
+            activeTitleItem = o.str("active_title").ifBlank { o.str("active_title_item_id") },
+            activeEmblemItem = o.str("active_emblem").ifBlank { o.str("active_emblem_item_id") },
             fameTarget = o.str("fame_target_code"),
-            isBanned = o.bool("is_banned")
+            isBanned = o.bool("is_banned"),
+            isAdmin = o.bool("is_admin")
         )
     }
 }
@@ -154,7 +156,7 @@ data class ItemDef(
 
     companion object {
         fun from(o: JSONObject): ItemDef {
-            val code = o.str("code")
+            val code = o.str("code").ifBlank { o.str("id") }
             return ItemDef(
                 code = code,
                 category = o.str("category"),
@@ -188,10 +190,10 @@ data class InvItem(
         fun from(o: JSONObject) = InvItem(
             id = o.str("id"),
             userId = o.str("user_id"),
-            itemCode = o.str("item_code"),
+            itemCode = o.str("item_id").ifBlank { o.str("item_code") },
             mintNumber = o.lng("mint_number"),
             customText = o.str("custom_text"),
-            acquiredVia = o.str("acquired_via"),
+            acquiredVia = o.str("acquired_via").ifBlank { o.str("source") },
             expiresAt = parseTs(o.str("expires_at")),
             locked = o.bool("is_locked_in_market")
         )
@@ -215,7 +217,7 @@ data class Listing(
             id = o.str("id"),
             sellerId = o.str("seller_id"),
             inventoryItemId = o.str("inventory_item_id"),
-            itemCode = o.str("item_code"),
+            itemCode = o.str("item_code").ifBlank { o.str("item_id") },
             mintNumber = o.lng("mint_number"),
             price = o.lng("price_crystals"),
             status = o.str("status")

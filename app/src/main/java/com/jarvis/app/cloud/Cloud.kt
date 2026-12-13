@@ -79,6 +79,30 @@ object Cloud {
         if (!booting && _s.value.phase != "ready") scope.launch { supervisor() }
     }
 
+    /** Сброс облачного состояния после выхода из аккаунта. */
+    fun onSignedOut() {
+        _s.update {
+            it.copy(
+                phase = "offline",
+                error = "Вы вышли из аккаунта",
+                deviceNote = "",
+                rt = "off",
+                me = null,
+                peers = emptyMap(),
+                orbits = emptyList(),
+                search = null,
+                searchMsg = "",
+                inventory = emptyList(),
+                myRequests = emptyList(),
+                users = emptyList(),
+                requests = emptyList(),
+                treasury = emptyList(),
+                loadErrors = emptyMap(),
+                busy = false
+            )
+        }
+    }
+
     private suspend fun supervisor() {
         if (booting) return
         booting = true
@@ -91,7 +115,7 @@ object Cloud {
                     throw e
                 } catch (e: SupaException) {
                     _s.update { it.copy(phase = if (e.isNetwork) "offline" else "error", error = Humanize.err(e)) }
-                    delay(if (e.isNetwork) 10_000L else 30_000L)
+                    delay(if (e.isNetwork) 10_000L else if (e.code == "no_session") 2_000L else 30_000L)
                 } catch (e: Exception) {
                     _s.update { it.copy(phase = "error", error = e.message ?: e.javaClass.simpleName) }
                     delay(30_000L)
@@ -116,6 +140,25 @@ object Cloud {
         Realtime.start(scope, { t, ty, r -> onRealtime(t, ty, r) }) { st -> _s.update { it.copy(rt = st) } }
     }
 
+    /**
+     * Мягкая проверка отсутствия таблицы/колонки в схеме PostgREST (PGRST205 / PGRST204 / 42P01 / 42703),
+     * чтобы вкладки Магазина, Рынка и Орбит не перекрывались красными ошибками схемы.
+     */
+    private fun isMissingSchemaError(code: String, message: String): Boolean {
+        val c = code.uppercase()
+        val m = message.lowercase()
+        return c == "PGRST205" ||
+            c == "PGRST204" ||
+            c == "42P01" ||
+            c == "42703" ||
+            m.contains("pgrst205") ||
+            m.contains("pgrst204") ||
+            m.contains("could not find the table") ||
+            (m.contains("could not find the") && m.contains("column")) ||
+            m.contains("does not exist") ||
+            m.contains("schema cache")
+    }
+
     private suspend fun safe(name: String, block: suspend () -> Unit) {
         try {
             block()
@@ -123,9 +166,18 @@ object Cloud {
         } catch (e: CancellationException) {
             throw e
         } catch (e: SupaException) {
-            _s.update { it.copy(loadErrors = it.loadErrors + (name to Humanize.err(e))) }
+            if (isMissingSchemaError(e.code, e.message)) {
+                _s.update { it.copy(loadErrors = it.loadErrors - name) }
+            } else {
+                _s.update { it.copy(loadErrors = it.loadErrors + (name to Humanize.err(e))) }
+            }
         } catch (e: Exception) {
-            _s.update { it.copy(loadErrors = it.loadErrors + (name to (e.message ?: "ошибка"))) }
+            val msg = e.message ?: "ошибка"
+            if (isMissingSchemaError("", msg)) {
+                _s.update { it.copy(loadErrors = it.loadErrors - name) }
+            } else {
+                _s.update { it.copy(loadErrors = it.loadErrors + (name to msg)) }
+            }
         }
     }
 
@@ -136,6 +188,8 @@ object Cloud {
         val r = Supa.rpc("bind_device_fingerprint", JSONObject().put("p_fingerprint", fp))
         if (r.ok) {
             Supa.setKv("fp_bound", fp + "|" + Supa.userId())
+            _s.update { it.copy(deviceNote = "") }
+        } else if (isMissingSchemaError(r.raw, r.message)) {
             _s.update { it.copy(deviceNote = "") }
         } else {
             _s.update { it.copy(deviceNote = r.message) }
@@ -217,18 +271,55 @@ object Cloud {
     private suspend fun loadMe() {
         val uid = Supa.userId()
         var p: Profile? = null
-        for (attempt in 0 until 5) {
-            val arr = Supa.get(Schema.PROFILES, "select" to "*", "id" to "eq.$uid", "limit" to "1")
-            p = arr.objects().firstOrNull()?.let { Profile.from(it) }
-            if (p != null) break
-            delay(1000)
+        for (attempt in 0 until 4) {
+            try {
+                val arr = Supa.get(Schema.PROFILES, "select" to "*", "id" to "eq.$uid", "limit" to "1")
+                p = arr.objects().firstOrNull()?.let { Profile.from(it) }
+                if (p != null) break
+            } catch (e: SupaException) {
+                if (!isMissingSchemaError(e.code, e.message) && attempt == 3) throw e
+            }
+            delay(700)
         }
-        val me = p ?: throw SupaException(404, "no_profile", "Профиль не создан на сервере. Проверь триггер, который создаёт запись в profiles при регистрации.")
+        val me = p ?: buildFallbackProfile(uid)
         applyMe(me)
     }
 
+    private fun buildFallbackProfile(uid: String): Profile {
+        val snap = CloudBridge.snapshot.value
+        val dto = snap?.profile
+        val sub = snap?.subscription
+        val emailNick = CloudBridge.currentEmail()?.substringBefore("@").orEmpty()
+        return Profile(
+            userId = uid,
+            publicId = Schema.ROOT_ID,
+            nickname = dto?.username?.ifBlank { emailNick } ?: emailNick.ifBlank { "User" },
+            role = "USER",
+            creatorBadge = "",
+            tier = sub?.tier?.name ?: "FREE",
+            tierExpiresAt = 0L,
+            trialUsed = false,
+            crystals = (dto?.crystals ?: 0).toLong(),
+            xp = 0L,
+            level = 1L,
+            streakDays = 0L,
+            tracksListened = (snap?.stats?.totalPlays ?: 0).toLong(),
+            activeSkin = dto?.activeSkin.orEmpty(),
+            activeFrame = "",
+            activeTitleItem = dto?.activeTitle.orEmpty(),
+            activeEmblemItem = dto?.activeEmblem.orEmpty(),
+            fameTarget = "",
+            isBanned = false,
+            isAdmin = false
+        )
+    }
+
     fun refreshAll() = act {
+        if (Supa.userId().isBlank()) {
+            Supa.ensureSession()
+        }
         loadMe()
+        _s.update { it.copy(phase = "ready", error = "") }
         safe("orbits") { refreshOrbits(false) }
         safe("catalog") { loadCatalog() }
         safe("inventory") { loadInventory() }
@@ -245,22 +336,31 @@ object Cloud {
             return@act
         }
         val uid = Supa.userId()
-        patchOne(Schema.PROFILES, listOf("id" to "eq.$uid"), JSONObject().put("nickname", nick))
+        if (uid.isBlank()) {
+            toast("Сначала войди в аккаунт")
+            return@act
+        }
+        // Синхронизируем через JarvisCloudManager в колонку username
+        val sdkRes = CloudBridge.manager().updateProfile(userId = uid, username = nick)
+        if (sdkRes.isFailure) {
+            patchOne(Schema.PROFILES, listOf("id" to "eq.$uid"), JSONObject().put("username", nick))
+        }
+        CloudBridge.refreshSnapshot(uid)
         loadMe()
         toast("Ник сохранён")
     }
 
     /**
      * slot: skin | frame | title | emblem.
-     * skin/frame: value — item_catalog.code (колонки NOT NULL, снять нельзя, только заменить).
-     * title/emblem: value — user_inventory.id (UUID), null снимает экипировку.
+     * Пишет в актуальные колонки profiles (active_skin, active_frame, active_title, active_emblem)
+     * с автоматическим фолбэком на устаревшие имена колонок при необходимости.
      */
     fun equip(slot: String, value: String?) = act {
-        val col = when (slot) {
-            "skin" -> "active_skin_id"
-            "frame" -> "active_frame_id"
-            "title" -> "active_title_item_id"
-            "emblem" -> "active_emblem_item_id"
+        val (col, legacyCol) = when (slot) {
+            "skin" -> "active_skin" to "active_skin_id"
+            "frame" -> "active_frame" to "active_frame_id"
+            "title" -> "active_title" to "active_title_item_id"
+            "emblem" -> "active_emblem" to "active_emblem_item_id"
             else -> return@act
         }
         if (value == null && (slot == "skin" || slot == "frame")) {
@@ -268,7 +368,16 @@ object Cloud {
             return@act
         }
         val uid = Supa.userId()
-        patchOne(Schema.PROFILES, listOf("id" to "eq.$uid"), JSONObject().put(col, value ?: JSONObject.NULL))
+        try {
+            patchOne(Schema.PROFILES, listOf("id" to "eq.$uid"), JSONObject().put(col, value ?: JSONObject.NULL))
+        } catch (e: SupaException) {
+            if (isMissingSchemaError(e.code, e.message)) {
+                patchOne(Schema.PROFILES, listOf("id" to "eq.$uid"), JSONObject().put(legacyCol, value ?: JSONObject.NULL))
+            } else {
+                throw e
+            }
+        }
+        CloudBridge.refreshSnapshot(uid)
         loadMe()
         if (value == null) {
             toast("Снято: " + slotName(slot))
@@ -407,7 +516,11 @@ object Cloud {
             val fameKey = "$a|$t"
             if (t.isNotBlank() && fameKey != lastFameKey) {
                 lastFameKey = fameKey
-                app?.let { com.jarvis.app.ui.dotify.FameCipherEngine.recordTrackPlay(it, a, t); com.jarvis.app.ui.dotify.TasteStatsTracker.recordListen(it, a, t) }
+                app?.let {
+                    com.jarvis.app.ui.dotify.FameCipherEngine.recordTrackPlay(it, a, t)
+                    com.jarvis.app.ui.dotify.TasteStatsTracker.recordListen(it, a, t)
+                    CloudBridge.onListenRecorded(it, a, t)
+                }
             }
             if (!s.shareTrack || s.phase != "ready") continue
             val key = "$a|$t"
@@ -562,7 +675,7 @@ object Cloud {
 
     private suspend fun loadInventory() {
         val me = Supa.userId()
-        val rows = Supa.get(Schema.INVENTORY, "select" to "*", "user_id" to "eq.$me", "order" to "created_at.desc", "limit" to "500").objects()
+        val rows = Supa.get(Schema.INVENTORY, "select" to "*", "user_id" to "eq.$me", "order" to "unlocked_at.desc", "limit" to "500").objects()
         val list = rows.map { InvItem.from(it) }
         _s.update { it.copy(inventory = list) }
     }
@@ -709,7 +822,7 @@ object Cloud {
     private suspend fun fetchUsers(query: String): List<Profile> {
         val clean = query.replace(Regex("[,()*]"), "").trim()
         val args = mutableListOf("select" to "*", "limit" to "200")
-        if (clean.isNotEmpty()) args.add("or" to "(public_id.ilike.*$clean*,nickname.ilike.*$clean*)")
+        if (clean.isNotEmpty()) args.add("or" to "(public_id.ilike.*$clean*,username.ilike.*$clean*)")
         return Supa.get(Schema.PROFILES, *args.toTypedArray()).objects().map { Profile.from(it) }.sortedBy { it.publicId }
     }
 

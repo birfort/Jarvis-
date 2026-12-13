@@ -114,18 +114,29 @@ fun Modifier.dotifySwipe(onLeft: () -> Unit, onRight: () -> Unit): Modifier {
 }
 
 /** Выполняет действие жеста. Всё, чего нет в контексте, безопасно игнорируется. */
+/**
+ * Транспорт встроенного плеера v10.1.0. Если передан, жесты управляют им, а не SystemMediaBridge.
+ */
+interface MiniTransport {
+    fun next()
+    fun previous()
+    fun togglePlayPause()
+    fun toggleLike()
+}
+
 internal fun performGesture(
     action: Int,
     bridge: SystemMediaBridge?,
     onOpenPlayer: () -> Unit = {},
     onLyrics: () -> Unit = {},
-    onQueue: () -> Unit = {}
+    onQueue: () -> Unit = {},
+    transport: MiniTransport? = null
 ) {
     when (action) {
-        GestureAction.NEXT -> bridge?.next()
-        GestureAction.PREV -> bridge?.previous()
-        GestureAction.LIKE -> bridge?.toggleLike()
-        GestureAction.PLAY_PAUSE -> bridge?.togglePlayPause()
+        GestureAction.NEXT -> transport?.next() ?: bridge?.next()
+        GestureAction.PREV -> transport?.previous() ?: bridge?.previous()
+        GestureAction.LIKE -> transport?.toggleLike() ?: bridge?.toggleLike()
+        GestureAction.PLAY_PAUSE -> transport?.togglePlayPause() ?: bridge?.togglePlayPause()
         GestureAction.OPEN_PLAYER -> onOpenPlayer()
         GestureAction.LYRICS -> onLyrics()
         GestureAction.QUEUE -> onQueue()

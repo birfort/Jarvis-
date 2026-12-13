@@ -156,7 +156,7 @@ object JarvisFonts {
     fun pixelFamily(ctx: Context): FontFamily {
         val custom = activeName(ctx)?.let { load(ctx, it) }
         val tf = custom ?: loadAsset(ctx)
-        return if (tf != null) FontFamily(tf) else FontFamily.Monospace
+        return if (tf != null) FontFamily(androidx.compose.ui.text.font.Typeface(tf)) else FontFamily.Monospace
     }
 
     /** Для текстов песен: тот же выбор, что и у приложения. */

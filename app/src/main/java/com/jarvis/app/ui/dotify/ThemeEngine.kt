@@ -2,6 +2,7 @@ package com.jarvis.app.ui.dotify
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
@@ -13,6 +14,7 @@ import com.jarvis.app.cloud.Tier
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -53,6 +55,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -65,6 +68,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
@@ -74,11 +78,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
+import androidx.palette.graphics.Palette
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -328,8 +336,16 @@ class ThemeController(context: Context) {
     }
 }
 
+/**
+ * Единый живой фон приложения. Если передана обложка текущего трека ([artworkBitmap]) и не выбран видеофон,
+ * рисуется [DotifyAmbientBackground] (переливы цветов обложки + лепестки), иначе — прежний фон пресета.
+ */
 @Composable
-fun LiveGlassBackground(controller: ThemeController, modifier: Modifier = Modifier) {
+fun LiveGlassBackground(
+    controller: ThemeController,
+    modifier: Modifier = Modifier,
+    artworkBitmap: Bitmap? = null
+) {
     val preset by controller.currentPreset.collectAsState()
     val videoUri by controller.videoUri.collectAsState()
     val mode by controller.canvasBgMode.collectAsState()
@@ -354,6 +370,12 @@ fun LiveGlassBackground(controller: ThemeController, modifier: Modifier = Modifi
                 onError = { failedUri = currentVideo },
                 modifier = Modifier.fillMaxSize()
             )
+        } else if (artworkBitmap != null) {
+            DotifyAmbientBackground(
+                artworkBitmap = artworkBitmap,
+                theme = controller,
+                modifier = Modifier.fillMaxSize()
+            )
         } else {
             AnimatedCanvasLayer(
                 mode = mode,
@@ -367,6 +389,157 @@ fun LiveGlassBackground(controller: ThemeController, modifier: Modifier = Modifi
             Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = dim))
+        )
+    }
+}
+
+// ============================ DOTIFY AMBIENT BACKGROUND ============================
+
+/** Три оттенка обложки: доминирующий, акцентный (яркий) и тёмный. */
+private data class AmbientColors(val dominant: Color, val accent: Color, val dark: Color)
+
+/** Достаёт оттенки через Palette. Работает на уменьшенной программной копии (HARDWARE-bitmap Palette не читает). */
+private fun extractAmbientColors(bmp: Bitmap): AmbientColors? = try {
+    val soft = if (bmp.config == Bitmap.Config.HARDWARE) bmp.copy(Bitmap.Config.ARGB_8888, false) else bmp
+    if (soft == null) {
+        null
+    } else {
+        val longest = max(soft.width, soft.height).coerceAtLeast(1)
+        val small = if (longest > 96) {
+            val k = 96f / longest
+            Bitmap.createScaledBitmap(
+                soft,
+                (soft.width * k).toInt().coerceAtLeast(1),
+                (soft.height * k).toInt().coerceAtLeast(1),
+                true
+            )
+        } else soft
+        val p = Palette.from(small).maximumColorCount(12).generate()
+        val dominant = Color(p.getDominantColor(0xFF2A2F3A.toInt()))
+        val accentRgb = p.vibrantSwatch?.rgb
+            ?: p.lightVibrantSwatch?.rgb
+            ?: p.mutedSwatch?.rgb
+            ?: p.dominantSwatch?.rgb
+        val accent = if (accentRgb != null) Color(accentRgb) else lerp(dominant, Color.White, 0.25f)
+        val darkRgb = p.darkMutedSwatch?.rgb ?: p.darkVibrantSwatch?.rgb
+        val dark = if (darkRgb != null) Color(darkRgb) else lerp(dominant, Color.Black, 0.65f)
+        AmbientColors(Color(dominant.toArgb() or 0xFF000000.toInt()), Color(accent.toArgb() or 0xFF000000.toInt()), Color(dark.toArgb() or 0xFF000000.toInt()))
+    }
+} catch (_: Throwable) {
+    null
+}
+
+/**
+ * Живой фон «как в Dotify»: 3 медленно дрейфующих радиальных пятна цветов обложки (доминирующий, акцентный,
+ * тёмный) с переливами между оттенками и слой лепестков/частиц [AnimatedCanvasLayer] поверх.
+ *
+ * Экономия GPU: фаза анимации читается только в фазе рисования (без рекомпозиции на каждый кадр), при
+ * ON_PAUSE / ON_STOP кадр замораживается и ничего не перерисовывается, в ecoMode — 2 пятна, без переливов
+ * между оттенками и вдвое более медленный дрейф. Цвета меняются плавно (animateColorAsState, 900 мс).
+ * Если обложки нет, берутся цвета текущего пресета темы.
+ */
+@Composable
+fun DotifyAmbientBackground(
+    artworkBitmap: Bitmap?,
+    theme: ThemeController,
+    modifier: Modifier = Modifier
+) {
+    val preset by theme.currentPreset.collectAsState()
+    val mode by theme.canvasBgMode.collectAsState()
+    val ecoMode by theme.ecoMode.collectAsState()
+
+    // Palette считаем вне главного потока; пока считается новая обложка, остаются прошлые цвета (плавная смена)
+    val extracted by produceState<AmbientColors?>(null, artworkBitmap) {
+        val bmp = artworkBitmap
+        value = if (bmp == null || bmp.isRecycled) null
+        else withContext(Dispatchers.Default) { extractAmbientColors(bmp) }
+    }
+
+    val fallback = remember(preset) {
+        AmbientColors(
+            dominant = lerp(preset.glassBg, preset.accent, 0.55f),
+            accent = preset.secondary,
+            dark = preset.glassBg
+        )
+    }
+    val target = if (artworkBitmap == null) fallback else (extracted ?: fallback)
+
+    val dominant by animateColorAsState(target.dominant, tween(900), label = "ambDominant")
+    val accent by animateColorAsState(target.accent, tween(900), label = "ambAccent")
+    val dark by animateColorAsState(target.dark, tween(900), label = "ambDark")
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isActive by remember { mutableStateOf(true) }
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> isActive = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> isActive = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+
+    val transition = rememberInfiniteTransition(label = "ambientLoop")
+    val phaseState = transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            tween(durationMillis = if (ecoMode) 120_000 else 60_000, easing = LinearEasing)
+        ),
+        label = "ambientPhase"
+    )
+
+    Box(modifier.fillMaxSize()) {
+        Canvas(Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val big = max(w, h)
+            // фаза читается здесь (draw-фаза); на паузе замораживаем кадр и состояние не читаем
+            val ph = if (isActive) phaseState.value else 0.25f
+
+            val base = lerp(Color.Black, dark, 0.55f)
+            drawRect(Brush.verticalGradient(listOf(lerp(base, dominant, 0.18f), Color.Black)))
+
+            val blobCount = if (ecoMode) 2 else 3
+            val palette = arrayOf(dominant, accent, lerp(dark, accent, 0.40f))
+            for (i in 0 until blobCount) {
+                val a = TAU * (ph * (1 + i) + i * 0.37f)
+                val cx = w * (0.5f + 0.34f * sin(a + i * 1.9f))
+                val cy = h * (0.30f + 0.20f * i + 0.14f * cos(a * 0.8f + i))
+                val radius = big * (0.62f + 0.10f * i)
+                val c0 = palette[i]
+                val c = if (ecoMode) c0 else {
+                    val mix = (sin(TAU * ph * 2f + i * 2.1f) + 1f) / 2f
+                    lerp(c0, palette[(i + 1) % 3], mix * 0.7f)
+                }
+                val pulse = if (ecoMode) 0.5f else 0.5f + 0.10f * sin(TAU * ph * 3f + i * 1.3f)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(c.copy(alpha = pulse), c.copy(alpha = pulse * 0.45f), Color.Transparent),
+                        center = Offset(cx, cy),
+                        radius = radius
+                    ),
+                    radius = radius,
+                    center = Offset(cx, cy)
+                )
+            }
+            // мягкая вуаль снизу, чтобы кнопки управления оставались читаемыми
+            drawRect(
+                Brush.verticalGradient(
+                    0.45f to Color.Transparent,
+                    1f to Color.Black.copy(alpha = 0.55f)
+                )
+            )
+        }
+        AnimatedCanvasLayer(
+            mode = mode,
+            ecoMode = ecoMode,
+            accent = accent,
+            secondary = dominant,
+            modifier = Modifier.fillMaxSize()
         )
     }
 }

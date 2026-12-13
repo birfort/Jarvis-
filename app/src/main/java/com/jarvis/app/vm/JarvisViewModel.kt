@@ -136,6 +136,26 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val jarvis = application as JarvisApp
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state
+
+    /** Снимок облачного профиля (profile / subscription / inventory / achievements / stats) после входа. */
+    val cloudSnapshot: StateFlow<com.jarvis.app.cloud.UserCloudSnapshot?> = com.jarvis.app.cloud.CloudBridge.snapshot
+
+    /** Вызывается из JarvisAuthGate, когда получен userId: подгружает данные через JarvisCloudManager. */
+    fun onCloudUserReady(userId: String) {
+        // Старый слой: Supa-сессия, снимок профиля, ачивки (com.jarvis.app.cloud.*)
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { com.jarvis.app.cloud.CloudBridge.onAuthenticated(userId) }
+        }
+        // v10.1.0: profiles, item_catalog, user_inventory, market_listings, fame_quests,
+        // fame_rewards, listening_history, orbits, access_requests
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { com.jarvis.app.v101.JarvisV101.loadInitialData(userId) }
+        }
+    }
+
+    /** Облачный менеджер v10.1.0 (явный FQN, чтобы не конфликтовать с cloud.JarvisCloudManager). */
+    val v101Cloud: com.jarvis.app.v101.JarvisCloudManager
+        get() = com.jarvis.app.v101.JarvisV101.cloud
     private val sessions = AtomicInteger(0)
 
     init {

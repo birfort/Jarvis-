@@ -1,6 +1,16 @@
 package com.jarvis.app.ui.dotify
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import com.jarvis.app.ui.LocalThemeController
+import java.io.File
+import java.io.FileOutputStream
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -79,7 +89,10 @@ data class OrbitFriendUi(
     val currentArtist: String?,
     val equippedSkin: String,
     val equippedFrame: String,
-    val equippedTitle: String
+    val equippedTitle: String,
+    /** Бейджи для UserBadgeNameRow; null — у друга нет надетого/распознанного предмета. */
+    val titleBadge: BadgeSpec? = null,
+    val emblemBadge: BadgeSpec? = null
 )
 
 data class ListeningRoomUi(
@@ -89,7 +102,9 @@ data class ListeningRoomUi(
     val hostTrack: String,
     val membersCount: Int,
     val maxMembers: Int = 2,
-    val isPrivate: Boolean = false
+    val isPrivate: Boolean = false,
+    val hostTitleBadge: BadgeSpec? = null,
+    val hostEmblemBadge: BadgeSpec? = null
 )
 
 /**
@@ -105,6 +120,45 @@ data class ArtistStatUi(
 // 2. ЛОКАЛЬНАЯ АНАЛИТИКА ВКУСА
 // ─────────────────────────────────────────────────────────────────────────────
 
+
+/** Вес артиста/оттенка в рекомендациях. Порядок важен: используется при сортировке. */
+enum class TasteWeight(val label: String) { MORE("Чаще"), MEDIUM("Средне"), LESS("Реже"), NONE("Нет") }
+
+data class TasteShade(
+    val key: String,
+    val artists: List<ArtistStatUi>,
+    val percent: Int,
+    val plays: Int,
+    val weight: TasteWeight
+)
+
+/** Мини-обложки артистов (первая увиденная обложка трека), нужны для коллажа 2×2. */
+object TasteCovers {
+    private fun dir(context: Context): File =
+        File(context.applicationContext.filesDir, "taste_covers").also { if (!it.exists()) it.mkdirs() }
+
+    private fun file(context: Context, artist: String): File =
+        File(dir(context), "c" + artist.trim().lowercase().hashCode().toUInt().toString(16) + ".jpg")
+
+    fun save(context: Context, artist: String, bmp: Bitmap) {
+        try {
+            val f = file(context, artist)
+            if (f.exists()) return
+            val side = 160
+            val src = Bitmap.createScaledBitmap(bmp, side, side, true)
+            FileOutputStream(f).use { src.compress(Bitmap.CompressFormat.JPEG, 82, it) }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun load(context: Context, artist: String): Bitmap? = try {
+        val f = file(context, artist)
+        if (f.exists()) BitmapFactory.decodeFile(f.absolutePath) else null
+    } catch (_: Exception) {
+        null
+    }
+}
+
 object TasteStatsTracker {
 
     private const val PREFS_NAME = "dotify_taste_stats"
@@ -116,6 +170,10 @@ object TasteStatsTracker {
     private const val KEY_MONTH_CYBER = "month_cyber"
     private const val KEY_MONTH_SAD = "month_sad"
     private const val KEY_MONTH_ARTISTS = "month_artists_json"
+    private const val KEY_ALL_ARTISTS = "all_artists_json"
+    private const val KEY_LINKS = "links_json"
+    private const val KEY_LAST_ARTIST = "last_artist"
+    private const val KEY_WEIGHTS = "weights_json"
 
     private const val NIGHT_START_HOUR = 0
     private const val NIGHT_END_HOUR = 5 // до 05:00, не включая
@@ -144,8 +202,9 @@ object TasteStatsTracker {
     private fun isNightHour(hour: Int): Boolean = hour in NIGHT_START_HOUR until NIGHT_END_HOUR
 
     /** Записывает одно прослушивание. Вызывай, когда трек реально начал играть. */
-    fun recordListen(context: Context, artist: String, title: String) {
+    fun recordListen(context: Context, artist: String, title: String, art: Bitmap? = null) {
         val cleanArtist = artist.trim().ifEmpty { "Неизвестный артист" }
+        if (art != null) TasteCovers.save(context, cleanArtist, art)
         val cleanTitle = title.trim()
         val monthId = currentMonthId()
         val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
@@ -179,6 +238,19 @@ object TasteStatsTracker {
             e.putInt(KEY_MONTH_CYBER, monthCyber + if (isCyber) 1 else 0)
             e.putInt(KEY_MONTH_SAD, monthSad + if (isSad) 1 else 0)
             e.putString(KEY_MONTH_ARTISTS, artistsJson.toString())
+
+            // За всё время (для «оттенков вкуса») и связи «слушал подряд»
+            val all = readArtistsJson(p.getString(KEY_ALL_ARTISTS, null))
+            all.put(cleanArtist, all.optInt(cleanArtist, 0) + 1)
+            e.putString(KEY_ALL_ARTISTS, all.toString())
+            val last = p.getString(KEY_LAST_ARTIST, null)
+            if (last != null && !last.equals(cleanArtist, ignoreCase = true)) {
+                val links = readArtistsJson(p.getString(KEY_LINKS, null))
+                val lk = linkKey(last, cleanArtist)
+                links.put(lk, links.optInt(lk, 0) + 1)
+                e.putString(KEY_LINKS, links.toString())
+            }
+            e.putString(KEY_LAST_ARTIST, cleanArtist)
             e.apply()
         }
     }
@@ -259,6 +331,130 @@ object TasteStatsTracker {
                 topShare >= 0.50f -> "Верный фанат"
                 unique >= 10 -> "Всеядный коллекционер"
                 else -> "Дневной странник"
+            }
+        }
+    }
+
+
+    // ── Оттенки вкуса и вес рекомендаций ──
+
+    private fun linkKey(a: String, b: String): String {
+        val x = a.lowercase()
+        val y = b.lowercase()
+        return if (x <= y) "$x\u0001$y" else "$y\u0001$x"
+    }
+
+    private fun weightKey(artist: String) = artist.trim().lowercase()
+
+    /** Вес артиста для рекомендаций (по умолчанию «Средне»). */
+    fun getWeight(context: Context, artist: String): TasteWeight = synchronized(lock) {
+        val w = readArtistsJson(prefs(context).getString(KEY_WEIGHTS, null))
+        val ord = w.optInt(weightKey(artist), TasteWeight.MEDIUM.ordinal)
+        TasteWeight.values().getOrElse(ord) { TasteWeight.MEDIUM }
+    }
+
+    /** Сохраняет вес сразу для нескольких артистов (оттенок целиком). */
+    fun setWeight(context: Context, artists: List<String>, weight: TasteWeight) {
+        synchronized(lock) {
+            val p = prefs(context)
+            val w = readArtistsJson(p.getString(KEY_WEIGHTS, null))
+            artists.forEach { a ->
+                if (weight == TasteWeight.MEDIUM) w.remove(weightKey(a)) else w.put(weightKey(a), weight.ordinal)
+            }
+            p.edit().putString(KEY_WEIGHTS, w.toString()).apply()
+        }
+    }
+
+    /** true — артист скрыт из рекомендаций (статус «Нет»). */
+    fun isHidden(context: Context, artist: String): Boolean = getWeight(context, artist) == TasteWeight.NONE
+
+    /**
+     * Сортировка рекомендаций/очереди с учётом весов: «Нет» убираются, «Чаще» поднимаются выше,
+     * «Реже» опускаются. Порядок внутри одной группы сохраняется.
+     */
+    fun <T> applyWeights(context: Context, items: List<T>, artistOf: (T) -> String): List<T> {
+        val w = synchronized(lock) { readArtistsJson(prefs(context).getString(KEY_WEIGHTS, null)) }
+        fun ord(t: T): Int = w.optInt(weightKey(artistOf(t)), TasteWeight.MEDIUM.ordinal)
+        return items
+            .filter { ord(it) != TasteWeight.NONE.ordinal }
+            .sortedBy { ord(it) } // MORE(0) < MEDIUM(1) < LESS(2); sortedBy стабилен
+    }
+
+    /**
+     * Оттенки: артисты, которые слушаются подряд (≥2 перехода), сливаются в один оттенок;
+     * остальные остаются отдельными. Проценты — доля прослушиваний оттенка за всё время (сумма = 100).
+     */
+    fun getShades(context: Context): List<TasteShade> {
+        synchronized(lock) {
+            val p = prefs(context)
+            var all = readArtistsJson(p.getString(KEY_ALL_ARTISTS, null))
+            if (all.length() == 0) all = readArtistsJson(p.getString(KEY_MONTH_ARTISTS, null))
+            val plays = HashMap<String, Int>()
+            val names = ArrayList<String>()
+            val it = all.keys()
+            while (it.hasNext()) {
+                val n = it.next()
+                val c = all.optInt(n, 0)
+                if (c > 0) { plays[n] = c; names.add(n) }
+            }
+            if (names.isEmpty()) return emptyList()
+
+            val parent = HashMap<String, String>()
+            names.forEach { parent[it.lowercase()] = it.lowercase() }
+            fun find(x: String): String {
+                var r = x
+                while (parent[r] != r) r = parent[r] ?: break
+                var c = x
+                while (parent[c] != r) { val n = parent[c] ?: break; parent[c] = r; c = n }
+                return r
+            }
+            val links = readArtistsJson(p.getString(KEY_LINKS, null))
+            val lit = links.keys()
+            while (lit.hasNext()) {
+                val k = lit.next()
+                if (links.optInt(k, 0) < 2) continue
+                val parts = k.split('\u0001')
+                if (parts.size != 2) continue
+                if (!parent.containsKey(parts[0]) || !parent.containsKey(parts[1])) continue
+                val ra = find(parts[0]); val rb = find(parts[1])
+                if (ra != rb) parent[ra] = rb
+            }
+            val groups = LinkedHashMap<String, MutableList<String>>()
+            names.sortedByDescending { plays[it] ?: 0 }.forEach { groups.getOrPut(find(it.lowercase())) { ArrayList() }.add(it) }
+
+            var list: List<List<String>> = groups.values
+                .map { g -> g.sortedByDescending { plays[it] ?: 0 } }
+                .sortedByDescending { g -> g.sumOf { plays[it] ?: 0 } }
+            val maxShades = 8
+            if (list.size > maxShades) {
+                val head = list.take(maxShades - 1)
+                val tail = list.drop(maxShades - 1).flatten().sortedByDescending { plays[it] ?: 0 }
+                list = head + listOf(tail)
+            }
+            val total = list.sumOf { g -> g.sumOf { plays[it] ?: 0 } }.coerceAtLeast(1)
+
+            // largest remainder → сумма процентов ровно 100
+            val raw = list.map { g -> g.sumOf { plays[it] ?: 0 } * 100f / total }
+            val floors = raw.map { it.toInt() }.toMutableList()
+            var left = 100 - floors.sum()
+            raw.indices.sortedByDescending { raw[it] - floors[it] }.forEach { i ->
+                if (left > 0) { floors[i] = floors[i] + 1; left-- }
+            }
+            val weights = readArtistsJson(p.getString(KEY_WEIGHTS, null))
+            return list.mapIndexed { i, g ->
+                val artists = g.map { a ->
+                    val c = plays[a] ?: 0
+                    ArtistStatUi(a, c, c.toFloat() / total)
+                }
+                val top = g.first()
+                val ord = weights.optInt(weightKey(top), TasteWeight.MEDIUM.ordinal)
+                TasteShade(
+                    key = top,
+                    artists = artists,
+                    percent = floors[i],
+                    plays = g.sumOf { plays[it] ?: 0 },
+                    weight = TasteWeight.values().getOrElse(ord) { TasteWeight.MEDIUM }
+                )
             }
         }
     }
@@ -893,14 +1089,25 @@ private fun RoomCard(
                 Text("🔒", fontSize = 14.sp)
             }
         }
-        Text(
-            text = "Хост: ${room.hostName}",
-            color = Color.White.copy(alpha = 0.6f),
-            fontSize = 12.sp,
-            fontFamily = FontFamily.Monospace,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "Хост: ",
+                color = Color.White.copy(alpha = 0.6f),
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1
+            )
+            UserBadgeNameRow(
+                nickname = room.hostName,
+                title = room.hostTitleBadge,
+                emblem = room.hostEmblemBadge,
+                nameSize = 12.sp,
+                nameColor = Color.White.copy(alpha = 0.8f),
+                fontFamily = FontFamily.Monospace,
+                emblemSize = 16.dp,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+        }
         Text(
             text = "♪ ${room.hostTrack}",
             color = accent,
@@ -1004,14 +1211,13 @@ private fun FriendCard(
             }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = friend.nickname,
-                    color = Color.White,
-                    fontSize = 16.sp,
+                UserBadgeNameRow(
+                    nickname = friend.nickname,
+                    title = friend.titleBadge,
+                    emblem = friend.emblemBadge,
+                    nameSize = 16.sp,
                     fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    emblemSize = 18.dp
                 )
                 Text(
                     text = "${friend.codeId}  •  ${friend.equippedTitle}",
@@ -1225,6 +1431,263 @@ private fun ArtistRow(rank: Int, stat: ArtistStatUi, fraction: Float, accent: Co
                         )
                     )
             )
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 5. ЭКРАН «ВКУС» И «ОТТЕНКИ ВКУСА»
+// ─────────────────────────────────────────────────────────────────────────────
+
+private val ShadePalette = listOf(
+    Color(0xFFE8E8EE), Color(0xFFFF8FB1), Color(0xFFFFB3C7), Color(0xFFD8E0FF),
+    Color(0xFFE6E6E6), Color(0xFFEFF27A), Color(0xFFBFC4CC), Color(0xFF9AF0C8)
+)
+
+/** 2D-матрица точек: плотность и яркость зависят от доли оттенка, цвет — от номера оттенка. */
+@Composable
+private fun ShadeMatrix(index: Int, share: Float, modifier: Modifier = Modifier) {
+    val color = ShadePalette[index % ShadePalette.size]
+    Canvas(modifier) {
+        val cols = 7
+        val rows = 7
+        val cw = size.width / cols
+        val ch = size.height / rows
+        val rnd = Random(index * 31 + 5)
+        for (r in 0 until rows) {
+            for (c in 0 until cols) {
+                val dx = (c - (cols - 1) / 2f) / (cols / 2f)
+                val dy = (r - (rows - 1) / 2f) / (rows / 2f)
+                val falloff = (1f - (dx * dx + dy * dy) * 0.45f).coerceIn(0.25f, 1f)
+                val noise = 0.55f + 0.45f * rnd.nextFloat()
+                val a = (0.25f + 0.75f * share.coerceIn(0f, 1f)) * falloff * noise
+                drawCircle(color.copy(alpha = a.coerceIn(0.12f, 1f)), cw * 0.20f, Offset((c + 0.5f) * cw, (r + 0.5f) * ch))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShadeCollage(artists: List<ArtistStatUi>, index: Int, modifier: Modifier = Modifier) {
+    val ctx = LocalContext.current
+    val covers = remember(artists) {
+        artists.take(8).mapNotNull { a -> TasteCovers.load(ctx, a.artist) }.take(4)
+    }
+    val tint = ShadePalette[index % ShadePalette.size]
+    val shape = RoundedCornerShape(14.dp)
+    Box(
+        modifier
+            .clip(shape)
+            .background(Color.White.copy(alpha = 0.06f))
+            .border(1.dp, Color.White.copy(alpha = 0.10f), shape)
+    ) {
+        if (covers.isEmpty()) {
+            Box(Modifier.fillMaxSize().background(tint.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
+                Text(
+                    artists.firstOrNull()?.artist?.take(1)?.uppercase().orEmpty(),
+                    color = tint, fontSize = 26.sp, fontWeight = FontWeight.Bold
+                )
+            }
+        } else {
+            // 2×2: недостающие ячейки повторяют имеющиеся обложки
+            Column(Modifier.fillMaxSize()) {
+                for (row in 0 until 2) {
+                    Row(Modifier.weight(1f).fillMaxWidth()) {
+                        for (col in 0 until 2) {
+                            val bmp = covers[(row * 2 + col) % covers.size]
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.weight(1f).fillMaxHeight()
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun shadeNames(shade: TasteShade): String {
+    val names = shade.artists.map { it.artist }
+    return when {
+        names.size <= 3 -> names.joinToString(", ")
+        else -> names.take(3).joinToString(", ") + " и ещё ${names.size - 3}"
+    }
+}
+
+@Composable
+private fun WeightSelector(
+    selected: TasteWeight,
+    onPick: (TasteWeight) -> Unit,
+    family: FontFamily?
+) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TasteWeight.values().forEach { w ->
+            val sel = w == selected
+            val shape = RoundedCornerShape(50)
+            Box(
+                Modifier
+                    .weight(1f)
+                    .clip(shape)
+                    .background(if (sel) Color(0xFFEFFBF5) else Color.White.copy(alpha = 0.08f))
+                    .clickable { onPick(w) }
+                    .padding(vertical = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    w.label,
+                    color = if (sel) Color(0xFF04140D) else Color.White.copy(alpha = 0.85f),
+                    fontSize = 14.sp,
+                    fontFamily = family,
+                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Полноэкранный раздел «Вкус»: сводка распределения, «Оттенки вкуса» с коллажем 2×2, процентом и
+ * переключателем веса рекомендаций (Чаще | Средне | Реже | Нет). Выбор сохраняется в TasteStatsTracker.
+ */
+@Composable
+fun TasteScreen(
+    accentColor: Color,
+    glassBg: Color,
+    borderColor: Color,
+    onBack: () -> Unit
+) {
+    val ctx = LocalContext.current
+    val theme = LocalThemeController.current
+    val family = if (theme != null) rememberFontFamily(theme) else null
+    var rev by remember { mutableIntStateOf(0) }
+    val shades = remember(rev) { TasteStatsTracker.getShades(ctx) }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier
+                    .size(52.dp)
+                    .clip(CircleShape)
+                    .background(glassBg)
+                    .border(1.dp, borderColor, CircleShape)
+                    .clickable(onClick = onBack),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("‹", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 3.dp))
+            }
+            Spacer(Modifier.width(12.dp))
+            Box(
+                Modifier
+                    .weight(1f)
+                    .height(52.dp)
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(glassBg)
+                    .border(1.dp, borderColor, RoundedCornerShape(26.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("Вкус", color = Color.White, fontSize = 20.sp, fontFamily = family, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        if (shades.isEmpty()) {
+            Text(
+                "Послушай пару треков — и здесь появится распределение твоего вкуса.",
+                color = Color.White.copy(alpha = 0.6f),
+                fontSize = 14.sp,
+                fontFamily = family,
+                modifier = Modifier.padding(24.dp)
+            )
+            return@Column
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 120.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // сводка
+            item {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .glass(glassBg, borderColor, 24.dp)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    shades.forEachIndexed { i, sh ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            ShadeMatrix(i, sh.percent / 100f, Modifier.size(34.dp))
+                            Spacer(Modifier.width(14.dp))
+                            Text(
+                                shadeNames(sh),
+                                color = Color.White,
+                                fontSize = 17.sp,
+                                fontFamily = family,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("${sh.percent}%", color = Color.White.copy(alpha = 0.55f), fontSize = 16.sp, fontFamily = family)
+                        }
+                    }
+                }
+            }
+            item {
+                Text(
+                    "Оттенки вкуса",
+                    color = Color.White,
+                    fontSize = 17.sp,
+                    fontFamily = family,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(top = 6.dp, start = 2.dp)
+                )
+            }
+            items(items = shades, key = { it.key }) { sh ->
+                val idx = shades.indexOf(sh)
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.Top) {
+                        ShadeCollage(sh.artists, idx, Modifier.size(68.dp))
+                        Spacer(Modifier.width(16.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "${sh.percent}%",
+                                color = Color.White,
+                                fontSize = 40.sp,
+                                fontFamily = family,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                            Text(
+                                shadeNames(sh),
+                                color = Color.White.copy(alpha = 0.85f),
+                                fontSize = 15.sp,
+                                fontFamily = family,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                "в оттенке ${sh.percent} %",
+                                color = Color.White.copy(alpha = 0.5f),
+                                fontSize = 13.sp,
+                                fontFamily = family,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    WeightSelector(sh.weight, family = family, onPick = { w ->
+                        TasteStatsTracker.setWeight(ctx, sh.artists.map { it.artist }, w)
+                        rev++
+                    })
+                }
+            }
         }
     }
 }

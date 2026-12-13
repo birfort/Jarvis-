@@ -100,11 +100,14 @@ import com.jarvis.app.ui.dotify.DynamicIslandMusicOverlay
 import com.jarvis.app.ui.dotify.FameCipherEngine
 import com.jarvis.app.ui.dotify.GlassCard
 import com.jarvis.app.ui.dotify.GlassMiniPlayerPill
+import com.jarvis.app.ui.profile.BoundBirfortMiniPlayer
+import com.jarvis.app.ui.profile.ProfileBackdropLayer
 import com.jarvis.app.ui.dotify.GestureAction
 import com.jarvis.app.ui.dotify.GestureSurface
 import com.jarvis.app.ui.dotify.dotifySwipe
 import com.jarvis.app.ui.dotify.performGesture
 import com.jarvis.app.ui.dotify.LiveGlassBackground
+import com.jarvis.app.ui.dotify.MiniTransport
 import com.jarvis.app.ui.dotify.SystemMediaBridge
 import com.jarvis.app.ui.dotify.TasteStatsTracker
 import com.jarvis.app.ui.dotify.ThemeController
@@ -214,8 +217,28 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
     DisposableEffect(mediaBridge) {
         onDispose { mediaBridge.release() }
     }
-    val nowPlaying by mediaBridge.state.collectAsState()
+    val systemPlaying by mediaBridge.state.collectAsState()
+
+    // v10.1.0: встроенный Media3-плеер. Пока он не играл, UI целиком на SystemMediaBridge (как раньше).
+    val builtInPlayer = rememberJarvisBuiltInPlayer()
+    val builtInPlaying by builtInPlayer.isPlaying.collectAsState()
+    var builtInOwnsUi by remember { mutableStateOf(false) }
+    LaunchedEffect(builtInPlaying) { if (builtInPlaying) builtInOwnsUi = true }
+    LaunchedEffect(systemPlaying.isPlaying) { if (systemPlaying.isPlaying && !builtInPlaying) builtInOwnsUi = false }
+    var likeTick by remember { mutableStateOf(0) }
+    val builtInTransport = remember(builtInPlayer) {
+        BuiltInTransport(fxCtx.applicationContext, builtInPlayer) { likeTick++ }
+    }
+    // общий адаптер: встроенный плеер открывается в том же DotifyNowPlayingSheet, что и внешний
+    val builtInControls = remember(builtInPlayer) {
+        BuiltInControls(fxCtx.applicationContext, builtInPlayer) { likeTick++ }
+    }
+    val builtInState = rememberBuiltInMediaState(builtInPlayer, builtInOwnsUi, likeTick)
+    val nowPlaying = if (builtInOwnsUi) builtInState else systemPlaying
+    val transport: MiniTransport? = if (builtInOwnsUi) builtInTransport else null
     var showNowPlaying by remember { mutableStateOf(false) }
+    var nowPlayingBuiltIn by remember { mutableStateOf(false) }
+    val openPlayer: () -> Unit = { nowPlayingBuiltIn = builtInOwnsUi; showNowPlaying = true }
     // жесты «Библиотека»: свайп по основному экрану (по умолчанию выключены)
     val libL by theme.player.swipe(GestureSurface.LIBRARY, true).flow.collectAsState()
     val libR by theme.player.swipe(GestureSurface.LIBRARY, false).flow.collectAsState()
@@ -236,40 +259,43 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
             delay(4000L)
             lastRecordedKey = key
             FameCipherEngine.recordTrackPlay(fxCtx, nowPlaying.artist, nowPlaying.title)
-            TasteStatsTracker.recordListen(fxCtx, nowPlaying.artist, nowPlaying.title)
+            TasteStatsTracker.recordListen(fxCtx, nowPlaying.artist, nowPlaying.title, nowPlaying.art)
+            com.jarvis.app.island.TrackHistory.add(fxCtx, nowPlaying.title, nowPlaying.artist, "")
         }
     }
 
     val dock = dockIndex(state.tab)
 
-    CompositionLocalProvider(LocalThemeController provides theme) {
+    CompositionLocalProvider(
+        LocalThemeController provides theme,
+        LocalJarvisBuiltInPlayer provides builtInPlayer
+    ) {
         Box(
             Modifier.fillMaxSize().then(
                 if (libL != GestureAction.NONE || libR != GestureAction.NONE) {
                     Modifier.dotifySwipe(
-                        onLeft = { performGesture(libL, mediaBridge, onOpenPlayer = { showNowPlaying = true }, onLyrics = { showNowPlaying = true }, onQueue = { showNowPlaying = true }) },
-                        onRight = { performGesture(libR, mediaBridge, onOpenPlayer = { showNowPlaying = true }, onLyrics = { showNowPlaying = true }, onQueue = { showNowPlaying = true }) }
+                        onLeft = { performGesture(libL, mediaBridge, onOpenPlayer = openPlayer, onLyrics = openPlayer, onQueue = openPlayer, transport = transport) },
+                        onRight = { performGesture(libR, mediaBridge, onOpenPlayer = openPlayer, onLyrics = openPlayer, onQueue = openPlayer, transport = transport) }
                     )
                 } else Modifier
             )
         ) {
-            LiveGlassBackground(controller = theme, modifier = Modifier.fillMaxSize())
+            // единый живой фон: на главном экране, в профиле и под плеером — переливы текущей обложки + лепестки
+            LiveGlassBackground(controller = theme, modifier = Modifier.fillMaxSize(), artworkBitmap = nowPlaying.art)
+            // кастомный фон профиля на весь экран (пока открыт профиль), с затемнением
+            ProfileBackdropLayer(Modifier.fillMaxSize())
             Scaffold(
                 modifier = Modifier.fillMaxSize().imePadding(),
                 containerColor = Color.Transparent,
                 bottomBar = {
                     Column {
                         state.undo?.let { UndoBar(it.description, it.secondsLeft, vm::cancelUndo) }
-                        GlassMiniPlayerPill(
-                            state = nowPlaying,
-                            accentColor = accent,
-                            glassBg = glassBg,
-                            borderColor = borderColor,
-                            onTogglePlay = { mediaBridge.togglePlayPause() },
-                            onToggleLike = { mediaBridge.toggleLike() },
-                            onExpandClick = { showNowPlaying = true },
-                            modifier = Modifier.padding(horizontal = 0.dp, vertical = 0.dp),
-                            bridge = mediaBridge
+                        BoundBirfortMiniPlayer(
+                            media = nowPlaying,
+                            bridge = if (builtInOwnsUi) null else mediaBridge,
+                            transport = transport,
+                            accent = accent,
+                            onExpand = openPlayer
                         )
                         GlassDock(dock, theme) { i ->
                             when (i) {
@@ -309,8 +335,8 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
                         val m = Modifier.fillMaxSize()
                         when {
                             key == 10 -> ChatScreen(state, vm, m)
-                            key == 20 -> CloudScreen(m, "market", theme)
-                            key == 30 -> CloudScreen(m, "profile", theme)
+                            key == 20 -> CloudScreen(m, "market", theme, onOpenPlayer = openPlayer, bridge = mediaBridge)
+                            key == 30 -> CloudScreen(m, "profile", theme, onOpenPlayer = openPlayer, bridge = mediaBridge)
                             else -> when (Tab.values()[key]) {
                                 Tab.TASKS -> TasksScreen(state, vm, m, theme)
                                 Tab.SYSTEM -> SystemScreen(state, vm, m, theme)
@@ -331,16 +357,17 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
                     .padding(top = 4.dp)
-                    .clickable { if (nowPlaying.title.isNotBlank()) showNowPlaying = true }
+                    .clickable { if (nowPlaying.title.isNotBlank()) openPlayer() }
             )
 
             if (showNowPlaying) {
                 DotifyNowPlayingSheet(
-                    state = nowPlaying,
+                    state = if (nowPlayingBuiltIn) builtInState else systemPlaying,
                     bridge = mediaBridge,
                     accentColor = accent,
                     theme = theme,
                     tier = tier,
+                    controls = if (nowPlayingBuiltIn) builtInControls else null,
                     onDismiss = { showNowPlaying = false }
                 )
             }
@@ -477,7 +504,7 @@ private fun HomeScreen(state: UiState, vm: JarvisViewModel, modifier: Modifier, 
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("Что нового", color = accent, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "10.0.0: эстетика тёмного стекла Dotify, побуквенное караоке 90 Гц, кастомизация тем и плеера, отступ под Dynamic Island.",
+                                "10.5.0: кастомизация профиля (вид шапки, шрифт и эффект ника), витрина закреплённых треков, умная автосинхронизация текстов песен и перевод на русский (CORE+).",
                                 color = Color.White.copy(alpha = 0.85f),
                                 fontSize = 12.sp
                             )
