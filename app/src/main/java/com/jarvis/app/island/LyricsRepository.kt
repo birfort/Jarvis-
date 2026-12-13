@@ -1,6 +1,9 @@
 package com.jarvis.app.island
 
+import android.content.Context
 import android.util.LruCache
+import com.jarvis.app.JarvisApp
+import com.jarvis.app.cloud.Tier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -13,7 +16,17 @@ class LyricWord(val startMs: Long, val charStart: Int, val charEnd: Int)
 
 class LyricLine(val timeMs: Long, val text: String, val words: List<LyricWord>?)
 
-class Lyrics(val lines: List<LyricLine>, val virtual: Boolean = false) {
+/**
+ * [virtual] — текст без таймкодов (тайминги грубо растянуты по длине строк).
+ * [autoSynced] — тайминги получены умной автосинхронизацией (CORE+).
+ * [rawPlain] — исходный обычный текст (с пустыми строками между куплетами) для пересчёта автосинхронизации.
+ */
+class Lyrics(
+    val lines: List<LyricLine>,
+    val virtual: Boolean = false,
+    val autoSynced: Boolean = false,
+    val rawPlain: String? = null
+) {
     /** Индекс активной строки для позиции [posMs]; -1 — песня ещё не началась. */
     fun activeIndex(posMs: Long): Int {
         if (lines.isEmpty() || posMs < lines[0].timeMs) return -1
@@ -74,6 +87,11 @@ object LyricsRepository {
     private fun key(artist: String, title: String) = (artist.trim() + "|" + title.trim()).lowercase()
 
     fun cached(artist: String, title: String): LyricsResult? = cache.get(key(artist, title))?.takeIf { it !== NONE }
+
+    /** Сбрасывает запись кэша (в том числе «не найдено»), чтобы следующий resolve() искал текст заново. */
+    fun invalidate(artist: String, title: String) {
+        cache.remove(key(artist, title))
+    }
 
     /** Совместимый вызов: только текст. */
     suspend fun fetch(artist: String, title: String, durationMs: Long = 0L): Lyrics? =
@@ -193,8 +211,8 @@ object LyricsRepository {
         return if (common == 0) 0 else 1 + (3 * common / maxOf(wa.size, wb.size))
     }
 
-    /** Шаг 1. LRCLIB /api/search со скорингом по названию, артисту и длительности (±12 с). */
-    private fun lrclib(artist: String, title: String, durMs: Long): Pair<Lyrics?, String?>? {
+    /** Шаг 1. LRCLIB /api/search со скорингом по названию, артисту и длительности (по умолчанию ±12 с). */
+    private fun lrclib(artist: String, title: String, durMs: Long, tolMs: Long = 12_000L): Pair<Lyrics?, String?>? {
         val raw = httpGet("https://lrclib.net/api/search?q=" + enc("$artist $title".trim())) ?: return null
         val arr = JSONArray(raw)
         var best: JSONObject? = null
@@ -206,7 +224,7 @@ object LyricsRepository {
             val d = o.optDouble("duration", 0.0)
             if (durMs > 0 && d > 0) {
                 val diff = Math.abs(d * 1000.0 - durMs) / 1000.0
-                if (diff > 12.0) continue
+                if (diff > tolMs / 1000.0) continue
                 sc += (6 - (diff / 2).toInt()).coerceAtLeast(0)
             }
             if (o.optString("syncedLyrics").isNotBlank()) sc += 5
@@ -224,7 +242,7 @@ object LyricsRepository {
     }
 
     /** Шаг 2. NetEase Cloud Music: синхронизированные LRC. */
-    private fun netease(artist: String, title: String, durMs: Long): Lyrics? {
+    private fun netease(artist: String, title: String, durMs: Long, tolMs: Long = 15_000L): Lyrics? {
         val raw = httpGet("https://music.163.com/api/search/get?s=" + enc("$artist $title".trim()) + "&type=1&limit=5", netease = true) ?: return null
         val songs = JSONObject(raw).optJSONObject("result")?.optJSONArray("songs") ?: return null
         var bestId = 0L
@@ -236,7 +254,7 @@ object LyricsRepository {
             if (artist.isNotBlank() && artists != null && artists.length() > 0) sc += sim(artist, artists.getJSONObject(0).optString("name")) * 2
             val d = o.optLong("duration", 0L)
             if (durMs > 0 && d > 0) {
-                if (Math.abs(d - durMs) > 15_000L) continue
+                if (Math.abs(d - durMs) > tolMs) continue
                 sc += 3
             }
             if (sc > bestScore) {
@@ -351,7 +369,7 @@ object LyricsRepository {
             out += LyricLine((start + usable * cum / total).toLong(), l, null)
             cum += l.length.coerceAtLeast(1)
         }
-        return Lyrics(out, true)
+        return Lyrics(out, true, rawPlain = plain)
     }
 
     /** Tap-to-Sync: строка [from] становится текущей в момент [startMs], остальные распределяются до [endMs]. */
@@ -370,7 +388,283 @@ object LyricsRepository {
                 cum += lines[i].text.length.coerceAtLeast(1)
             }
         }
-        return Lyrics(out, ly.virtual)
+        return Lyrics(out, ly.virtual, ly.autoSynced, ly.rawPlain)
+    }
+
+    // ============================================================ умная автосинхронизация (CORE+)
+
+    private const val SYNC_PREFS = "dotify_synced_cache"
+    private const val SYNC_MAX_ENTRIES = 200
+    private const val EXT_TOL_MS = 25_000L
+    private const val SMART_DEADLINE_MS = 30_000L
+
+    private val vowelRun = Regex("[aeiouyаеёиоуыэюяіїє]+", RegexOption.IGNORE_CASE)
+    private val aiStamp = Regex("""^\s*(\d{1,3})\s*[|:]\s*\[?(\d{1,3}):(\d{2})(?:[.,](\d{1,3}))?]?""")
+
+    /**
+     * Текст песни с учётом тарифа: для CORE/APEX обычный текст без таймкодов автоматически превращается
+     * в синхронизированный ([smartAutoSync]); результат хранится в постоянном кэше "dotify_synced_cache".
+     * [force] — пересчитать заново (кнопка «Синхронизировать текст»).
+     */
+    suspend fun resolveSmart(
+        ctx: Context,
+        artist: String,
+        title: String,
+        durationMs: Long,
+        tier: Tier,
+        force: Boolean = false
+    ): LyricsResult? {
+        val app = ctx.applicationContext
+        val core = tier.atLeast(Tier.CORE)
+        if (force) {
+            invalidate(artist, title)
+            clearSynced(app, artist, title)
+        } else if (core) {
+            loadSynced(app, artist, title)?.let { return it }
+        }
+        val res = resolve(artist, title, durationMs) ?: return null
+        if (!core || !res.lyrics.virtual) return res
+        val plain = res.lyrics.rawPlain ?: res.lyrics.lines.joinToString("\n") { it.text }
+        val synced = smartAutoSync(app, tier, res.artist, res.title, plain, durationMs) ?: return res
+        val out = LyricsResult(synced, res.artist, res.title, res.parsed)
+        cache.put(key(artist, title), out)
+        saveSynced(app, artist, title, out)
+        return out
+    }
+
+    /**
+     * Умная автосинхронизация обычного текста (только CORE+):
+     * 1) расширенный поиск готового LRC (LRCLIB/NetEase, допуск ±25 с, очищенные варианты названия);
+     * 2) структурная разметка (вступление 8–12%, паузы 1.8–3.2 с между блоками, темп слогов) и, если есть
+     *    суточная квота "ai", уточнение таймкодов `[mm:ss.xx]` через ИИ. Результат — Lyrics(autoSynced = true).
+     */
+    suspend fun smartAutoSync(
+        ctx: Context,
+        tier: Tier,
+        artist: String,
+        title: String,
+        rawPlain: String,
+        durationMs: Long
+    ): Lyrics? = withContext(Dispatchers.IO) {
+        if (!tier.atLeast(Tier.CORE) || durationMs <= 15_000L) return@withContext null
+        val blocks = cleanPlainBlocks(rawPlain)
+        if (blocks.isEmpty()) return@withContext null
+        val deadline = System.currentTimeMillis() + SMART_DEADLINE_MS
+        extendedLrc(artist, title, durationMs, blocks.size, deadline)?.let {
+            return@withContext Lyrics(it.lines, virtual = false, autoSynced = true)
+        }
+        val structural = structuralSync(blocks, durationMs)
+        val lines = aiSync(ctx, tier, artist, title, blocks, structural, durationMs) ?: structural
+        Lyrics(lines, virtual = false, autoSynced = true)
+    }
+
+    /** Варианты названия без feat., скобок, slowed/reverb и т.п. */
+    private fun extendedVariants(rawArtist: String, rawTitle: String): List<Pair<String, String>> {
+        val out = ArrayList(buildSearchCandidates(rawArtist, rawTitle))
+        val a = cleanArtist(rawArtist)
+        val base = cleanTitle(rawTitle)
+        val noBrackets = base.replace(Regex("""\([^)]*\)|\[[^\]]*]"""), " ").replace(Regex("""\s+"""), " ").trim()
+        val head = base.split(Regex("""\s+[-–—]\s+""")).first().trim()
+        for (t in listOf(noBrackets, head)) {
+            if (t.isNotBlank()) {
+                out += a to t
+                out += "" to t
+            }
+        }
+        return out.filter { it.second.isNotBlank() }
+            .distinctBy { it.first.lowercase() + "|" + it.second.lowercase() }
+            .take(8)
+    }
+
+    private fun extendedLrc(artist: String, title: String, durMs: Long, plainLines: Int, deadline: Long): Lyrics? {
+        fun ok(l: Lyrics?) = l != null && l.lines.isNotEmpty() && (plainLines <= 0 || l.lines.size >= plainLines * 0.5)
+        for ((a, t) in extendedVariants(artist, title)) {
+            if (System.currentTimeMillis() > deadline) break
+            try {
+                lrclib(a, t, durMs, EXT_TOL_MS)?.first?.takeIf { ok(it) }?.let { return it }
+            } catch (_: Exception) {
+            }
+            if (System.currentTimeMillis() > deadline) break
+            try {
+                netease(a, t, durMs, EXT_TOL_MS)?.takeIf { ok(it) }?.let { return it }
+            } catch (_: Exception) {
+            }
+        }
+        return null
+    }
+
+    /** Как [cleanPlain], но помнит, что перед строкой была пустая строка / секционный тег (граница блока). */
+    fun cleanPlainBlocks(raw: String): List<Pair<String, Boolean>> {
+        var lines = raw.lines().map { it.trim() }
+        val first = lines.firstOrNull { it.isNotEmpty() }
+        if (first != null && (first.endsWith("Lyrics") || first.contains("Текст песни"))) {
+            lines = lines.drop(lines.indexOf(first) + 1)
+        }
+        val out = ArrayList<Pair<String, Boolean>>()
+        var brk = false
+        for (l in lines) {
+            val c = sectionTag.replace(l, "").trim()
+            if (c.isEmpty()) {
+                brk = true
+                continue
+            }
+            val parts = if (c.length > 65) c.replace(capitalSplit, "$1\n$2").split('\n').map { it.trim() }.filter { it.isNotEmpty() } else listOf(c)
+            for ((i, p) in parts.withIndex()) {
+                out += p to (brk && i == 0 && out.isNotEmpty())
+            }
+            brk = false
+        }
+        return out
+    }
+
+    private fun syllables(s: String) = vowelRun.findAll(s).count().coerceAtLeast(1)
+
+    /** Структурная разметка: вступление 8–12%, паузы 1.8–3.2 с между блоками, темп по слогам, концовка 6%. */
+    fun structuralSync(blocks: List<Pair<String, Boolean>>, durMs: Long): List<LyricLine> {
+        val n = blocks.size
+        val introFrac = 0.08 + 0.04 * ((durMs - 150_000.0) / 150_000.0).coerceIn(0.0, 1.0)
+        val start = durMs * introFrac
+        val end = durMs * 0.94
+        val pauses = DoubleArray(n)
+        var cur = 0
+        for (i in 0 until n) {
+            if (blocks[i].second && i > 0) {
+                pauses[i] = 1800.0 + 1400.0 * (cur / 8.0).coerceAtMost(1.0)
+                cur = 0
+            }
+            cur++
+        }
+        val avail = (end - start).coerceAtLeast(1000.0)
+        val pauseSum = pauses.sum()
+        if (pauseSum > avail * 0.35) {
+            val k = avail * 0.35 / pauseSum
+            for (i in 0 until n) pauses[i] *= k
+        }
+        val space = avail - pauses.sum()
+        val weights = DoubleArray(n) { syllables(blocks[it].first) + 0.8 }
+        val total = weights.sum()
+        var t = start
+        val out = ArrayList<LyricLine>(n)
+        for (i in 0 until n) {
+            t += pauses[i]
+            out += LyricLine(t.toLong(), blocks[i].first, null)
+            t += space * weights[i] / total
+        }
+        return out
+    }
+
+    private fun fmt(ms: Long): String {
+        val m = ms / 60_000
+        val s = (ms % 60_000) / 1000.0
+        return String.format(java.util.Locale.US, "%02d:%05.2f", m, s)
+    }
+
+    /** Просит ИИ расставить таймкоды; ответ проверяется, при любом сомнении возвращает null (останется структурная). */
+    private fun aiSync(
+        ctx: Context,
+        tier: Tier,
+        artist: String,
+        title: String,
+        blocks: List<Pair<String, Boolean>>,
+        structural: List<LyricLine>,
+        durMs: Long
+    ): List<LyricLine>? {
+        try {
+            val app = ctx.applicationContext as? JarvisApp ?: return null
+            if (!IslandAi.hasKey(app)) return null
+            val sb = StringBuilder()
+            sb.append("Трек: ").append(artist).append(" — ").append(title).append('\n')
+            sb.append("Длительность: ").append(fmt(durMs)).append("\nСтроки (N|примерное время|текст):\n")
+            for ((i, b) in blocks.withIndex()) {
+                if (b.second) sb.append("---\n")
+                sb.append(i + 1).append('|').append(fmt(structural[i].timeMs).substringBefore('.')).append('|').append(b.first).append('\n')
+            }
+            if (sb.length > 7800) return null
+            if (!DailyQuota.tryConsume(ctx.applicationContext, "ai", tier.limits.aiRequestsPerDay)) return null
+            val system = "Ты движок разметки таймкодов для караоке. Тебе дают трек, его длительность и пронумерованные " +
+                "строки текста с примерным временем; «---» — граница куплета/припева. Верни ТОЛЬКО строки вида N|mm:ss.xx " +
+                "для КАЖДОЙ строки по возрастанию времени, без текста песни, пояснений и markdown. Учитывай вступление, " +
+                "проигрыши между блоками (2–3 с), повторы припевов и темп вокала. Последняя строка начинается до конца трека."
+            val answer = IslandAi.ask(app, system, sb.toString(), maxTokens = (blocks.size * 14).coerceIn(600, 4000))
+            val times = LongArray(blocks.size) { -1L }
+            for (l in answer.lines()) {
+                val m = aiStamp.find(l) ?: continue
+                val idx = m.groupValues[1].toInt() - 1
+                if (idx in times.indices) times[idx] = ms(m.groupValues[2], m.groupValues[3], m.groupValues[4].ifEmpty { null })
+            }
+            if (times.any { it < 0 }) return null
+            for (i in 1 until times.size) if (times[i] < times[i - 1] + 300L) return null
+            if (times.last() > durMs - 500L || times.first() < 0L) return null
+            if (times.last() - times.first() < durMs * 0.4) return null
+            val dev = times.indices.sumOf { Math.abs(times[it] - structural[it].timeMs) } / times.size
+            if (dev > durMs * 0.2) return null
+            return blocks.indices.map { LyricLine(times[it], blocks[it].first, null) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return null
+        }
+    }
+
+    // ---- постоянный кэш автосинхронизации: SharedPreferences("dotify_synced_cache")
+
+    fun loadSynced(ctx: Context, artist: String, title: String): LyricsResult? {
+        return try {
+            val p = ctx.applicationContext.getSharedPreferences(SYNC_PREFS, Context.MODE_PRIVATE)
+            val raw = p.getString(key(artist, title), null) ?: return null
+            val o = JSONObject(raw)
+            val arr = o.getJSONArray("l")
+            val lines = ArrayList<LyricLine>(arr.length())
+            for (i in 0 until arr.length()) {
+                val e = arr.getJSONArray(i)
+                val w = e.optJSONArray(2)?.let { wa ->
+                    (0 until wa.length()).map { j ->
+                        val x = wa.getJSONArray(j)
+                        LyricWord(x.getLong(0), x.getInt(1), x.getInt(2))
+                    }
+                }
+                lines += LyricLine(e.getLong(0), e.getString(1), w)
+            }
+            if (lines.isEmpty()) return null
+            val res = LyricsResult(Lyrics(lines, virtual = false, autoSynced = true), o.optString("a"), o.optString("t"), o.optBoolean("p"))
+            cache.put(key(artist, title), res)
+            res
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun saveSynced(ctx: Context, artist: String, title: String, r: LyricsResult) {
+        try {
+            val arr = JSONArray()
+            for (l in r.lyrics.lines) {
+                val e = JSONArray().put(l.timeMs).put(l.text)
+                l.words?.let { ws ->
+                    val wa = JSONArray()
+                    for (w in ws) wa.put(JSONArray().put(w.startMs).put(w.charStart).put(w.charEnd))
+                    e.put(wa)
+                }
+                arr.put(e)
+            }
+            val o = JSONObject().put("a", r.artist).put("t", r.title).put("p", r.parsed).put("l", arr)
+            val p = ctx.applicationContext.getSharedPreferences(SYNC_PREFS, Context.MODE_PRIVATE)
+            val ed = p.edit()
+            val k = key(artist, title)
+            // ограничиваем размер: при переполнении выбрасываем самые старые записи
+            val stamps = p.all.keys.filter { it.startsWith("ts:") }
+            if (p.all.size / 2 >= SYNC_MAX_ENTRIES) {
+                stamps.sortedBy { p.getLong(it, 0L) }.take(30).forEach {
+                    ed.remove(it).remove(it.removePrefix("ts:"))
+                }
+            }
+            ed.putString(k, o.toString()).putLong("ts:$k", System.currentTimeMillis()).apply()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun clearSynced(ctx: Context, artist: String, title: String) {
+        val k = key(artist, title)
+        ctx.applicationContext.getSharedPreferences(SYNC_PREFS, Context.MODE_PRIVATE).edit().remove(k).remove("ts:$k").apply()
     }
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
@@ -463,4 +757,81 @@ object LyricsRepository {
         if (words.isEmpty()) return text to null
         return text to words
     }
+}
+
+
+/** Построчный перевод текста песни на русский; кэш — SharedPreferences("dotify_lyrics_translations") по trackKey. */
+object LyricsTranslator {
+    private const val PREFS = "dotify_lyrics_translations"
+    private const val MAX_ENTRIES = 300
+
+    private fun hash(lines: List<String>) = lines.joinToString("\n").hashCode().toString()
+
+    /** Сохранённый перевод; null, если его нет или строки текста изменились (другое число/содержимое). */
+    fun cached(ctx: Context, trackKey: String, lines: List<String>): List<String>? {
+        val p = ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val v = p.getString(trackKey, null) ?: return null
+        if (p.getString("$trackKey#h", null) != hash(lines)) return null
+        val parts = v.split("\n")
+        return if (parts.size == lines.size) parts else null
+    }
+
+    /** Переводит [lines] (результат ровно lines.size строк). null — перевести не удалось. */
+    suspend fun translate(ctx: Context, trackKey: String, lines: List<String>): List<String>? =
+        withContext(Dispatchers.IO) {
+            val out = arrayOfNulls<String>(lines.size)
+            val idxs = lines.indices.filter { lines[it].isNotBlank() }
+            if (idxs.isEmpty()) return@withContext null
+            var fails = 0
+            var okCount = 0
+            var i = 0
+            while (i < idxs.size) {
+                val chunk = ArrayList<Int>()
+                var len = 0
+                while (i < idxs.size && chunk.size < 25 && (chunk.isEmpty() || len + lines[idxs[i]].length < 1500)) {
+                    chunk += idxs[i]
+                    len += lines[idxs[i]].length + 1
+                    i++
+                }
+                val joined = chunk.joinToString("\n") { lines[it].replace('\n', ' ').trim() }
+                val parts = try {
+                    VideoSubTranslator.translateBlocking(joined)?.split("\n")
+                } catch (_: Exception) {
+                    null
+                }
+                if (parts != null && parts.size == chunk.size) {
+                    chunk.forEachIndexed { k, idx -> out[idx] = parts[k].trim() }
+                    okCount += chunk.size
+                    continue
+                }
+                // число строк не совпало — переводим каждую строку отдельно
+                for (idx in chunk) {
+                    if (fails >= 3) {
+                        out[idx] = lines[idx]
+                        continue
+                    }
+                    val one = try {
+                        VideoSubTranslator.translateBlocking(lines[idx].replace('\n', ' ').trim())
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (one.isNullOrBlank()) {
+                        fails++
+                        out[idx] = lines[idx]
+                    } else {
+                        out[idx] = one.replace('\n', ' ').trim()
+                        okCount++
+                    }
+                }
+            }
+            if (okCount == 0) return@withContext null
+            val result = lines.indices.map { out[it] ?: "" }
+            if (fails == 0) {
+                val p = ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                val ed = p.edit()
+                if (p.all.size > MAX_ENTRIES) ed.clear()
+                ed.putString(trackKey, result.joinToString("\n")).putString("$trackKey#h", hash(lines)).apply()
+            }
+            result
+        }
 }

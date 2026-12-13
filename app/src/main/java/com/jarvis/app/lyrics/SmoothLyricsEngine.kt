@@ -8,12 +8,15 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import com.jarvis.app.island.LyricWord
 import kotlin.math.abs
 
 data class SyncedLyricLine(
     val startTimeMs: Long,
     val endTimeMs: Long,
-    val text: String
+    val text: String,
+    /** Пословные тайминги (индексы символов относятся к text); null — только построчная синхронизация. */
+    val words: List<LyricWord>? = null
 )
 
 private val LRC_TIME_REGEX = Regex("""\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?]""")
@@ -85,17 +88,25 @@ fun findActiveLyricIndex(
     return found
 }
 
+/** Единый нормализованный ключ трека для плеера, текста и таймера. */
+fun lyricsTrackKey(artist: String, title: String): String =
+    "${artist.trim().lowercase()}|${title.trim().lowercase()}"
+
 /**
  * ЕДИНЫЙ монотонный таймер воспроизведения для Dynamic Island и LyricsPane.
- * Убирает дёрганье системного MediaSession за счёт по-кадровой интерполяции (withFrameNanos).
- * Пересинхронизируется только при смене трека (trackKey), паузе или реальной перемотке (> 350 мс).
+ * По-кадровая интерполяция (withFrameNanos) + мягкая фазовая автоподстройка якоря:
+ *  - расхождение с отчётом плеера <= 120 мс — якорь не трогаем (зона нечувствительности);
+ *  - 120..900 мс — плавно подтягиваем якорь на 30% разницы, без скачков назад/вперёд;
+ *  - жёсткий сброс только при смене trackKey, паузе или реальной перемотке (> 900 мс).
+ * [offsetMs] — индивидуальное смещение трека, применяется к итоговой позиции.
  */
 @Composable
 fun rememberSmoothPlaybackPosition(
     trackKey: String,
     reportedPositionMs: Long,
     isPlaying: Boolean,
-    playbackSpeed: Float = 1.0f
+    playbackSpeed: Float = 1.0f,
+    offsetMs: Long = 0L
 ): Long {
     var anchorPositionMs by remember(trackKey) { mutableLongStateOf(reportedPositionMs) }
     var anchorRealtimeMs by remember(trackKey) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
@@ -103,16 +114,23 @@ fun rememberSmoothPlaybackPosition(
 
     LaunchedEffect(trackKey, reportedPositionMs, isPlaying) {
         val now = SystemClock.elapsedRealtime()
-        val predicted = if (isPlaying) {
-            anchorPositionMs + ((now - anchorRealtimeMs) * playbackSpeed).toLong()
-        } else {
-            anchorPositionMs
-        }
-
-        if (!isPlaying || abs(reportedPositionMs - predicted) > 350L) {
+        if (!isPlaying) {
             anchorPositionMs = reportedPositionMs
             anchorRealtimeMs = now
             smoothPositionMs = reportedPositionMs
+            return@LaunchedEffect
+        }
+        val predicted = anchorPositionMs + ((now - anchorRealtimeMs) * playbackSpeed).toLong()
+        val diff = reportedPositionMs - predicted
+        val absDiff = abs(diff)
+        when {
+            absDiff <= 120L -> Unit
+            absDiff <= 900L -> anchorPositionMs += (diff * 0.3f).toLong()
+            else -> {
+                anchorPositionMs = reportedPositionMs
+                anchorRealtimeMs = now
+                smoothPositionMs = reportedPositionMs
+            }
         }
     }
 
@@ -129,5 +147,5 @@ fun rememberSmoothPlaybackPosition(
         }
     }
 
-    return smoothPositionMs
+    return (smoothPositionMs + offsetMs).coerceAtLeast(0L)
 }

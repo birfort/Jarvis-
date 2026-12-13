@@ -8,11 +8,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.jarvis.app.ui.dotify.DotifyMediaState
 import com.jarvis.app.ui.dotify.MiniTransport
+import com.jarvis.app.ui.dotify.NowPlayingControls
 import com.jarvis.app.ui.dotify.QueueTrackUi
 import com.jarvis.app.ui.dotify.SystemMediaBridge
 import com.jarvis.app.v101.JarvisBuiltInPlayer
@@ -63,6 +65,51 @@ internal class BuiltInTransport(
     }
 }
 
+/**
+ * Органы управления встроенного плеера для единого DotifyNowPlayingSheet: тот же интерфейс, что и у
+ * SystemControls, поэтому один экран «Сейчас играет» работает и с внешними плеерами, и со встроенным.
+ */
+internal class BuiltInControls(
+    private val app: Context,
+    private val player: JarvisBuiltInPlayer,
+    private val onLikeChanged: () -> Unit
+) : NowPlayingControls {
+    private val flagPrefs get() = app.getSharedPreferences("dotify_likes", Context.MODE_PRIVATE)
+
+    private fun flagKey(kind: String): String {
+        val t = player.currentTrack.value
+        return "$kind:like:${t.artist.lowercase()}|${t.title.lowercase()}"
+    }
+
+    override fun next() = player.nextTrack()
+    override fun previous() = player.prevTrack()
+    override fun togglePlayPause() = player.togglePlayPause()
+    override fun toggleLike() {
+        val t = player.currentTrack.value
+        SystemMediaBridge.setLikedTrack(app, t.artist, t.title, !isTrackLiked(app, t))
+        onLikeChanged()
+    }
+    override fun seekTo(ms: Long) = player.seekTo(ms)
+    override fun currentPositionMs(): Long = player.positionMs.value
+    override fun setRepeat(on: Boolean) = player.setRepeat(on)
+    override fun setShuffle(on: Boolean) = player.setShuffle(on)
+    override fun flag(kind: String): Boolean = try { flagPrefs.getBoolean(flagKey(kind), false) } catch (_: Exception) { false }
+    override fun toggleFlag(kind: String): Boolean {
+        val v = !flag(kind)
+        try { flagPrefs.edit().putBoolean(flagKey(kind), v).apply() } catch (_: Exception) {}
+        return v
+    }
+    override fun openSource(): Boolean {
+        android.widget.Toast.makeText(app, "Встроенный плеер Jarvis", android.widget.Toast.LENGTH_SHORT).show()
+        return true
+    }
+    override fun sourceIcon(): android.graphics.Bitmap? = try {
+        app.packageManager.getApplicationIcon(app.packageName).toBitmap(96, 96)
+    } catch (_: Exception) {
+        null
+    }
+}
+
 private fun isTrackLiked(app: Context, t: JarvisTrack): Boolean =
     app.getSharedPreferences("dotify_likes", Context.MODE_PRIVATE)
         .getBoolean("like:${t.artist.lowercase()}|${t.title.lowercase()}", false)
@@ -82,6 +129,8 @@ internal fun rememberBuiltInMediaState(
     val track by player.currentTrack.collectAsState()
     val queue by player.queue.collectAsState()
     val playing by player.isPlaying.collectAsState()
+    val repeat by player.repeatOn.collectAsState()
+    val shuffle by player.shuffleOn.collectAsState()
     val posFlow = remember(player, active) {
         if (active) player.positionMs.map { it / 1000L * 1000L }.distinctUntilChanged() else flowOf(0L)
     }
@@ -112,6 +161,8 @@ internal fun rememberBuiltInMediaState(
                 isCurrent = q.id == track.id
             )
         },
-        queueTitle = "Jarvis Player"
+        queueTitle = "Jarvis Player",
+        repeatOn = repeat,
+        shuffleOn = shuffle
     )
 }

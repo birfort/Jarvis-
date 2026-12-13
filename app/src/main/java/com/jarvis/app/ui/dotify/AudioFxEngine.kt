@@ -7,29 +7,22 @@ import android.content.IntentFilter
 import android.media.audiofx.AudioEffect
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
+import android.media.audiofx.EnvironmentalReverb
 import android.media.audiofx.LoudnessEnhancer
-import android.media.audiofx.PresetReverb
 import android.media.audiofx.Virtualizer
 import androidx.core.content.ContextCompat
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.abs
-import kotlin.math.cos
-import kotlin.math.sin
 
 /** Параметры звука плеера. eq — 6 полос (60, 150, 400, 1k, 2.4k, 15k) в дБ −12..+12. */
 data class SoundSettings(
     val speed: Float = 1.0f,
+    /** Тон для встроенного плеера (ExoPlayer). У внешних плееров тон не меняется. */
+    val pitch: Float = 1.0f,
     val eq: List<Int> = List(6) { 0 },
     /** 0 — обычный, 1 — 8D, 2 — 16D */
     val space: Int = 0,
@@ -39,23 +32,37 @@ data class SoundSettings(
     /** Активен ли хотя бы один нестандартный звуковой параметр. */
     val isActive: Boolean
         get() = abs(speed - 1.0f) > 0.001f ||
+            abs(pitch - 1.0f) > 0.001f ||
             space != 0 ||
             reverb > 0 ||
             eq.any { it != 0 }
 
+    /** Меняет скорость вместе с «ленточным» тоном — все пресеты и ползунок идут через эту функцию. */
+    fun withSpeed(v: Float): SoundSettings {
+        val sp = ((v * 100f).toInt() / 100f).coerceIn(0.5f, 2.0f)
+        return copy(speed = sp, pitch = pitchFor(sp))
+    }
+
     fun toJson(): JSONObject = JSONObject()
         .put("speed", speed.toDouble())
+        .put("pitch", pitch.toDouble())
         .put("eq", JSONArray(eq))
         .put("space", space)
         .put("reverb", reverb)
 
     companion object {
+        /** Тон следует за скоростью (эффект slowed / sped up): 0.85x → ~0.87, 1.2x → ~1.17. */
+        fun pitchFor(speed: Float): Float =
+            if (abs(speed - 1.0f) <= 0.001f) 1.0f else (1.0f + (speed - 1.0f) * 0.85f).coerceIn(0.5f, 2.0f)
+
         fun fromJson(o: JSONObject?): SoundSettings {
             if (o == null) return SoundSettings()
             val arr = o.optJSONArray("eq")
             val eq = List(6) { i -> (arr?.optInt(i, 0) ?: 0).coerceIn(-12, 12) }
+            val sp = o.optDouble("speed", 1.0).toFloat().coerceIn(0.5f, 2.0f)
             return SoundSettings(
-                speed = o.optDouble("speed", 1.0).toFloat().coerceIn(0.5f, 2.0f),
+                speed = sp,
+                pitch = o.optDouble("pitch", pitchFor(sp).toDouble()).toFloat().coerceIn(0.5f, 2.0f),
                 eq = eq,
                 space = o.optInt("space", 0).coerceIn(0, 2),
                 reverb = o.optInt("reverb", 0).coerceIn(0, 100)
@@ -65,10 +72,15 @@ data class SoundSettings(
 }
 
 /**
- * Реальная обработка звука через Android AudioFX (Equalizer, PresetReverb, Virtualizer, LoudnessEnhancer, BassBoost).
+ * Реальная обработка звука через Android AudioFX (Equalizer, EnvironmentalReverb, Virtualizer, LoudnessEnhancer, BassBoost).
  * Плеер-источник (Spotify и т.п.) играет в своём процессе, поэтому сессии берём из широковещательных
- * ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION, которые плееры рассылают; плюс глобальный микс (сессия 0).
- * Для режимов 8D и 16D работает фоновый LFO-цикл модуляции Virtualizer, BassBoost и LoudnessEnhancer.
+ * ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION, которые плееры рассылают; плюс глобальный микс (сессия 0),
+ * если не активен встроенный плеер.
+ * Для режимов 8D и 16D (внешние плееры) выставляется СТАТИЧНЫЙ объём один раз: Virtualizer (450 / 650)
+ * и LoudnessEnhancer (+350 / +500 mB). Никаких фоновых циклов и модуляции системных эффектов —
+ * частые вызовы setBandLevel/setStrength рвут буфер и дают щелчки.
+ * Встроенный плеер (ignoredSessionId) пропускается: там скорость/тон идут через PlaybackParameters,
+ * панорама и реверб — через StereoPanAudioProcessor (см. JarvisBuiltInPlayer).
  */
 object AudioFxEngine {
 
@@ -78,7 +90,7 @@ object AudioFxEngine {
 
     private class Chain(
         val eq: Equalizer?,
-        val reverb: PresetReverb?,
+        val reverb: EnvironmentalReverb?,
         val virt: Virtualizer?,
         val loud: LoudnessEnhancer?,
         val bass: BassBoost?
@@ -101,9 +113,9 @@ object AudioFxEngine {
     private var lastAppliedSessionsOk = 0
     private var speedWarning: String? = null
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private var lfoJob: Job? = null
-    private var activeLfoMode: Int = 0
+    /** Аудиосессия встроенного ExoPlayer: её системные эффекты не трогаем, чтобы не дублировать обработку. 0 — встроенный плеер не активен. */
+    @Volatile
+    var ignoredSessionId: Int = 0
 
     private val _settingsFlow = MutableStateFlow(SoundSettings())
     /** Реактивный поток текущих параметров звука. */
@@ -219,10 +231,16 @@ object AudioFxEngine {
 
     /** При смене трека: профиль трека, иначе профиль по умолчанию. */
     fun onTrackChanged(c: Context, trackKey: String): SoundSettings {
-        val s = loadForTrack(c, trackKey) ?: loadDefault(c)
-        apply(s)
+        val perTrack = loadForTrack(c, trackKey)
+        // Без профиля трека оставляем то, что выставлено сейчас (скорость и эффекты не «слетают» при смене трека);
+        // только если предыдущий трек играл со своим профилем — возвращаемся к профилю по умолчанию.
+        val s = perTrack ?: if (trackProfileActive) loadDefault(c) else current
+        trackProfileActive = perTrack != null
+        if (s != current) apply(s)
         return s
     }
+
+    private var trackProfileActive = false
 
     private fun bandDb(s: SoundSettings, centerHz: Int): Int {
         val freqs = intArrayOf(60, 150, 400, 1000, 2400, 15000)
@@ -235,15 +253,6 @@ object AudioFxEngine {
         return s.eq[best]
     }
 
-    private fun reverbPreset(pct: Int): Short = when {
-        pct <= 0 -> PresetReverb.PRESET_NONE
-        pct < 20 -> PresetReverb.PRESET_SMALLROOM
-        pct < 40 -> PresetReverb.PRESET_MEDIUMROOM
-        pct < 60 -> PresetReverb.PRESET_LARGEROOM
-        pct < 80 -> PresetReverb.PRESET_MEDIUMHALL
-        else -> PresetReverb.PRESET_LARGEHALL
-    }
-
     private fun updateStatusLine() {
         val warn = speedWarning
         val s = current
@@ -253,8 +262,9 @@ object AudioFxEngine {
         }
         val ok = lastAppliedSessionsOk
         _status.value = when {
-            ok > 0 && s.space == 1 -> "Эффекты применены (8D LFO, сессий: $ok)"
-            ok > 0 && s.space == 2 -> "Эффекты применены (16D LFO, сессий: $ok)"
+            ignoredSessionId > 0 && ok == 0 -> "Встроенный плеер: эффекты обрабатываются внутри плеера"
+            ok > 0 && s.space == 1 -> "Эффекты применены (8D, сессий: $ok)"
+            ok > 0 && s.space == 2 -> "Эффекты применены (16D, сессий: $ok)"
             ok > 0 -> "Эффекты применены (сессий: $ok)"
             else -> "Плеер-источник не отдал аудиосессию — эффекты могут быть не слышны"
         }
@@ -264,8 +274,14 @@ object AudioFxEngine {
         val s = current
         var ok = 0
         synchronized(lock) {
+            val ignored = ignoredSessionId
             val targets = LinkedHashSet<Int>(sessions)
-            targets.add(0) // глобальный микс (на новых Android может игнорироваться)
+            if (ignored > 0) {
+                // встроенный плеер обрабатывает звук сам — не накладываем второй Equalizer/Virtualizer
+                targets.remove(ignored)
+            } else {
+                targets.add(0) // глобальный микс (на новых Android может игнорироваться)
+            }
             chains.keys.filter { it !in targets }.forEach { chains.remove(it)?.release() }
             for (id in targets) {
                 val chain = chains.getOrPut(id) { createChain(id) ?: return@getOrPut Chain(null, null, null, null, null) }
@@ -280,14 +296,23 @@ object AudioFxEngine {
                             val mb = (bandDb(s, center) * 100).coerceIn(lo, hi)
                             e.setBandLevel(b.toShort(), mb.toShort())
                         }
+                        // Equalizer зависит только от пользовательских полос, 8D/16D его не трогают
                         e.enabled = s.eq.any { it != 0 }
                         worked = true
                     }
                 } catch (_: Exception) {}
                 try {
                     chain.reverb?.let { r ->
-                        r.preset = reverbPreset(s.reverb)
-                        r.enabled = s.reverb > 0
+                        if (s.reverb <= 0) {
+                            r.enabled = false
+                        } else {
+                            r.roomLevel = (-2200 + (s.reverb * 18)).coerceIn(-9000, 0).toShort()
+                            r.reverbLevel = (-1800 + (s.reverb * 20)).coerceIn(-9000, 2000).toShort()
+                            r.decayTime = (400 + s.reverb * 26).coerceIn(100, 7000)
+                            r.diffusion = 850.toShort()
+                            r.density = 850.toShort()
+                            r.enabled = true
+                        }
                         worked = true
                     }
                 } catch (_: Exception) {}
@@ -297,7 +322,7 @@ object AudioFxEngine {
                             if (v.strengthSupported) v.setStrength(0)
                             v.enabled = false
                         } else {
-                            if (v.strengthSupported) v.setStrength(if (s.space == 1) 600 else 850)
+                            if (v.strengthSupported) v.setStrength(if (s.space == 1) 450 else 650)
                             v.enabled = true
                         }
                         worked = true
@@ -305,20 +330,15 @@ object AudioFxEngine {
                 } catch (_: Exception) {}
                 try {
                     chain.loud?.let { l ->
-                        l.setTargetGain(if (s.space == 2) 320 else if (s.space == 1) 180 else 0)
+                        l.setTargetGain(if (s.space == 2) 500 else if (s.space == 1) 350 else 0)
                         l.enabled = s.space != 0
                         worked = true
                     }
                 } catch (_: Exception) {}
                 try {
                     chain.bass?.let { b ->
-                        if (s.space == 0) {
-                            if (b.strengthSupported) b.setStrength(0)
-                            b.enabled = false
-                        } else {
-                            if (b.strengthSupported) b.setStrength(if (s.space == 1) 240 else 450)
-                            b.enabled = true
-                        }
+                        if (b.strengthSupported) b.setStrength(0)
+                        b.enabled = false
                         worked = true
                     }
                 } catch (_: Exception) {}
@@ -327,93 +347,17 @@ object AudioFxEngine {
             }
         }
         lastAppliedSessionsOk = ok
-        syncLfo(s.space)
         updateStatusLine()
-    }
-
-    /**
-     * Запускает или останавливает фоновый LFO-цикл пространственного аудио:
-     * - mode == 0: остановка цикла и сброс Virtualizer/BassBoost/LoudnessEnhancer
-     * - mode == 1 (8D): плавное вращение с низкой частотой (~0.16 Гц)
-     * - mode == 2 (16D): быстрое и глубокое панорамирование (~0.42 Гц + вторая гармоника)
-     */
-    private fun syncLfo(mode: Int) {
-        if (mode == 0) {
-            stopLfo()
-            return
-        }
-        if (lfoJob?.isActive == true && activeLfoMode == mode) return
-        stopLfo()
-        activeLfoMode = mode
-        lfoJob = scope.launch {
-            var phase = 0.0
-            val stepMs = if (mode == 1) 60L else 45L
-            val freqHz = if (mode == 1) 0.16 else 0.42
-            val dPhase = 2.0 * Math.PI * freqHz * (stepMs / 1000.0)
-            while (isActive && current.space == mode) {
-                phase += dPhase
-                if (phase > 2.0 * Math.PI) phase -= 2.0 * Math.PI
-
-                val wave = (sin(phase) + 1.0) * 0.5
-                val waveCos = (cos(phase) + 1.0) * 0.5
-                val subWave = (sin(phase * 2.0 + 0.8) + 1.0) * 0.5
-
-                val virtStrength: Short
-                val bassStrength: Short
-                val loudGainMb: Int
-
-                if (mode == 1) {
-                    // 8D: плавное вращение сцены
-                    virtStrength = (350.0 + 500.0 * wave).toInt().coerceIn(0, 1000).toShort()
-                    bassStrength = (120.0 + 260.0 * waveCos).toInt().coerceIn(0, 1000).toShort()
-                    loudGainMb = (100.0 + 180.0 * wave).toInt()
-                } else {
-                    // 16D: более быстрое и глубокое панорамирование
-                    virtStrength = (500.0 + 500.0 * wave).toInt().coerceIn(0, 1000).toShort()
-                    bassStrength = (250.0 + 450.0 * subWave).toInt().coerceIn(0, 1000).toShort()
-                    loudGainMb = (220.0 + 300.0 * wave).toInt()
-                }
-
-                val snapshot = synchronized(lock) { chains.values.toList() }
-                for (chain in snapshot) {
-                    try {
-                        chain.virt?.let { v ->
-                            if (v.strengthSupported) v.setStrength(virtStrength)
-                            if (!v.enabled) v.enabled = true
-                        }
-                    } catch (_: Exception) {}
-                    try {
-                        chain.bass?.let { b ->
-                            if (b.strengthSupported) b.setStrength(bassStrength)
-                            if (!b.enabled) b.enabled = true
-                        }
-                    } catch (_: Exception) {}
-                    try {
-                        chain.loud?.let { l ->
-                            l.setTargetGain(loudGainMb)
-                            if (!l.enabled) l.enabled = true
-                        }
-                    } catch (_: Exception) {}
-                }
-                delay(stepMs)
-            }
-        }
-    }
-
-    private fun stopLfo() {
-        lfoJob?.cancel()
-        lfoJob = null
-        activeLfoMode = 0
     }
 
     private fun createChain(session: Int): Chain? {
         var eq: Equalizer? = null
-        var rv: PresetReverb? = null
+        var rv: EnvironmentalReverb? = null
         var vt: Virtualizer? = null
         var ld: LoudnessEnhancer? = null
         var bs: BassBoost? = null
         try { eq = Equalizer(0, session) } catch (_: Exception) {}
-        try { rv = PresetReverb(0, session) } catch (_: Exception) {}
+        rv = runCatching { EnvironmentalReverb(0, session) }.getOrNull()
         try { vt = Virtualizer(0, session) } catch (_: Exception) {}
         try { ld = LoudnessEnhancer(session) } catch (_: Exception) {}
         try { bs = BassBoost(0, session) } catch (_: Exception) {}
@@ -425,7 +369,6 @@ object AudioFxEngine {
     }
 
     fun release() {
-        stopLfo()
         synchronized(lock) {
             chains.values.forEach { it.release() }
             chains.clear()

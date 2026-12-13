@@ -13,6 +13,7 @@ fun Lyrics.toSyncedLines(trackDurationMs: Long = 0L): List<SyncedLyricLine> =
         SyncedLyricLine(
             startTimeMs = l.timeMs,
             endTimeMs = next.coerceAtLeast(l.timeMs + 250L),
-            text = l.text
+            text = l.text,
+            words = l.words
         )
     }

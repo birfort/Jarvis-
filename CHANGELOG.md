@@ -1,5 +1,10 @@
 # Changelog
 
+## 10.3.0
+- Версия приложения: `versionName = "10.3.0"`, `versionCode = 1030` (`app/build.gradle.kts`), синхронизированы `GithubUpdater.APP_VERSION` и `JarvisAppMeta.VERSION_NAME`, чтобы OTA-проверка не предлагала обновиться на ту же версию.
+- Включены изменения сборок jarvis65–68: звук без щелчков (статичные 8D/16D, реверб `EnvironmentalReverb` и встроенный DSP-реверб), экран текста песни с заливкой по словам, обложки треков (`TrackArtworkCache`) в очереди, библиотеке и истории, компактная нижняя панель плеера.
+- Окно «Что нового» обновлено под 10.3.0.
+
 ## 10.2.0
 - Полная интеграция модуля `com.jarvis.app.v101` (`JarvisCloudManager`, `JarvisAuthGate`, `JarvisBuiltInPlayer`, `AudioFxEngine`, `ProfileAndSettingsScreen`, `InventoryCardsGridWithPreview`).
 - `compileSdk = 35`, `targetSdk = 35`, `versionName = "10.2.0"`, `versionCode = 1020`.
@@ -113,3 +118,10 @@
 - Поверхности: стекло (полупрозрачные карточки без тяжёлого размытия), плотные, неон.
 - Голос Birfort: почти естественные высота и скорость. Кнопка «Найти спокойный голос» выбирает мужской системный, если он установлен. Голос из фильма не вшит.
 - Анимации орба останавливаются, когда экран не виден. Режим анимаций «выкл» оставляет статичный кадр.
+
+## jarvis74
+- Умная автосинхронизация текстов (CORE+): расширенный поиск LRC ±25 с, структурная разметка, ИИ-таймкоды, кэш dotify_synced_cache, кнопка «Синхронизировать текст».
+- Перевод строк по кнопке «Перевод 💎» (CORE+): кэш dotify_lyrics_translations, перевод под оригиналом в DotifyLyricRow.
+
+## 10.4.0
+- `versionName = "10.4.0"`, `versionCode = 1040`; синхронизированы `GithubUpdater.APP_VERSION` и `JarvisAppMeta.VERSION_NAME`, чтобы OTA-проверка не предлагала ту же версию. Файл обновления: `cacheDir/updates/jarvis_update.apk` через `UpdateFileProvider` (`${applicationId}.updateprovider`).

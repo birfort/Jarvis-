@@ -2,7 +2,7 @@ package com.jarvis.app.v101
 
 import android.content.Context
 import android.media.audiofx.Equalizer
-import android.media.audiofx.PresetReverb
+import android.media.audiofx.LoudnessEnhancer
 import android.media.audiofx.Virtualizer
 import android.net.Uri
 import androidx.compose.animation.animateColorAsState
@@ -44,7 +44,14 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.BaseAudioProcessor
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import java.nio.ByteBuffer
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.Auth
 import io.github.jan.supabase.auth.auth
@@ -81,7 +88,7 @@ import kotlin.math.sin
 // ============================================================================
 
 object JarvisAppMeta {
-    const val VERSION_NAME = "10.2.0"
+    const val VERSION_NAME = "10.4.0"
     const val VERSION_CODE = 11
     const val GITHUB_REPO = "birfort/Jarvis-"
 
@@ -535,9 +542,9 @@ class JarvisCloudManager {
 // ============================================================================
 
 enum class SpeedMode(val label: String, val speed: Float, val pitch: Float) {
-    SLOWED("Slowed", 0.85f, 0.88f),
+    SLOWED("Slowed", 0.85f, 0.87f),
     DEFAULT("Default", 1.00f, 1.00f),
-    SPED_UP("Sped Up", 1.22f, 1.15f),
+    SPED_UP("Sped Up", 1.20f, 1.17f),
     CUSTOM("Своя", 1.00f, 1.00f)
 }
 
@@ -554,40 +561,406 @@ data class AudioFxState(
     val bands: List<Float> = listOf(0f, 0f, 0f, 0f, 0f, 0f),
     val spaceMode: SpaceMode = SpaceMode.NORMAL,
     val reverbPercent: Float = 0.0f
-)
+) {
+    /** Скорость, которую реально получает ExoPlayer. */
+    val effectiveSpeed: Float
+        get() = if (speedMode == SpeedMode.CUSTOM) customSpeed else speedMode.speed
+
+    /** Тон: у пресетов фиксированный, у «Своей» скорости — «ленточный» (тон следует за скоростью). */
+    val effectivePitch: Float
+        get() = if (speedMode == SpeedMode.CUSTOM) {
+            com.jarvis.app.ui.dotify.SoundSettings.pitchFor(customSpeed)
+        } else speedMode.pitch
+
+    /** Отличается ли хоть что-то от значений по умолчанию (для подсветки иконки звука). */
+    val isActive: Boolean
+        get() = kotlin.math.abs(effectiveSpeed - 1.0f) > 0.001f ||
+            spaceMode != SpaceMode.NORMAL ||
+            reverbPercent > 0.01f ||
+            bands.any { kotlin.math.abs(it) > 0.001f }
+}
+
+/**
+ * Постоянный по мощности (constant-power) стерео-панорамер + встроенный ревербератор для Media3.
+ *
+ * Угол панорамы angle ∈ [0, π/2] плавно ходит по LFO: angle = π/4 · (1 + depth · sin φ).
+ * leftGain = √2·cos(angle), rightGain = √2·sin(angle); так как cos² + sin² = 1, суммарная мощность
+ * не меняется при вращении звука между ушами, а в центре (angle = π/4) усиление ровно 1.
+ * Коэффициенты gainL/gainR сглаживаются ПО-СЭМПЛОВО (one-pole), поэтому нет ступенек и щелчков;
+ * стерео-база (side) не ужимается, а лёгкая компенсация громкости (×1.12 при полной глубине)
+ * делает 8D/16D не тише обычного режима. Частоты LFO: 8D — 0.16 Гц, 16D — 0.38 Гц
+ * (с поправкой на скорость воспроизведения, потому что процессор стоит до Sonic).
+ *
+ * Реверб — стерео-Freeverb/Schroeder: на каждый канал 4 параллельных comb-фильтра и 2 allpass подряд.
+ * Силой управляет setReverbMix(0..1); хвост очищается в onFlush()/onReset().
+ */
+@androidx.annotation.OptIn(UnstableApi::class)
+class StereoPanAudioProcessor : BaseAudioProcessor() {
+
+    @Volatile private var targetMode: Int = 0
+    @Volatile private var speedFactor: Float = 1f
+    @Volatile private var reverbMix: Float = 0f
+
+    private var sampleRate = 44100
+    private var inChannels = 2
+    private var pcmEncoding = C.ENCODING_PCM_16BIT
+    private var phase = 0.0
+    private var depth = 0f
+    private var gainL = 1f
+    private var gainR = 1f
+
+    // реверб
+    private var combsL: Array<CombFilter> = emptyArray()
+    private var combsR: Array<CombFilter> = emptyArray()
+    private var allpassL: Array<AllpassFilter> = emptyArray()
+    private var allpassR: Array<AllpassFilter> = emptyArray()
+    private var mixSmooth = 0f
+    private var reverbDirty = false
+
+    /** 0 — выключено, 1 — 8D, 2 — 16D. */
+    fun setMode(mode: Int) {
+        targetMode = mode.coerceIn(0, 2)
+    }
+
+    /** Скорость воспроизведения: LFO идёт по времени источника, поэтому подгоняем частоту. */
+    fun setPlaybackSpeed(speed: Float) {
+        speedFactor = speed.coerceIn(0.25f, 4f)
+    }
+
+    /** Доля реверба 0..1 (0 — выключен). */
+    fun setReverbMix(mix: Float) {
+        reverbMix = mix.coerceIn(0f, 1f)
+    }
+
+    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+        val enc = inputAudioFormat.encoding
+        if ((enc != C.ENCODING_PCM_16BIT && enc != C.ENCODING_PCM_FLOAT) ||
+            inputAudioFormat.channelCount !in 1..2
+        ) {
+            // неподдерживаемый формат: процессор неактивен, звук идёт без обработки
+            return AudioProcessor.AudioFormat.NOT_SET
+        }
+        sampleRate = inputAudioFormat.sampleRate.coerceAtLeast(8000)
+        inChannels = inputAudioFormat.channelCount
+        pcmEncoding = enc
+        buildReverb()
+        return AudioProcessor.AudioFormat(inputAudioFormat.sampleRate, 2, enc)
+    }
+
+    /** Длины линий задержки Freeverb (для 44.1 кГц) пересчитываются под текущую частоту дискретизации. */
+    private fun buildReverb() {
+        val k = sampleRate / 44100.0
+        fun len(base: Int, spread: Int) = ((base + spread) * k).toInt().coerceAtLeast(8)
+        combsL = Array(COMB_TUNING.size) { CombFilter(len(COMB_TUNING[it], 0)) }
+        combsR = Array(COMB_TUNING.size) { CombFilter(len(COMB_TUNING[it], STEREO_SPREAD)) }
+        allpassL = Array(ALLPASS_TUNING.size) { AllpassFilter(len(ALLPASS_TUNING[it], 0)) }
+        allpassR = Array(ALLPASS_TUNING.size) { AllpassFilter(len(ALLPASS_TUNING[it], STEREO_SPREAD)) }
+        reverbDirty = false
+    }
+
+    private fun clearReverb() {
+        for (c in combsL) c.clear()
+        for (c in combsR) c.clear()
+        for (a in allpassL) a.clear()
+        for (a in allpassR) a.clear()
+        mixSmooth = 0f
+        reverbDirty = false
+    }
+
+    override fun queueInput(inputBuffer: ByteBuffer) {
+        val isFloat = pcmEncoding == C.ENCODING_PCM_FLOAT
+        val bytesPerSample = if (isFloat) 4 else 2
+        val frames = inputBuffer.remaining() / (bytesPerSample * inChannels)
+        if (frames <= 0) return
+        val out = replaceOutputBuffer(frames * bytesPerSample * 2)
+
+        val mode = targetMode
+        val freq = if (mode == 2) 0.38 else 0.16
+        val phaseInc = 2.0 * PI * freq * speedFactor / sampleRate
+        val depthTarget = if (mode == 0) 0f else 1f
+        val depthStep = 1f / (sampleRate * 0.25f)
+        val mixTarget = reverbMix
+
+        for (i in 0 until frames) {
+            val l: Float
+            val r: Float
+            if (isFloat) {
+                l = inputBuffer.getFloat()
+                r = if (inChannels == 2) inputBuffer.getFloat() else l
+            } else {
+                l = inputBuffer.getShort() / 32768f
+                r = if (inChannels == 2) inputBuffer.getShort() / 32768f else l
+            }
+
+            if (depth < depthTarget) depth = minOf(depthTarget, depth + depthStep)
+            else if (depth > depthTarget) depth = maxOf(depthTarget, depth - depthStep)
+
+            var oL = l
+            var oR = r
+            val panActive = depth > 0f ||
+                kotlin.math.abs(gainL - 1f) > 1e-4f || kotlin.math.abs(gainR - 1f) > 1e-4f
+            if (panActive) {
+                phase += phaseInc
+                if (phase > 2.0 * PI) phase -= 2.0 * PI
+                val angle = (PI / 4.0) * (1.0 + depth * sin(phase))
+                val targetGainL = (SQRT2 * cos(angle)).toFloat()
+                val targetGainR = (SQRT2 * sin(angle)).toFloat()
+                // по-сэмплово сглаживаем коэффициенты — без ступенчатых переключений
+                gainL += (targetGainL - gainL) * GAIN_SMOOTH
+                gainR += (targetGainR - gainR) * GAIN_SMOOTH
+                val mid = (l + r) * 0.5f
+                val side = (l - r) * 0.5f
+                // лёгкая компенсация громкости 8D/16D (×1.12 при полной глубине), плавно по depth
+                val comp = 1f + 0.12f * depth
+                oL = (mid * gainL + side) * comp
+                oR = (mid * gainR - side) * comp
+            } else {
+                gainL = 1f
+                gainR = 1f
+            }
+
+            // ── реверб ──
+            mixSmooth += (mixTarget - mixSmooth) * MIX_SMOOTH
+            if (mixTarget <= 0f && mixSmooth < 1e-4f) {
+                if (reverbDirty) clearReverb()
+            } else {
+                reverbDirty = true
+                val inL = oL * REVERB_INPUT_GAIN
+                val inR = oR * REVERB_INPUT_GAIN
+                var wetL = 0f
+                var wetR = 0f
+                for (c in combsL) wetL += c.process(inL)
+                for (c in combsR) wetR += c.process(inR)
+                for (a in allpassL) wetL = a.process(wetL)
+                for (a in allpassR) wetR = a.process(wetR)
+                val wet = mixSmooth * 0.42f
+                val dry = 1f - mixSmooth * 0.18f
+                oL = oL * dry + wetL * wet
+                oR = oR * dry + wetR * wet
+            }
+
+            if (isFloat) {
+                out.putFloat(oL.coerceIn(-1f, 1f))
+                out.putFloat(oR.coerceIn(-1f, 1f))
+            } else {
+                out.putShort((oL.coerceIn(-1f, 1f) * 32767f).roundToInt().coerceIn(-32768, 32767).toShort())
+                out.putShort((oR.coerceIn(-1f, 1f) * 32767f).roundToInt().coerceIn(-32768, 32767).toShort())
+            }
+        }
+        out.flip()
+    }
+
+    override fun onFlush() {
+        gainL = 1f
+        gainR = 1f
+        clearReverb()
+    }
+
+    override fun onReset() {
+        phase = 0.0
+        depth = 0f
+        gainL = 1f
+        gainR = 1f
+        clearReverb()
+    }
+
+    /** Comb-фильтр с демпфированием (low-pass в петле обратной связи). */
+    private class CombFilter(size: Int) {
+        private val buf = FloatArray(size)
+        private var idx = 0
+        private var store = 0f
+
+        fun process(input: Float): Float {
+            val output = buf[idx]
+            store = output * (1f - COMB_DAMP) + store * COMB_DAMP
+            buf[idx] = input + store * COMB_FEEDBACK
+            if (++idx >= buf.size) idx = 0
+            return output
+        }
+
+        fun clear() {
+            buf.fill(0f)
+            idx = 0
+            store = 0f
+        }
+    }
+
+    /** Allpass-фильтр Schroeder: размывает отражения, не меняя АЧХ. */
+    private class AllpassFilter(size: Int) {
+        private val buf = FloatArray(size)
+        private var idx = 0
+
+        fun process(input: Float): Float {
+            val bufOut = buf[idx]
+            val output = -input + bufOut
+            buf[idx] = input + bufOut * ALLPASS_FEEDBACK
+            if (++idx >= buf.size) idx = 0
+            return output
+        }
+
+        fun clear() {
+            buf.fill(0f)
+            idx = 0
+        }
+    }
+
+    private companion object {
+        val SQRT2 = Math.sqrt(2.0)
+        const val GAIN_SMOOTH = 0.002f
+        const val MIX_SMOOTH = 0.0005f
+        const val REVERB_INPUT_GAIN = 0.12f
+        const val COMB_FEEDBACK = 0.84f
+        const val COMB_DAMP = 0.2f
+        const val ALLPASS_FEEDBACK = 0.5f
+        const val STEREO_SPREAD = 23
+        val COMB_TUNING = intArrayOf(1116, 1188, 1277, 1356)
+        val ALLPASS_TUNING = intArrayOf(556, 441)
+    }
+}
+
+/** DefaultRenderersFactory с подключённым StereoPanAudioProcessor в аудио-цепочку DefaultAudioSink. */
+@androidx.annotation.OptIn(UnstableApi::class)
+class JarvisRenderersFactory(
+    context: Context,
+    private val pan: StereoPanAudioProcessor
+) : DefaultRenderersFactory(context) {
+    override fun buildAudioSink(
+        context: Context,
+        enableFloatOutput: Boolean,
+        enableAudioTrackPlaybackParams: Boolean
+    ): AudioSink? = DefaultAudioSink.Builder(context)
+        .setEnableFloatOutput(enableFloatOutput)
+        .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+        .setAudioProcessors(arrayOf<AudioProcessor>(pan))
+        .build()
+}
 
 class AudioFxEngine(context: Context) {
     private val prefs = context.getSharedPreferences("jarvis_audio_fx_v10", Context.MODE_PRIVATE)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val _state = MutableStateFlow(loadSavedState())
     val state: StateFlow<AudioFxState> = _state.asStateFlow()
 
     private var player: ExoPlayer? = null
+    private var pan: StereoPanAudioProcessor? = null
     private var equalizer: Equalizer? = null
     private var virtualizer: Virtualizer? = null
-    private var reverb: PresetReverb? = null
-    private var spatialJob: Job? = null
+    private var loudness: LoudnessEnhancer? = null
+    private var playerListener: Player.Listener? = null
+    private var lastExternal: com.jarvis.app.ui.dotify.SoundSettings? = null
+
+    /** Подключает процессор панорамы (он же стоит в DefaultRenderersFactory плеера). */
+    fun bindPanProcessor(processor: StereoPanAudioProcessor) {
+        pan = processor
+        processor.setMode(modeIndex(_state.value.spaceMode))
+        processor.setPlaybackSpeed(_state.value.effectiveSpeed)
+    }
 
     fun attachToPlayer(exoPlayer: ExoPlayer) {
+        val old = player
+        val oldListener = playerListener
+        if (old != null && oldListener != null) runCatching { old.removeListener(oldListener) }
         player = exoPlayer
         val sessionId = exoPlayer.audioSessionId
+        // системные эффекты встроенного плеера ведёт только этот движок: внешний движок свою сессию пропускает
+        com.jarvis.app.ui.dotify.AudioFxEngine.ignoredSessionId = sessionId
+        lastExternal = null
         if (sessionId != 0) initHardwareEffects(sessionId)
+
+        val listener = object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                applySpeed(_state.value, force = true)
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING) {
+                    applySpeed(_state.value, force = true)
+                }
+            }
+
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                if (audioSessionId == 0 || player !== exoPlayer) return
+                com.jarvis.app.ui.dotify.AudioFxEngine.ignoredSessionId = audioSessionId
+                initHardwareEffects(audioSessionId)
+                applyEqualizerBands(_state.value.bands)
+                applySpace(_state.value.spaceMode)
+                com.jarvis.app.ui.dotify.AudioFxEngine.apply(com.jarvis.app.ui.dotify.AudioFxEngine.settings())
+            }
+        }
+        playerListener = listener
+        exoPlayer.addListener(listener)
+
         applyAll(_state.value)
+        // пересобираем цепочки внешнего движка: сессия встроенного плеера из них исключается
+        com.jarvis.app.ui.dotify.AudioFxEngine.apply(com.jarvis.app.ui.dotify.AudioFxEngine.settings())
     }
 
     private fun initHardwareEffects(audioSessionId: Int) {
         releaseEffects()
         runCatching { equalizer = Equalizer(0, audioSessionId).apply { enabled = true } }
-        runCatching { virtualizer = Virtualizer(0, audioSessionId).apply { enabled = true } }
-        runCatching { reverb = PresetReverb(0, audioSessionId).apply { enabled = true } }
+        runCatching { virtualizer = Virtualizer(0, audioSessionId).apply { enabled = false } }
+        runCatching { loudness = LoudnessEnhancer(audioSessionId).apply { enabled = false } }
     }
+
+    // ── интеграция с шторкой звука Dotify (SoundSettings) ──
+
+    /**
+     * Применяет параметры из общей шторки звука (скорость, тон, 6-полосный EQ, 8D/16D, реверб)
+     * к встроенному плееру. Вызывается из JarvisBuiltInPlayer при каждом изменении SoundSettings.
+     */
+    fun applyExternalSettings(s: com.jarvis.app.ui.dotify.SoundSettings) {
+        if (lastExternal == s) return
+        lastExternal = s
+        val speedMode = when {
+            kotlin.math.abs(s.speed - 1.0f) <= 0.001f -> SpeedMode.DEFAULT
+            kotlin.math.abs(s.speed - SpeedMode.SLOWED.speed) <= 0.001f -> SpeedMode.SLOWED
+            kotlin.math.abs(s.speed - SpeedMode.SPED_UP.speed) <= 0.001f -> SpeedMode.SPED_UP
+            else -> SpeedMode.CUSTOM
+        }
+        val bands = s.eq.map { (it / 12f).coerceIn(-1f, 1f) }
+        val space = when (s.space) {
+            1 -> SpaceMode.MODE_8D
+            2 -> SpaceMode.MODE_16D
+            else -> SpaceMode.NORMAL
+        }
+        _state.update {
+            it.copy(
+                speedMode = speedMode,
+                customSpeed = s.speed,
+                eqPreset = if (bands.all { b -> b == 0f }) "Нейтральный" else "Свой",
+                bands = bands,
+                spaceMode = space,
+                reverbPercent = (s.reverb / 100f).coerceIn(0f, 1f)
+            )
+        }
+        applyAll(_state.value)
+    }
+
+    private fun pushToShared() {
+        val st = _state.value
+        val ss = com.jarvis.app.ui.dotify.SoundSettings(
+            speed = st.effectiveSpeed,
+            pitch = st.effectivePitch,
+            eq = st.bands.map { (it * 12f).roundToInt().coerceIn(-12, 12) },
+            space = modeIndex(st.spaceMode),
+            reverb = (st.reverbPercent * 100f).roundToInt().coerceIn(0, 100)
+        )
+        lastExternal = ss
+        com.jarvis.app.ui.dotify.AudioFxEngine.apply(ss)
+    }
+
+    private fun modeIndex(m: SpaceMode) = when (m) {
+        SpaceMode.NORMAL -> 0
+        SpaceMode.MODE_8D -> 1
+        SpaceMode.MODE_16D -> 2
+    }
+
+    // ── публичные сеттеры (используются UI) ──
 
     fun setSpeedMode(mode: SpeedMode, customValue: Float = _state.value.customSpeed) {
         _state.update { it.copy(speedMode = mode, customSpeed = customValue) }
-        val speed = if (mode == SpeedMode.CUSTOM) customValue else mode.speed
-        val pitch = if (mode == SpeedMode.CUSTOM) (0.92f + (customValue - 1f) * 0.5f).coerceIn(0.65f, 1.45f) else mode.pitch
-        player?.playbackParameters = PlaybackParameters(speed, pitch)
+        applySpeed(_state.value)
+        pushToShared()
     }
 
     fun setEqPreset(presetName: String) {
@@ -598,6 +971,7 @@ class AudioFxEngine(context: Context) {
         }
         _state.update { it.copy(eqPreset = presetName, bands = values) }
         applyEqualizerBands(values)
+        pushToShared()
     }
 
     fun setBandLevel(index: Int, normalizedValue: Float) {
@@ -607,17 +981,21 @@ class AudioFxEngine(context: Context) {
         }
         _state.update { it.copy(eqPreset = "Свой", bands = updated) }
         applyEqualizerBands(updated)
+        pushToShared()
     }
 
     fun setSpaceMode(mode: SpaceMode) {
         _state.update { it.copy(spaceMode = mode) }
-        restartSpatialLoop(mode)
+        applySpace(mode)
+        applyReverb(_state.value)
+        pushToShared()
     }
 
     fun setReverb(percent: Float) {
         val clamped = percent.coerceIn(0f, 1f)
         _state.update { it.copy(reverbPercent = clamped) }
-        applyReverb(clamped)
+        applyReverb(_state.value)
+        pushToShared()
     }
 
     fun saveCurrentPreset() {
@@ -632,11 +1010,28 @@ class AudioFxEngine(context: Context) {
             .apply()
     }
 
+    // ── применение к ExoPlayer ──
+
     private fun applyAll(s: AudioFxState) {
-        setSpeedMode(s.speedMode, s.customSpeed)
+        applySpeed(s)
         applyEqualizerBands(s.bands)
-        restartSpatialLoop(s.spaceMode)
-        applyReverb(s.reverbPercent)
+        applySpace(s.spaceMode)
+        applyReverb(s)
+    }
+
+    /**
+     * Реальное применение скорости и тона: PlaybackParameters(speed, pitch). EQ/8D/16D скорость не трогают.
+     * force = true (смена трека, переход в READY/BUFFERING) — параметры выставляются без проверки на «уже такие же».
+     */
+    private fun applySpeed(s: AudioFxState, force: Boolean = false) {
+        val speed = s.effectiveSpeed.coerceIn(0.5f, 2.0f)
+        val pitch = s.effectivePitch.coerceIn(0.5f, 2.0f)
+        pan?.setPlaybackSpeed(speed)
+        val p = player ?: return
+        val cur = p.playbackParameters
+        if (force || kotlin.math.abs(cur.speed - speed) > 0.0005f || kotlin.math.abs(cur.pitch - pitch) > 0.0005f) {
+            p.playbackParameters = PlaybackParameters(speed, pitch)
+        }
     }
 
     private fun applyEqualizerBands(bands: List<Float>) {
@@ -651,46 +1046,32 @@ class AudioFxEngine(context: Context) {
                 val targetMb = if (v >= 0f) (v * maxMb).toInt() else (-v * minMb).toInt()
                 eq.setBandLevel(i.toShort(), targetMb.toShort())
             }
+            eq.enabled = bands.any { kotlin.math.abs(it) > 0.001f }
         }
     }
 
-    private fun restartSpatialLoop(mode: SpaceMode) {
-        spatialJob?.cancel()
-        val p = player
-        if (mode == SpaceMode.NORMAL || p == null) {
-            p?.volume = 1f
-            runCatching { virtualizer?.setStrength(0) }
+    /**
+     * 8D/16D: реальное стерео-панорамирование через StereoPanAudioProcessor (в аудио-цепочке ExoPlayer),
+     * без изменения player.volume. Virtualizer и LoudnessEnhancer выставляются один раз и статично —
+     * никаких фоновых корутин, периодически дёргающих системные эффекты (это давало щелчки).
+     */
+    private fun applySpace(mode: SpaceMode) {
+        pan?.setMode(modeIndex(mode))
+        player?.volume = 1f
+        if (mode == SpaceMode.NORMAL) {
+            runCatching { virtualizer?.apply { if (strengthSupported) setStrength(0); enabled = false } }
+            runCatching { loudness?.apply { setTargetGain(0); enabled = false } }
             return
         }
-        runCatching { virtualizer?.setStrength(if (mode == SpaceMode.MODE_16D) 950 else 650) }
-        val hz = if (mode == SpaceMode.MODE_16D) 0.34 else 0.16
-        spatialJob = scope.launch {
-            var phase = 0.0
-            while (isActive) {
-                val left = (0.68 + 0.32 * sin(phase)).toFloat().coerceIn(0.25f, 1.0f)
-                val right = (0.68 + 0.32 * cos(phase)).toFloat().coerceIn(0.25f, 1.0f)
-                p.volume = ((left + right) * 0.5f).coerceIn(0.75f, 1.0f)
-                runCatching {
-                    val strength = (550 + 400 * sin(phase)).toInt().coerceIn(200, 1000).toShort()
-                    virtualizer?.setStrength(strength)
-                }
-                phase += 2.0 * PI * hz * 0.04
-                delay(40L)
-            }
-        }
+        val is16 = mode == SpaceMode.MODE_16D
+        runCatching { virtualizer?.apply { if (strengthSupported) setStrength(if (is16) 700 else 450); enabled = true } }
+        // компенсация громкости: 8D ≈ +380 mB, 16D ≈ +520 mB
+        runCatching { loudness?.apply { setTargetGain(if (is16) 520 else 380); enabled = true } }
     }
 
-    private fun applyReverb(percent: Float) {
-        val rev = reverb ?: return
-        runCatching {
-            rev.preset = when {
-                percent <= 0.05f -> PresetReverb.PRESET_NONE
-                percent <= 0.30f -> PresetReverb.PRESET_SMALLROOM
-                percent <= 0.60f -> PresetReverb.PRESET_MEDIUMHALL
-                percent <= 0.85f -> PresetReverb.PRESET_LARGEHALL
-                else -> PresetReverb.PRESET_PLATE
-            }
-        }
+    /** Реверб встроенного плеера — настоящий DSP внутри StereoPanAudioProcessor, а не системный PresetReverb. */
+    private fun applyReverb(s: AudioFxState) {
+        pan?.setReverbMix(s.reverbPercent)
     }
 
     private fun loadSavedState(): AudioFxState {
@@ -717,13 +1098,12 @@ class AudioFxEngine(context: Context) {
     }
 
     fun releaseEffects() {
-        spatialJob?.cancel()
         runCatching { equalizer?.release() }
         runCatching { virtualizer?.release() }
-        runCatching { reverb?.release() }
+        runCatching { loudness?.release() }
         equalizer = null
         virtualizer = null
-        reverb = null
+        loudness = null
     }
 }
 
@@ -762,7 +1142,11 @@ class JarvisBuiltInPlayer(
     private var released = false
 
     val fxEngine = AudioFxEngine(context)
-    val exoPlayer: ExoPlayer = ExoPlayer.Builder(context)
+
+    /** Constant-power панорамер 8D/16D, подключённый в аудио-цепочку ExoPlayer. */
+    private val panProcessor = StereoPanAudioProcessor().also { fxEngine.bindPanProcessor(it) }
+
+    val exoPlayer: ExoPlayer = ExoPlayer.Builder(context, JarvisRenderersFactory(context, panProcessor))
         // аудиофокус: при старте встроенного трека системные плееры ставятся на паузу сами
         .setAudioAttributes(
             AudioAttributes.Builder()
@@ -799,10 +1183,23 @@ class JarvisBuiltInPlayer(
     private val _positionMs = MutableStateFlow(0L)
     val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
 
+    /** Повтор текущего трека и случайный порядок (кнопки в полноэкранном плеере). */
+    private val _repeatOn = MutableStateFlow(false)
+    val repeatOn: StateFlow<Boolean> = _repeatOn.asStateFlow()
+    private val _shuffleOn = MutableStateFlow(false)
+    val shuffleOn: StateFlow<Boolean> = _shuffleOn.asStateFlow()
+
+    fun setRepeat(on: Boolean) { _repeatOn.value = on }
+    fun setShuffle(on: Boolean) { _shuffleOn.value = on }
+
     private var xpAwardedForCurrentTrack = false
 
     init {
         fxEngine.attachToPlayer(exoPlayer)
+        // Шторка звука (Dotify SoundSheet) управляет и встроенным плеером: скорость/тон, EQ, 8D/16D, реверб
+        scope.launch {
+            com.jarvis.app.ui.dotify.AudioFxEngine.settingsFlow.collect { fxEngine.applyExternalSettings(it) }
+        }
         scope.launch {
             while (isActive) {
                 if (_isPlaying.value) {
@@ -813,7 +1210,7 @@ class JarvisBuiltInPlayer(
                         (_positionMs.value + 100L)
                     }
                     if (nextPos >= track.durationMs) {
-                        nextTrack()
+                        if (_repeatOn.value) restartCurrent() else nextTrack()
                     } else {
                         _positionMs.value = nextPos
                         if (!xpAwardedForCurrentTrack && nextPos >= 15_000L) {
@@ -846,6 +1243,16 @@ class JarvisBuiltInPlayer(
         }
     }
 
+    /** Ищет трек в очереди встроенного плеера по исполнителю и названию (без учёта регистра). */
+    fun findTrack(artist: String, title: String): JarvisTrack? {
+        fun norm(x: String) = x.trim().lowercase()
+        val t = norm(title)
+        if (t.isEmpty()) return null
+        val a = norm(artist)
+        return _queue.value.firstOrNull { norm(it.title) == t && (a.isEmpty() || norm(it.artist) == a) }
+            ?: _queue.value.firstOrNull { norm(it.title) == t }
+    }
+
     fun togglePlayPause() {
         if (_isPlaying.value) {
             exoPlayer.pause()
@@ -864,10 +1271,25 @@ class JarvisBuiltInPlayer(
         }
     }
 
+    /** Повтор: тот же трек с начала, без записи в историю. */
+    private fun restartCurrent() {
+        _positionMs.value = 0L
+        if (exoPlayer.playbackState == Player.STATE_READY || exoPlayer.playbackState == Player.STATE_ENDED) {
+            exoPlayer.seekTo(0L)
+            exoPlayer.play()
+        }
+        _isPlaying.value = true
+    }
+
     fun nextTrack() {
         val q = _queue.value
         if (q.isEmpty()) return
-        val nextIdx = (_currentIndex.value + 1) % q.size
+        val cur = _currentIndex.value
+        val nextIdx = if (_shuffleOn.value && q.size > 1) {
+            (q.indices).filter { it != cur }.random()
+        } else {
+            (cur + 1) % q.size
+        }
         playTrack(q[nextIdx])
     }
 
@@ -2146,6 +2568,7 @@ fun ProfileAndSettingsScreen(
                 }
                 Text(
                     text = "Что нового в ${JarvisAppMeta.VERSION_NAME}:\n" +
+                           "• Умная автосинхронизация текстов песен и перевод строк на русский (CORE+)\n" +
                            "• Встроенный плеер Media3: 6-полосный эквалайзер, Slowed/Sped Up, 8D/16D и реверб\n" +
                            "• Плавный синхронизированный текст песен и шторка очереди/истории («Далее» / «Играло»)\n" +
                            "• Карточки инвентаря с предпросмотром на нике и авто-начисление Фейм XP\n" +

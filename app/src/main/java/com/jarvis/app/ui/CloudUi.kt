@@ -80,7 +80,9 @@ import com.jarvis.app.cloud.CloudBridge
 import com.jarvis.app.cloud.CloudState
 import com.jarvis.app.cloud.GithubUpdater
 import com.jarvis.app.cloud.Schema
+import com.jarvis.app.cloud.Tier
 import com.jarvis.app.cloud.currentTier
+import com.jarvis.app.island.Entitlements
 import com.jarvis.app.ui.auth.JarvisAuthScreen
 import com.jarvis.app.ui.dotify.BadgeSpec
 import com.jarvis.app.ui.dotify.DotifyCustomizationHost
@@ -91,6 +93,7 @@ import com.jarvis.app.ui.dotify.GlassCard
 import com.jarvis.app.ui.dotify.LibraryHistorySheet
 import com.jarvis.app.ui.dotify.ListeningRoomUi
 import com.jarvis.app.ui.dotify.OrbitFriendUi
+import com.jarvis.app.ui.dotify.SystemMediaBridge
 import com.jarvis.app.ui.dotify.OrbitSocialScreen
 import com.jarvis.app.ui.dotify.RewardSlot
 import com.jarvis.app.ui.dotify.TasteScreen
@@ -168,7 +171,13 @@ private val MARKET_TABS = listOf("Магазин", "Рынок", "Инвента
 private val CATEGORY_FILTERS = listOf("Все" to "", "Скины" to "SKIN", "Рамки" to "FRAME", "Титулы" to "TITLE", "Эмблемы" to "EMBLEM", "Кейсы" to "CASE")
 
 @Composable
-fun CloudScreen(modifier: Modifier, section: String, theme: ThemeController, onOpenPlayer: () -> Unit = {}) {
+fun CloudScreen(
+    modifier: Modifier,
+    section: String,
+    theme: ThemeController,
+    onOpenPlayer: () -> Unit = {},
+    bridge: SystemMediaBridge? = null
+) {
     val st by Cloud.state.collectAsState()
     val v101CloudManager = remember { JarvisV101.cloud }
     val v101Profile by v101CloudManager.currentUser.collectAsState()
@@ -311,7 +320,7 @@ fun CloudScreen(modifier: Modifier, section: String, theme: ThemeController, onO
                         }
                     }
                     Box(Modifier.weight(1f)) {
-                        if (profileLegacy) ProfileHome(st, theme) { sub = it }
+                        if (profileLegacy) ProfileHome(st, theme, bridge) { sub = it }
                         else ProfileAndSettingsScreen(cloudManager = v101CloudManager, onOpenPlayer = onOpenPlayer)
                     }
                 }
@@ -368,7 +377,7 @@ private fun cloudBadge(st: CloudState, invId: String, category: String): BadgeSp
 }
 
 @Composable
-private fun ProfileHome(st: CloudState, theme: ThemeController, onOpen: (String) -> Unit) {
+private fun ProfileHome(st: CloudState, theme: ThemeController, bridge: SystemMediaBridge?, onOpen: (String) -> Unit) {
     val j = J()
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -392,7 +401,13 @@ private fun ProfileHome(st: CloudState, theme: ThemeController, onOpen: (String)
     val ach = remember(now / 5000L, tick) { FameCipherEngine.loadAchievements(ctx) }
     val localGems = remember(now / 5000L, tick) { FameCipherEngine.getGems(ctx) }
     val claimList = remember(ach) { FameCipherEngine.claimable(ach) }
-    val tier = me?.effectiveTier(now) ?: "FREE"
+    // Тариф для шапки: облачный (ROOT всегда APEX) и локальный Entitlements — берём старший,
+    // чтобы при локальном ROOT/APEX статусе не писалось «Без подписки».
+    val localTier by Entitlements.tierFlow.collectAsState()
+    val cloudTier = me?.currentTier(now) ?: Tier.FREE
+    val shownTier = if (localTier.atLeast(cloudTier)) localTier else cloudTier
+    val isRootUser = me?.isRoot == true
+    val tier = shownTier.label
     val tierColor = when (tier) {
         "APEX" -> accent
         "CORE" -> secondary
@@ -547,14 +562,19 @@ private fun ProfileHome(st: CloudState, theme: ThemeController, onOpen: (String)
                     }
 
                     val sub = when {
+                        isRootUser -> "ROOT · $tier · бессрочно"
+                        me == null && shownTier != Tier.FREE -> "$tier · локальный доступ"
                         me == null -> "Облако не подключено · локальный режим"
-                        tier == "FREE" -> "Без подписки"
-                        me.tierExpiresAt <= 0 -> "$tier · бессрочно"
+                        shownTier == Tier.FREE -> "Без подписки"
+                        me.tierExpiresAt <= 0 || cloudTier == Tier.FREE -> "$tier · бессрочно"
                         else -> "$tier · осталось " + fmtLeft(me.tierExpiresAt - now)
                     }
                     Text(sub, color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
+                    val tracksTotal = remember(me?.tracksListened, now / 5000L, tick) {
+                        maxOf(me?.tracksListened ?: 0L, FameCipherEngine.getTotalPlays(ctx).toLong())
+                    }
                     Text(
-                        "◈ ${me?.crystals ?: localGems} · Серия ${me?.streakDays ?: 0} дн. · Треков ${maxOf(me?.tracksListened ?: 0L, FameCipherEngine.getTotalPlays(ctx).toLong())}",
+                        "◈ ${me?.crystals ?: localGems} · Серия ${me?.streakDays ?: 0} дн. · Треков $tracksTotal",
                         color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp
                     )
                 }
@@ -631,11 +651,12 @@ private fun ProfileHome(st: CloudState, theme: ThemeController, onOpen: (String)
         LibraryHistorySheet(
             accent = accent,
             family = family,
+            bridge = bridge,
             onDismiss = { showLibraryHistory = false }
         )
     }
 
-    if (showTheme) DotifyCustomizationHost(controller = theme, tier = me?.currentTier(now) ?: com.jarvis.app.cloud.Tier.FREE, onDismiss = { showTheme = false })
+    if (showTheme) DotifyCustomizationHost(controller = theme, tier = shownTier, onDismiss = { showTheme = false })
     if (showEdit) {
         var nickDraft by remember { mutableStateOf(me?.nickname.orEmpty()) }
         var bioDraft by remember { mutableStateOf(bio) }

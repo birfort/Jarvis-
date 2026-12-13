@@ -1,16 +1,20 @@
 package com.jarvis.app.ui.dotify
 
+import android.app.SearchManager
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.view.KeyEvent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -200,15 +204,38 @@ class SystemMediaBridge(context: Context) {
         return try { c.transportControls.skipToQueueItem(queueId); true } catch (_: Exception) { false }
     }
 
+    /** true, если сейчас играет встроенный плеер Jarvis (его скорость ведёт сам ExoPlayer). */
+    private fun builtInIsSource(): Boolean {
+        val pkg = shared.value.packageName
+        return pkg.isNotBlank() && pkg == app.packageName
+    }
+
     /**
-     * Скорость воспроизведения источника с честной проверкой поддержки:
-     * вызываем TransportControls.setPlaybackSpeed (API 29+) / custom action, а затем проверяем
-     * фактическую скорость в PlaybackState. Если внешний плеер (Spotify и т.п.) игнорирует смену
-     * скорости, показываем честный статус «Плеер-источник не поддерживает смену скорости».
+     * Заявляет ли активная сессия поддержку смены скорости (ACTION_SET_PLAYBACK_SPEED, API 29+).
+     * null — неизвестно (нет сессии / старый Android): тогда решает проверка фактической скорости.
+     */
+    fun sourceAdvertisesSpeed(): Boolean? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val ps = controller?.playbackState ?: return null
+        return (ps.actions and PlaybackState.ACTION_SET_PLAYBACK_SPEED) != 0L
+    }
+
+    /**
+     * Скорость воспроизведения.
+     * 1) Встроенный плеер: скорость и тон применяет JarvisBuiltInPlayer через PlaybackParameters(speed, pitch)
+     *    по общему SoundSettings, поэтому внешняя сессия не трогается и предупреждения нет.
+     * 2) Внешний плеер: TransportControls.setPlaybackSpeed (API 29+) / custom action, затем честная проверка
+     *    фактической скорости в PlaybackState. Если источник игнорирует смену скорости, показываем статус
+     *    «Плеер-источник не поддерживает смену скорости».
      */
     fun setSpeed(speed: Float): Boolean {
         speedVerifyRunnable?.let { main.removeCallbacks(it) }
         speedVerifyRunnable = null
+
+        if (builtInIsSource()) {
+            AudioFxEngine.setSpeedStatus(null)
+            return true
+        }
 
         if (abs(speed - 1.0f) <= 0.001f) {
             AudioFxEngine.setSpeedStatus(null)
@@ -227,8 +254,14 @@ class SystemMediaBridge(context: Context) {
 
         val c = controller
         if (c == null) {
-            AudioFxEngine.setSpeedStatus("Плеер-источник не поддерживает смену скорости")
+            AudioFxEngine.setSpeedStatus(SPEED_UNSUPPORTED_MSG)
             return false
+        }
+
+        // Источник не заявляет ACTION_SET_PLAYBACK_SPEED — сразу честно говорим об этом в шторке звука
+        val supportsSpeed = ((c.playbackState?.actions ?: 0L) and PlaybackState.ACTION_SET_PLAYBACK_SPEED) != 0L
+        if (abs(speed - 1.0f) > 0.001f && !supportsSpeed) {
+            AudioFxEngine.setSpeedStatus(SPEED_UNSUPPORTED_MSG)
         }
 
         val dispatched = try {
@@ -243,24 +276,111 @@ class SystemMediaBridge(context: Context) {
         }
 
         if (!dispatched) {
-            AudioFxEngine.setSpeedStatus("Плеер-источник не поддерживает смену скорости")
+            AudioFxEngine.setSpeedStatus(SPEED_UNSUPPORTED_MSG)
             return false
         }
 
-        // Проверяем через 350 мс, принял ли внешний плеер новую скорость в PlaybackState
+        // Проверяем через 700 мс, принял ли внешний плеер новую скорость в PlaybackState
         val check = Runnable {
             val ps = controller?.playbackState
             val actualSpeed = ps?.playbackSpeed ?: 0f
             val playing = ps?.state == PlaybackState.STATE_PLAYING
-            if (ps == null || (playing && abs(actualSpeed - speed) > 0.08f) || (!playing && abs(actualSpeed - 1.0f) <= 0.01f && abs(speed - 1.0f) > 0.05f)) {
-                AudioFxEngine.setSpeedStatus("Плеер-источник не поддерживает смену скорости")
+            val ignored = ps == null ||
+                (playing && abs(actualSpeed - speed) > 0.08f) ||
+                (!playing && abs(actualSpeed - 1.0f) <= 0.01f && abs(speed - 1.0f) > 0.05f)
+            if (ignored && sourceAdvertisesSpeed() != true) {
+                AudioFxEngine.setSpeedStatus(SPEED_UNSUPPORTED_MSG)
+            } else if (ignored) {
+                // источник заявил поддержку, но ещё не отразил скорость — перепроверим один раз позже
+                main.postDelayed({
+                    val a = controller?.playbackState?.playbackSpeed ?: 0f
+                    AudioFxEngine.setSpeedStatus(
+                        if (abs(a - speed) > 0.08f) SPEED_UNSUPPORTED_MSG else null
+                    )
+                }, 900L)
             } else {
                 AudioFxEngine.setSpeedStatus(null)
             }
         }
         speedVerifyRunnable = check
-        main.postDelayed(check, 350L)
+        main.postDelayed(check, 700L)
         return true
+    }
+
+    /** После смены трека/сессии внешний плеер обычно сбрасывает скорость — отправляем её заново. */
+    private fun reassertSpeed() {
+        if (released || builtInIsSource()) return
+        val sp = AudioFxEngine.settings().speed
+        if (abs(sp - 1.0f) > 0.001f) setSpeed(sp)
+    }
+
+    /**
+     * Запускает трек из Библиотеки / Истории.
+     * 1) Ищет трек в текущей очереди (queueItems) и вызывает skipToQueueItem.
+     * 2) Если в очереди нет — отправляет Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH) с
+     *    SearchManager.QUERY = "$artist $title", EXTRA_MEDIA_TITLE и EXTRA_MEDIA_ARTIST активному плееру
+     *    (shared.value.packageName); при отсутствии пакета — системному поиску музыки (без setPackage).
+     * 3) Запасной путь: TransportControls.playFromSearch у активной сессии.
+     * Возвращает true, если запуск был отправлен.
+     */
+    fun playTrackByQuery(artist: String, title: String): Boolean {
+        val a = artist.trim()
+        val t = title.trim()
+        if (t.isEmpty()) return false
+
+        fun norm(x: String) = x.trim().lowercase()
+        val nt = norm(t)
+        val na = norm(a)
+        val items = shared.value.queueItems
+        val hit = items.firstOrNull {
+            norm(it.title) == nt && (na.isEmpty() || norm(it.artist).let { x -> x.isEmpty() || x.contains(na) || na.contains(x) })
+        } ?: items.firstOrNull { norm(it.title) == nt }
+        if (hit != null && hit.queueId >= 0) {
+            if (hit.isCurrent) {
+                // уже текущий трек: просто убеждаемся, что он играет
+                if (!shared.value.isPlaying) togglePlayPause()
+                return true
+            }
+            if (skipToQueueItem(hit.queueId)) return true
+        }
+
+        val query = listOf(a, t).filter { it.isNotEmpty() }.joinToString(" ")
+        fun searchIntent(pkg: String?) = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+            putExtra(SearchManager.QUERY, query)
+            putExtra(MediaStore.EXTRA_MEDIA_TITLE, t)
+            if (a.isNotEmpty()) putExtra(MediaStore.EXTRA_MEDIA_ARTIST, a)
+            putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/audio")
+            if (!pkg.isNullOrBlank()) setPackage(pkg)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+        val pkg = shared.value.packageName.takeIf { it.isNotBlank() && it != app.packageName }
+        if (pkg != null) {
+            try {
+                app.startActivity(searchIntent(pkg))
+                return true
+            } catch (_: Exception) {
+            }
+        }
+        // запасной путь через сессию: многие плееры понимают playFromSearch без запуска Activity
+        val c = controller
+        if (c != null && pkg != null) {
+            try {
+                c.transportControls.playFromSearch(query, Bundle().apply {
+                    putString(MediaStore.EXTRA_MEDIA_TITLE, t)
+                    if (a.isNotEmpty()) putString(MediaStore.EXTRA_MEDIA_ARTIST, a)
+                })
+                return true
+            } catch (_: Exception) {
+            }
+        }
+        // нет активного плеера (или он не принял запрос): системный поиск музыки
+        return try {
+            app.startActivity(searchIntent(null))
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun sessions(): List<MediaController> = try {
@@ -286,6 +406,7 @@ class SystemMediaBridge(context: Context) {
         }
         controller = next
         live = next != null
+        if (next != null) main.postDelayed({ reassertSpeed() }, 800L)
         if (next == null) {
             // сессия исчезла: не оставляем «вечно играющий» трек
             shared.value = shared.value.copy(isPlaying = false)
@@ -348,6 +469,8 @@ class SystemMediaBridge(context: Context) {
         } catch (_: Exception) {}
         if (!sameTrack) {
             try { AudioFxEngine.onTrackChanged(app, "$artist|$title".lowercase()) } catch (_: Exception) {}
+            // внешний плеер при смене трека сбрасывает скорость: повторяем её чуть позже
+            main.postDelayed({ reassertSpeed() }, 800L)
         }
         val art = md?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
             ?: md?.getBitmap(MediaMetadata.METADATA_KEY_ART)
@@ -538,6 +661,9 @@ class SystemMediaBridge(context: Context) {
     private fun likedKey(artist: String, title: String) = "like:${artist.lowercase()}|${title.lowercase()}"
 
     companion object {
+        private const val SPEED_UNSUPPORTED_MSG =
+            "Внешний плеер не меняет скорость — работает во встроенном плеере"
+
         private val shared = MutableStateFlow(DotifyMediaState())
 
         @Volatile

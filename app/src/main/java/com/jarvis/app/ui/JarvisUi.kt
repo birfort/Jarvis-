@@ -107,7 +107,6 @@ import com.jarvis.app.ui.dotify.performGesture
 import com.jarvis.app.ui.dotify.LiveGlassBackground
 import com.jarvis.app.ui.dotify.MiniTransport
 import com.jarvis.app.ui.dotify.SystemMediaBridge
-import com.jarvis.app.v101.JarvisPlayerScreen as V101PlayerScreen
 import com.jarvis.app.ui.dotify.TasteStatsTracker
 import com.jarvis.app.ui.dotify.ThemeController
 import com.jarvis.app.ui.theme.J
@@ -228,6 +227,10 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
     val builtInTransport = remember(builtInPlayer) {
         BuiltInTransport(fxCtx.applicationContext, builtInPlayer) { likeTick++ }
     }
+    // общий адаптер: встроенный плеер открывается в том же DotifyNowPlayingSheet, что и внешний
+    val builtInControls = remember(builtInPlayer) {
+        BuiltInControls(fxCtx.applicationContext, builtInPlayer) { likeTick++ }
+    }
     val builtInState = rememberBuiltInMediaState(builtInPlayer, builtInOwnsUi, likeTick)
     val nowPlaying = if (builtInOwnsUi) builtInState else systemPlaying
     val transport: MiniTransport? = if (builtInOwnsUi) builtInTransport else null
@@ -275,7 +278,8 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
                 } else Modifier
             )
         ) {
-            LiveGlassBackground(controller = theme, modifier = Modifier.fillMaxSize())
+            // единый живой фон: на главном экране, в профиле и под плеером — переливы текущей обложки + лепестки
+            LiveGlassBackground(controller = theme, modifier = Modifier.fillMaxSize(), artworkBitmap = nowPlaying.art)
             Scaffold(
                 modifier = Modifier.fillMaxSize().imePadding(),
                 containerColor = Color.Transparent,
@@ -332,8 +336,8 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
                         val m = Modifier.fillMaxSize()
                         when {
                             key == 10 -> ChatScreen(state, vm, m)
-                            key == 20 -> CloudScreen(m, "market", theme, onOpenPlayer = openPlayer)
-                            key == 30 -> CloudScreen(m, "profile", theme, onOpenPlayer = openPlayer)
+                            key == 20 -> CloudScreen(m, "market", theme, onOpenPlayer = openPlayer, bridge = mediaBridge)
+                            key == 30 -> CloudScreen(m, "profile", theme, onOpenPlayer = openPlayer, bridge = mediaBridge)
                             else -> when (Tab.values()[key]) {
                                 Tab.TASKS -> TasksScreen(state, vm, m, theme)
                                 Tab.SYSTEM -> SystemScreen(state, vm, m, theme)
@@ -357,19 +361,14 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
                     .clickable { if (nowPlaying.title.isNotBlank()) openPlayer() }
             )
 
-            if (showNowPlaying && nowPlayingBuiltIn) {
-                BackHandler { showNowPlaying = false }
-                V101PlayerScreen(
-                    player = builtInPlayer,
-                    onCollapse = { showNowPlaying = false }
-                )
-            } else if (showNowPlaying) {
+            if (showNowPlaying) {
                 DotifyNowPlayingSheet(
-                    state = systemPlaying,
+                    state = if (nowPlayingBuiltIn) builtInState else systemPlaying,
                     bridge = mediaBridge,
                     accentColor = accent,
                     theme = theme,
                     tier = tier,
+                    controls = if (nowPlayingBuiltIn) builtInControls else null,
                     onDismiss = { showNowPlaying = false }
                 )
             }
@@ -506,7 +505,7 @@ private fun HomeScreen(state: UiState, vm: JarvisViewModel, modifier: Modifier, 
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("Что нового", color = accent, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "10.2.0: встроенный плеер Media3 с 6-полосным эквалайзером, 8D/16D и Slowed/Sped Up, плавное караоке, инвентарь с предпросмотром и Орбиты.",
+                                "10.4.0: умная автосинхронизация текстов песен и построчный перевод на русский (CORE+), исправления OTA-обновления.",
                                 color = Color.White.copy(alpha = 0.85f),
                                 fontSize = 12.sp
                             )
