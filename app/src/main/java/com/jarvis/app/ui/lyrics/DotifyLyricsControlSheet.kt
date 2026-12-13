@@ -341,11 +341,11 @@ private fun CapsuleSlider(
                 .fillMaxHeight()
                 .background(Color.White)
         )
-        SliderLabels(label, valueText, family, Color.White, Modifier.matchParentSize())
+        SliderLabels(label, valueText, family, Color.White, Modifier.fillMaxSize())
         SliderLabels(
             label, valueText, family, DarkText,
             Modifier
-                .matchParentSize()
+                .fillMaxSize()
                 .drawWithContent {
                     clipRect(left = fillStart * size.width, right = fillEnd * size.width) {
                         this@drawWithContent.drawContent()
