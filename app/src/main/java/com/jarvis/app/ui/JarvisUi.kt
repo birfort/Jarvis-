@@ -100,7 +100,10 @@ import com.jarvis.app.ui.dotify.DynamicIslandMusicOverlay
 import com.jarvis.app.ui.dotify.FameCipherEngine
 import com.jarvis.app.ui.dotify.GlassCard
 import com.jarvis.app.ui.dotify.GlassMiniPlayerPill
+import androidx.compose.ui.zIndex
 import com.jarvis.app.ui.profile.BoundBirfortMiniPlayer
+import com.jarvis.app.ui.profile.EditProfileScreen
+import com.jarvis.app.ui.profile.ProfileEditNav
 import com.jarvis.app.ui.profile.ProfileBackdropLayer
 import com.jarvis.app.ui.dotify.GestureAction
 import com.jarvis.app.ui.dotify.GestureSurface
@@ -374,6 +377,16 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
 
             SiteHub.html?.let { h -> SitePreview(h) { SiteHub.html = null } }
             UpdateHost()
+
+            // Полноэкранный редактор профиля: поверх вкладок, мини-плеера и нижней панели навигации.
+            // BackHandler внутри EditProfileScreen перехватывает системный жест/кнопку «назад».
+            if (ProfileEditNav.open) {
+                EditProfileScreen(
+                    onClose = { ProfileEditNav.open = false },
+                    onSaved = { ProfileEditNav.version++ },
+                    modifier = Modifier.fillMaxSize().zIndex(10f)
+                )
+            }
         }
     }
 }
@@ -504,7 +517,7 @@ private fun HomeScreen(state: UiState, vm: JarvisViewModel, modifier: Modifier, 
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("Что нового", color = accent, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "10.5.0: кастомизация профиля (вид шапки, шрифт и эффект ника), витрина закреплённых треков, умная автосинхронизация текстов песен и перевод на русский (CORE+).",
+                                "10.6.0: встроенный Media3-плеер, новый профиль и редактор профиля, плавный текст песен с неоновым свечением, ноты на проигрышах и расширенные настройки текста.",
                                 color = Color.White.copy(alpha = 0.85f),
                                 fontSize = 12.sp
                             )

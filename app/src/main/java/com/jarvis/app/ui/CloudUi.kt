@@ -110,7 +110,6 @@ import java.util.Date
 import java.util.Locale
 import com.jarvis.app.v101.InventoryCardsGridWithPreview
 import com.jarvis.app.v101.JarvisV101
-import com.jarvis.app.v101.ProfileAndSettingsScreen
 
 @Composable
 fun rememberNow(): Long {
@@ -184,7 +183,8 @@ fun CloudScreen(
     val v101Profile by v101CloudManager.currentUser.collectAsState()
     val v101Inventory by v101CloudManager.inventory.collectAsState()
     val v101Scope = rememberCoroutineScope()
-    var profileMode by rememberSaveable { mutableIntStateOf(0) } // 0 = новый профиль, 1 = Профиль 10.1, 2 = Темы · OTA · Ещё
+    var profileMode by rememberSaveable { mutableIntStateOf(0) } // 0 = Профиль, 1 = Темы · ОТА
+    var showLibrary by remember { mutableStateOf(false) }
     val j = J()
     val preset by theme.currentPreset.collectAsState()
     val accent = preset.accent
@@ -307,7 +307,7 @@ fun CloudScreen(
                         Modifier.fillMaxWidth().padding(vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        listOf(0 to "Профиль", 1 to "Профиль 10.1", 2 to "Темы · OTA · Ещё").forEach { (mode, label) ->
+                        listOf(0 to "Профиль", 1 to "Темы · ОТА").forEach { (mode, label) ->
                             val sel = profileMode == mode
                             Box(
                                 Modifier
@@ -324,10 +324,15 @@ fun CloudScreen(
                         when (profileMode) {
                             0 -> ProfileHost(
                                 modifier = Modifier.fillMaxSize(),
-                                onNavigate = { id -> if (id == "taste") { sub = "taste"; true } else false }
+                                onNavigate = { id ->
+                                    when (id) {
+                                        "taste", "equip", "orbits" -> { sub = id; true }
+                                        "library" -> { showLibrary = true; true }
+                                        else -> false
+                                    }
+                                }
                             )
-                            1 -> ProfileAndSettingsScreen(cloudManager = v101CloudManager, onOpenPlayer = onOpenPlayer)
-                            else -> ProfileHome(st, theme, bridge) { sub = it }
+                            else -> ThemesOtaHome(st, theme) { sub = it }
                         }
                     }
                 }
@@ -344,6 +349,15 @@ fun CloudScreen(
             }
         }
     }
+
+    if (showLibrary) {
+        LibraryHistorySheet(
+            accent = accent,
+            family = rememberFontFamily(theme),
+            bridge = bridge,
+            onDismiss = { showLibrary = false }
+        )
+    }
 }
 
 @Composable
@@ -357,266 +371,24 @@ private fun SubPage(title: String, onBack: () -> Unit, content: @Composable () -
     }
 }
 
-/** Локальные поля профиля, которых нет в схеме Supabase (био и дата первого запуска). */
-private object ProfileLocal {
-    private const val PREFS = "jarvis_profile_local"
-    private fun p(c: android.content.Context) = c.applicationContext.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
-    fun bio(c: android.content.Context): String = p(c).getString("bio", "").orEmpty()
-    fun setBio(c: android.content.Context, v: String) { p(c).edit().putString("bio", v).apply() }
-    fun firstSeenText(c: android.content.Context): String {
-        val pr = p(c)
-        var t = pr.getLong("first_seen", 0L)
-        if (t <= 0L) {
-            t = System.currentTimeMillis()
-            pr.edit().putLong("first_seen", t).apply()
-        }
-        return SimpleDateFormat("d MMMM yyyy 'г.'", Locale("ru")).format(Date(t))
-    }
-}
-
-/** Предмет инвентаря (титул/эмблема) → бейдж для UserBadgeNameRow. null, если предмет не из моего инвентаря. */
-private fun cloudBadge(st: CloudState, invId: String, category: String): BadgeSpec? {
-    if (invId.isBlank()) return null
-    val inv = st.inventory.firstOrNull { it.id == invId } ?: return null
-    val def = st.itemFor(inv.itemCode)
-    val label = st.invLabel(inv)
-    return BadgeSpec(label = label, rarity = def?.rarity.orEmpty(), category = category, artKey = def?.title ?: label)
-}
-
+/**
+ * Вкладка «Темы · ОТА»: только оформление, обновления и системные разделы.
+ * Блок профиля (карточка, прогресс, аккаунт) живёт в едином ProfileScreen на вкладке «Профиль».
+ */
 @Composable
-private fun ProfileHome(st: CloudState, theme: ThemeController, bridge: SystemMediaBridge?, onOpen: (String) -> Unit) {
-    val j = J()
+private fun ThemesOtaHome(st: CloudState, theme: ThemeController, onOpen: (String) -> Unit) {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val preset by theme.currentPreset.collectAsState()
-    val accent = preset.accent
-    val secondary = preset.secondary
-    val family = rememberFontFamily(theme)
-    val now = rememberNow()
-
-    var showFame by remember { mutableStateOf(false) }
     var showTheme by remember { mutableStateOf(false) }
-    var showEdit by remember { mutableStateOf(false) }
-    var showAuthDialog by remember { mutableStateOf(false) }
-    var showLibraryHistory by remember { mutableStateOf(false) }
-    var tick by remember { mutableIntStateOf(0) }
-    var bio by remember { mutableStateOf(ProfileLocal.bio(ctx)) }
-
-    val me = st.me
-    val currentEmail = remember(me?.userId, now / 2000L, tick) { CloudBridge.currentEmail() }
-
-    val ach = remember(now / 5000L, tick) { FameCipherEngine.loadAchievements(ctx) }
-    val localGems = remember(now / 5000L, tick) { FameCipherEngine.getGems(ctx) }
-    val claimList = remember(ach) { FameCipherEngine.claimable(ach) }
-    // Тариф для шапки: облачный (ROOT всегда APEX) и локальный Entitlements — берём старший,
-    // чтобы при локальном ROOT/APEX статусе не писалось «Без подписки».
+    // Тариф для экрана кастомизации: облачный и локальный Entitlements — берём старший.
     val localTier by Entitlements.tierFlow.collectAsState()
-    val cloudTier = me?.currentTier(now) ?: Tier.FREE
+    val me = st.me
+    val cloudTier = remember(me) { me?.currentTier(System.currentTimeMillis()) ?: Tier.FREE }
     val shownTier = if (localTier.atLeast(cloudTier)) localTier else cloudTier
-    val isRootUser = me?.isRoot == true
-    val tier = shownTier.label
-    val tierColor = when (tier) {
-        "APEX" -> accent
-        "CORE" -> secondary
-        else -> j.muted
-    }
-    val displayName = me?.nickname?.ifBlank { me.publicId } ?: (currentEmail?.substringBefore("@") ?: "Локальный профиль")
-    val publicIdLabel = me?.publicId ?: Schema.ROOT_ID
-    val registered = remember { ProfileLocal.firstSeenText(ctx) }
-
-    // надетые награды Фейма перекрывают облачные предметы
-    val localTitle = remember(ach, tick) { FameCipherEngine.equippedAchievement(ctx, RewardSlot.TITLE) }
-    val localEmblem = remember(ach, tick) { FameCipherEngine.equippedAchievement(ctx, RewardSlot.EMBLEM) }
-    val localFrame = remember(ach, tick) { FameCipherEngine.equippedAchievement(ctx, RewardSlot.FRAME) }
-    val titleBadge = localTitle?.badge() ?: me?.let { cloudBadge(st, it.activeTitleItem, "TITLE") }
-    val emblemBadge = localEmblem?.badge() ?: me?.let { cloudBadge(st, it.activeEmblemItem, "EMBLEM") }
-    val frameRarity = localFrame?.rarity ?: me?.let { st.itemFor(it.activeFrame)?.rarity }.orEmpty()
-    val frameColor = if (frameRarity.isBlank() && localFrame == null) Color.White.copy(alpha = 0.2f) else rarityColor(frameRarity)
 
     LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 110.dp)) {
+        item { Text("Оформление и система", color = Color.White.copy(alpha = 0.6f), fontSize = 14.sp, modifier = Modifier.padding(start = 4.dp)) }
         item {
             GlassCard(theme, Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        // аватар с активной рамкой
-                        Box(
-                            Modifier
-                                .size(88.dp)
-                                .border(3.dp, ComposeBrush.sweepGradient(listOf(frameColor, frameColor.copy(alpha = 0.35f), frameColor)), CircleShape)
-                                .padding(5.dp)
-                                .clip(CircleShape)
-                                .background(ComposeBrush.linearGradient(listOf(accent, secondary))),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                displayName.take(1).uppercase(),
-                                color = Color(0xFF04140D),
-                                fontSize = 34.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            // [Титул] Никнейм [Эмблема]
-                            UserBadgeNameRow(
-                                nickname = displayName,
-                                title = titleBadge,
-                                emblem = emblemBadge,
-                                nameSize = 26.sp,
-                                fontFamily = family,
-                                emblemSize = 24.dp
-                            )
-                            Text(
-                                "@${displayName.removePrefix("#")}, $publicIdLabel",
-                                color = Color.White.copy(alpha = 0.6f),
-                                fontSize = 15.sp,
-                                fontFamily = family,
-                                maxLines = 1
-                            )
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Icon(Icons.Filled.CalendarToday, null, tint = Color.White.copy(alpha = 0.55f), modifier = Modifier.size(16.dp))
-                                Text(registered, color = Color.White.copy(alpha = 0.6f), fontSize = 15.sp, fontFamily = family, maxLines = 1)
-                            }
-                        }
-                    }
-                    Text(
-                        bio.ifBlank { "Расскажи о себе — нажми «Изменить»" },
-                        color = Color.White.copy(alpha = if (bio.isBlank()) 0.4f else 0.9f),
-                        fontSize = 15.sp,
-                        fontFamily = family
-                    )
-                    if (me != null) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Pill(me.role, secondary)
-                            if (tier != "FREE") Pill(tier, tierColor)
-                            if (me.creatorBadge.isNotBlank()) Pill(me.creatorBadge, j.warn)
-                            if (me.isBanned) Pill("БАН", j.bad)
-                        }
-                    }
-                    // широкая акцентная кнопка «Изменить»
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(accent)
-                            .clickable { showEdit = true },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Icon(Icons.Filled.Edit, null, tint = Color(0xFF04140D), modifier = Modifier.size(20.dp))
-                            Text("Изменить", color = Color(0xFF04140D), fontSize = 17.sp, fontFamily = family, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-
-                    // Блок аккаунта: Email + быстрые кнопки «Войти / Сменить» и «Выйти» прямо в шапке профиля
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Color.White.copy(alpha = 0.06f))
-                            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(16.dp))
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Filled.AlternateEmail, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
-                            Text(
-                                text = currentEmail ?: "Локальный профиль",
-                                color = Color.White.copy(alpha = 0.85f),
-                                fontSize = 13.sp,
-                                fontFamily = FontFamily.Monospace,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Box(
-                                Modifier
-                                    .weight(1f)
-                                    .height(40.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(accent.copy(alpha = 0.18f))
-                                    .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                                    .clickable { showAuthDialog = true },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Icon(Icons.AutoMirrored.Filled.Login, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
-                                    Text("Войти / Сменить", color = accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                }
-                            }
-                            Box(
-                                Modifier
-                                    .weight(0.85f)
-                                    .height(40.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(Color(0xFFFB7185).copy(alpha = 0.14f))
-                                    .border(1.dp, Color(0xFFFB7185).copy(alpha = 0.35f), RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        CloudBridge.signOut()
-                                        tick++
-                                        Toast.makeText(ctx, "Вы вышли из аккаунта", Toast.LENGTH_SHORT).show()
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, tint = Color(0xFFFB7185), modifier = Modifier.size(16.dp))
-                                    Text("Выйти", color = Color(0xFFFB7185), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                }
-                            }
-                        }
-                    }
-
-                    val sub = when {
-                        isRootUser -> "ROOT · $tier · бессрочно"
-                        me == null && shownTier != Tier.FREE -> "$tier · локальный доступ"
-                        me == null -> "Облако не подключено · локальный режим"
-                        shownTier == Tier.FREE -> "Без подписки"
-                        me.tierExpiresAt <= 0 || cloudTier == Tier.FREE -> "$tier · бессрочно"
-                        else -> "$tier · осталось " + fmtLeft(me.tierExpiresAt - now)
-                    }
-                    Text(sub, color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
-                    val tracksTotal = remember(me?.tracksListened, now / 5000L, tick) {
-                        maxOf(me?.tracksListened ?: 0L, FameCipherEngine.getTotalPlays(ctx).toLong())
-                    }
-                    Text(
-                        "◈ ${me?.crystals ?: localGems} · Серия ${me?.streakDays ?: 0} дн. · Треков $tracksTotal",
-                        color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp
-                    )
-                }
-            }
-        }
-        item {
-            FameProgressPill(
-                level = (me?.level ?: 1L).toInt(),
-                activeAchievement = FameCipherEngine.getActiveTarget(ach),
-                onClick = { showFame = true },
-                claimable = claimList.firstOrNull(),
-                claimableCount = claimList.size,
-                onClaim = {
-                    val first = claimList.firstOrNull()
-                    if (first != null) {
-                        val res = FameCipherEngine.claim(ctx, first.id)
-                        if (res != null) {
-                            Toast.makeText(ctx, "+${res.gems} 💎 · ${res.rewardLabel}", Toast.LENGTH_SHORT).show()
-                            tick++
-                        }
-                    }
-                }
-            )
-        }
-        item { Text("Профиль", color = Color.White.copy(alpha = 0.6f), fontSize = 14.sp, modifier = Modifier.padding(start = 4.dp)) }
-        item {
-            GlassCard(theme, Modifier.fillMaxWidth()) {
-                ProfileRow(Icons.Filled.Checkroom, "Экипировка", "скин · рамка · титул · эмблема") { onOpen("equip") }
-                RowDivider()
-                ProfileRow(Icons.Filled.LibraryMusic, "Библиотека и история", "лайки · история прослушиваний") { showLibraryHistory = true }
-                RowDivider()
-                ProfileRow(Icons.Filled.Hub, "Орбиты друзей", "поиск по #ID · комнаты 1/2") { onOpen("orbits") }
-                RowDivider()
-                ProfileRow(Icons.Filled.AutoAwesome, "Вкус", "оттенки · вес рекомендаций") { onOpen("taste") }
-                RowDivider()
                 ProfileRow(Icons.Filled.Palette, "Кастомизация и Темы", "шрифты · плеер · стекло · живой фон") { showTheme = true }
                 RowDivider()
                 ProfileRow(Icons.Filled.SystemUpdate, "Обновления (OTA)", "версия " + GithubUpdater.currentVersion(ctx)) { onOpen("ota") }
@@ -628,83 +400,16 @@ private fun ProfileHome(st: CloudState, theme: ThemeController, bridge: SystemMe
         }
     }
 
-    if (showAuthDialog) {
-        val cloudManager = remember { CloudBridge.manager() }
-        Dialog(
-            onDismissRequest = { showAuthDialog = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
-        ) {
-            JarvisAuthScreen(
-                onLogin = { email, password ->
-                    cloudManager.signInWithEmail(email, password)
-                },
-                onRegister = { email, password, username ->
-                    cloudManager.signUpWithEmail(email, password, username)
-                },
-                onDismiss = { showAuthDialog = false },
-                onSuccess = { uid ->
-                    showAuthDialog = false
-                    tick++
-                    scope.launch {
-                        CloudBridge.onAuthenticated(uid)
-                        tick++
-                    }
-                }
-            )
-        }
-    }
-
-    if (showLibraryHistory) {
-        LibraryHistorySheet(
-            accent = accent,
-            family = family,
-            bridge = bridge,
-            onDismiss = { showLibraryHistory = false }
-        )
-    }
-
     if (showTheme) DotifyCustomizationHost(controller = theme, tier = shownTier, onDismiss = { showTheme = false })
-    if (showEdit) {
-        var nickDraft by remember { mutableStateOf(me?.nickname.orEmpty()) }
-        var bioDraft by remember { mutableStateOf(bio) }
-        AlertDialog(
-            onDismissRequest = { showEdit = false },
-            containerColor = Color(0xFF111614),
-            title = { Text("Изменить профиль", color = Color.White) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Field(nickDraft, { nickDraft = it.take(24) }, "Никнейм", Modifier.fillMaxWidth())
-                    Field(bioDraft, { bioDraft = it.take(120) }, "О себе", Modifier.fillMaxWidth())
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val n = nickDraft.trim()
-                    if (n.isNotEmpty() && n != me?.nickname) Cloud.saveNickname(n)
-                    ProfileLocal.setBio(ctx, bioDraft.trim())
-                    bio = bioDraft.trim()
-                    showEdit = false
-                }) { Text("Сохранить", color = accent) }
-            },
-            dismissButton = { TextButton(onClick = { showEdit = false }) { Text("Отмена", color = Color.White.copy(alpha = 0.7f)) } }
-        )
-    }
-    if (showFame) {
-        val lvl = (me?.level ?: 1L).toInt().coerceAtLeast(1)
-        FameBottomSheet(
-            level = lvl,
-            currentXp = (me?.xp ?: 0L).toInt(),
-            nextLevelXp = lvl * 500,
-            achievements = ach,
-            gemsBalance = localGems,
-            onSwitchTargetFor20Gems = {
-                if (FameCipherEngine.switchTargetPaid(ctx) != null) tick++
-            },
-            onDismiss = { showFame = false },
-            nickname = displayName,
-            onChanged = { tick++ }
-        )
-    }
+}
+
+/** Предмет инвентаря (титул/эмблема) → бейдж для UserBadgeNameRow. null, если предмет не из моего инвентаря. */
+private fun cloudBadge(st: CloudState, invId: String, category: String): BadgeSpec? {
+    if (invId.isBlank()) return null
+    val inv = st.inventory.firstOrNull { it.id == invId } ?: return null
+    val def = st.itemFor(inv.itemCode)
+    val label = st.invLabel(inv)
+    return BadgeSpec(label = label, rarity = def?.rarity.orEmpty(), category = category, artKey = def?.title ?: label)
 }
 
 @Composable

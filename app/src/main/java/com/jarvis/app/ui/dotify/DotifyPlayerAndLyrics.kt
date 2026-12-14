@@ -135,6 +135,7 @@ import com.jarvis.app.island.Lyrics
 import com.jarvis.app.island.LyricsRepository
 import com.jarvis.app.island.LyricsTranslator
 import com.jarvis.app.island.TrackHistory
+import com.jarvis.app.player.JarvisAudioPlayer
 import com.jarvis.app.ui.LocalJarvisBuiltInPlayer
 import com.jarvis.app.v101.JarvisBuiltInPlayer
 import com.jarvis.app.lyrics.lyricsTrackKey
@@ -951,6 +952,10 @@ private fun LyricsPane(
     val fontSizeStep by prefs.fontSizeStep.collectAsState()
     val alignStyle by prefs.alignStyle.collectAsState()
     val animStyle by prefs.animStyle.collectAsState()
+    val glowStyle by prefs.glowStyle.collectAsState()
+    val lyricsFontStyle by prefs.fontStyle.collectAsState()
+    val lyricsTextAlign by prefs.textAlign.collectAsState()
+    val inactiveAlpha by prefs.inactiveAlpha.collectAsState()
     val lyricsKey = lyricsTrackKey(state.artist, state.title)
     var offsetMs by remember(lyricsKey) { mutableLongStateOf(prefs.getTrackOffsetMs(lyricsKey)) }
     var showControls by remember { mutableStateOf(false) }
@@ -1071,6 +1076,10 @@ private fun LyricsPane(
                     fontSizeStep = fontSizeStep,
                     alignStyle = alignStyle,
                     animStyle = animStyle,
+                    glowStyle = glowStyle,
+                    fontStyle = lyricsFontStyle,
+                    textAlign = lyricsTextAlign,
+                    inactiveAlpha = inactiveAlpha,
                     onLongPress = { showControls = true },
                     lines = synced,
                     reportedPositionMs = position,
@@ -1370,28 +1379,19 @@ private fun fmtHistoryTime(ts: Long): String {
 }
 
 /**
- * Запускает трек из Библиотеки / Истории: сначала во встроенном плеере (если трек есть в его очереди),
- * иначе — через SystemMediaBridge.playTrackByQuery (очередь источника → MEDIA_PLAY_FROM_SEARCH).
+ * Запускает трек из Библиотеки / Истории / очереди внутри приложения: если трек уже есть в очереди встроенного плеера —
+ * играет его, иначе поток ищется по «Артист — Название» (см. JarvisAudioPlayer.playByQuery).
+ * Никаких внешних Intent и системного окна «Открыть с помощью».
  */
-internal fun playTrackSmart(
-    ctx: Context,
-    bridge: SystemMediaBridge?,
-    builtIn: JarvisBuiltInPlayer?,
-    artist: String,
-    title: String
-): Boolean {
-    val own = if (builtIn != null) builtIn.findTrack(artist, title) else null
-    val ok = when {
-        builtIn != null && own != null -> { builtIn.playTrack(own); true }
-        bridge != null -> bridge.playTrackByQuery(artist, title)
-        else -> false
-    }
+internal fun playTrackSmart(ctx: Context, artist: String, title: String): Boolean {
+    if (title.isBlank()) return false
+    JarvisAudioPlayer.playByQuery(ctx.applicationContext, artist, title)
     Toast.makeText(
         ctx,
-        if (ok) "Запускаю: ${if (artist.isBlank()) title else "$artist — $title"}" else "Не удалось запустить трек",
+        "Запускаю: ${if (artist.isBlank()) title else "$artist — $title"}",
         Toast.LENGTH_SHORT
     ).show()
-    return ok
+    return true
 }
 
 private fun trackLine(artist: String, title: String) = if (artist.isBlank()) title else "$artist — $title"
@@ -1689,7 +1689,7 @@ private fun TrackListSheet(
                                 Row(
                                     Modifier.fillMaxWidth()
                                         .clickable {
-                                            playTrackSmart(ctx, bridge, builtIn, item.artist, item.title)
+                                            playTrackSmart(ctx, item.artist, item.title)
                                             onDismiss()
                                         }
                                         .padding(horizontal = 20.dp, vertical = 8.dp),
@@ -1717,7 +1717,7 @@ private fun TrackListSheet(
                                         Icon(Icons.Rounded.Favorite, "Убрать из библиотеки", tint = accent, modifier = Modifier.size(22.dp))
                                     }
                                     TrackRowMenu(item.artist, item.title, family) {
-                                        playTrackSmart(ctx, bridge, builtIn, item.artist, item.title)
+                                        playTrackSmart(ctx, item.artist, item.title)
                                         onDismiss()
                                     }
                                 }
@@ -1762,7 +1762,7 @@ private fun TrackListSheet(
                                 Row(
                                     Modifier.fillMaxWidth()
                                         .clickable {
-                                            playTrackSmart(ctx, bridge, builtIn, e.artist, e.title)
+                                            playTrackSmart(ctx, e.artist, e.title)
                                             onDismiss()
                                         }
                                         .padding(horizontal = 20.dp, vertical = 8.dp),
@@ -1788,7 +1788,7 @@ private fun TrackListSheet(
                                         PText(tStr, size = 11.sp, color = Color.White.copy(alpha = 0.45f), family = family)
                                     }
                                     TrackRowMenu(e.artist, e.title, family) {
-                                        playTrackSmart(ctx, bridge, builtIn, e.artist, e.title)
+                                        playTrackSmart(ctx, e.artist, e.title)
                                         onDismiss()
                                     }
                                 }
@@ -1812,11 +1812,10 @@ fun LibraryHistorySheet(
     onDismiss: () -> Unit
 ) {
     val ctx = LocalContext.current
-    val builtIn = LocalJarvisBuiltInPlayer.current
-    // клик по треку: свой обработчик (onPlayTrack) или встроенный плеер / bridge.playTrackByQuery
+    // клик по треку: свой обработчик (onPlayTrack) или встроенный плеер
     val playTrack: (String, String) -> Unit = { artist, title ->
         if (onPlayTrack != null) onPlayTrack(artist, title)
-        else playTrackSmart(ctx, bridge, builtIn, artist, title)
+        else playTrackSmart(ctx, artist, title)
         onDismiss()
     }
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -2007,7 +2006,7 @@ private fun EqBandSlider(value: Int, onChange: (Int) -> Unit, accent: Color, mod
 }
 
 @Composable
-private fun ReverbBar(value: Int, onChange: (Int) -> Unit, family: FontFamily?) {
+private fun ReverbBar(value: Int, onChange: (Int) -> Unit, family: FontFamily?, label: String = "Реверб") {
     val cb = rememberUpdatedState(onChange)
     val frac = value / 100f
     Box(
@@ -2034,7 +2033,7 @@ private fun ReverbBar(value: Int, onChange: (Int) -> Unit, family: FontFamily?) 
     ) {
         Box(Modifier.fillMaxWidth(frac.coerceIn(0.001f, 1f)).fillMaxHeight().clip(RoundedCornerShape(26.dp)).background(Color(0xFFE0E0E8)))
         Row(Modifier.fillMaxWidth().padding(horizontal = 22.dp), verticalAlignment = Alignment.CenterVertically) {
-            PText("Реверб", size = 18.sp, family = family, color = if (frac > 0.22f) Color(0xFF10141C) else Color.White, modifier = Modifier.weight(1f))
+            PText(label, size = 18.sp, family = family, color = if (frac > 0.22f) Color(0xFF10141C) else Color.White, modifier = Modifier.weight(1f))
             PText("$value%", size = 18.sp, family = family, color = if (frac > 0.9f) Color(0xFF10141C) else Color.White.copy(alpha = 0.85f))
         }
     }
@@ -2232,6 +2231,22 @@ private fun SoundSheet(
                 }
             }
             ReverbBar(s.reverb, { update(cur().copy(reverb = it)) }, family)
+            ReverbBar(s.bass, { update(cur().copy(bass = it)) }, family, "Бас")
+            if (s.space != 0) {
+                // скорость вращения 8D/16D: 0 в настройках — «по режиму» (8D 0.16 Гц, 16D 0.38 Гц)
+                val autoHz = if (s.space == 2) 0.38f else 0.16f
+                val shownHz = if (s.spin > 0f) s.spin else autoHz
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    PText("Вращение", size = 16.sp, family = family)
+                    Slider(
+                        value = shownHz.coerceIn(0.05f, 1.0f),
+                        onValueChange = { update(cur().copy(spin = it)) },
+                        valueRange = 0.05f..1.0f,
+                        modifier = Modifier.weight(1f).padding(horizontal = 10.dp)
+                    )
+                    PText("%.2f Гц".format(shownHz), size = 15.sp, family = family)
+                }
+            }
 
             // ---- запомнить ----
             val rShape = RoundedCornerShape(28.dp)

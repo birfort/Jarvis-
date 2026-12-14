@@ -1,3 +1,7 @@
+Jarvis 10.6.0 (versionCode 1060):
+• Версия повышена с 10.5.0 до 10.6.0: app/build.gradle.kts, GithubUpdater.APP_VERSION, JarvisAppMeta.VERSION_NAME, окно «Что нового» (JarvisUi.kt).
+• Сборка из трёх этапов: Media3-плеер, профиль, текст песен (см. CHANGES_stage2.md, CHANGES_stage3.md).
+
 Jarvis 10.5.0 (versionCode 1050):
 • Версия повышена с 10.4.0 до 10.5.0: app/build.gradle.kts, GithubUpdater.APP_VERSION, JarvisAppMeta.VERSION_NAME, окно «Что нового» (JarvisUi.kt).
 • Профиль: вид шапки, шрифт и эффект ника, блок «Витрина».

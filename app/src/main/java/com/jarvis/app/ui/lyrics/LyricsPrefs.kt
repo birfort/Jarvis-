@@ -8,8 +8,11 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Настройки экрана текста песни Dotify поверх SharedPreferences("dotify_lyrics_prefs").
- * Глобальные (для всех треков): syncMode, fontSizeStep, alignStyle, animStyle — реактивные StateFlow.
- * Индивидуальное смещение по трекам: getTrackOffsetMs / setTrackOffsetMs.
+ * Глобальные (для всех треков) — реактивные StateFlow:
+ *  syncMode, fontSizeStep (S/M/L/XL), alignStyle (анимация «Сдвиг/По центру/Без сдвига»), animStyle (скорость),
+ *  glowStyle (Выкл/Мягкое/Неон), fontStyle (Стандарт/Моно/Пиксельный/Курсив),
+ *  textAlign (по левому краю / по центру), inactiveAlpha (0.20..0.70).
+ * Индивидуальное смещение по трекам: getTrackOffsetMs / setTrackOffsetMs (-500..+500 мс).
  *
  * Используй [LyricsPrefs.get] — один общий экземпляр, чтобы все экраны видели одни и те же потоки.
  */
@@ -23,17 +26,37 @@ class LyricsPrefs(context: Context) {
     )
     val syncMode: StateFlow<LyricsHighlightMode> = _syncMode.asStateFlow()
 
-    private val _fontSizeStep = MutableStateFlow(sp.getInt(K_FONT, 1).coerceIn(0, 4))
-    /** 0..4 -> XS, S, M, L, XL (20, 24, 28, 32, 36 sp). */
+    // Новая шкала S/M/L/XL (4 шага). Старый ключ font_size_step (XS..XL, 5 шагов) мигрируем один раз: S->0, M->1 ...
+    private val _fontSizeStep = MutableStateFlow(
+        if (sp.contains(K_FONT_V2)) sp.getInt(K_FONT_V2, 1).coerceIn(0, 3)
+        else (sp.getInt(K_FONT_LEGACY, 2) - 1).coerceIn(0, 3)
+    )
+    /** 0..3 -> S, M, L, XL (22, 26, 30, 34 sp). */
     val fontSizeStep: StateFlow<Int> = _fontSizeStep.asStateFlow()
 
     private val _alignStyle = MutableStateFlow(sp.getInt(K_ALIGN, 0).coerceIn(0, 2))
-    /** 0 — «Сдвиг», 1 — «По центру», 2 — «Без сдвига». */
+    /** Анимация активной строки: 0 — «Сдвиг» (масштаб от левого края), 1 — «По центру», 2 — «Без сдвига» (без масштаба). */
     val alignStyle: StateFlow<Int> = _alignStyle.asStateFlow()
 
     private val _animStyle = MutableStateFlow(sp.getInt(K_ANIM, 0).coerceIn(0, 2))
     /** 0 — «Обычная» (420 мс), 1 — «Плавная» (620 мс), 2 — «Резкая» (220 мс). */
     val animStyle: StateFlow<Int> = _animStyle.asStateFlow()
+
+    private val _glowStyle = MutableStateFlow(sp.getInt(K_GLOW, 2).coerceIn(0, 2))
+    /** 0 — «Выкл», 1 — «Мягкое», 2 — «Неон (как в острове)». */
+    val glowStyle: StateFlow<Int> = _glowStyle.asStateFlow()
+
+    private val _fontStyle = MutableStateFlow(sp.getInt(K_FONT_STYLE, 0).coerceIn(0, 3))
+    /** 0 — «Стандарт», 1 — «Моно», 2 — «Пиксельный», 3 — «Курсив». */
+    val fontStyle: StateFlow<Int> = _fontStyle.asStateFlow()
+
+    private val _textAlign = MutableStateFlow(sp.getInt(K_TEXT_ALIGN, 0).coerceIn(0, 1))
+    /** 0 — по левому краю, 1 — по центру. */
+    val textAlign: StateFlow<Int> = _textAlign.asStateFlow()
+
+    private val _inactiveAlpha = MutableStateFlow(sp.getFloat(K_INACTIVE, 0.34f).coerceIn(INACTIVE_MIN, INACTIVE_MAX))
+    /** Прозрачность соседних неактивных строк, 0.20..0.70. */
+    val inactiveAlpha: StateFlow<Float> = _inactiveAlpha.asStateFlow()
 
     fun setSyncMode(mode: LyricsHighlightMode) {
         _syncMode.value = mode
@@ -41,9 +64,9 @@ class LyricsPrefs(context: Context) {
     }
 
     fun setFontSizeStep(step: Int) {
-        val v = step.coerceIn(0, 4)
+        val v = step.coerceIn(0, 3)
         _fontSizeStep.value = v
-        sp.edit().putInt(K_FONT, v).apply()
+        sp.edit().putInt(K_FONT_V2, v).apply()
     }
 
     fun setAlignStyle(style: Int) {
@@ -58,28 +81,66 @@ class LyricsPrefs(context: Context) {
         sp.edit().putInt(K_ANIM, v).apply()
     }
 
-    /** Сохранённое смещение трека; для ненастроенных треков — 0L. */
-    fun getTrackOffsetMs(trackKey: String): Long = sp.getLong(offsetKey(trackKey), 0L)
+    fun setGlowStyle(style: Int) {
+        val v = style.coerceIn(0, 2)
+        _glowStyle.value = v
+        sp.edit().putInt(K_GLOW, v).apply()
+    }
+
+    fun setFontStyle(style: Int) {
+        val v = style.coerceIn(0, 3)
+        _fontStyle.value = v
+        sp.edit().putInt(K_FONT_STYLE, v).apply()
+    }
+
+    fun setTextAlign(align: Int) {
+        val v = align.coerceIn(0, 1)
+        _textAlign.value = v
+        sp.edit().putInt(K_TEXT_ALIGN, v).apply()
+    }
+
+    fun setInactiveAlpha(alpha: Float) {
+        val v = alpha.coerceIn(INACTIVE_MIN, INACTIVE_MAX)
+        _inactiveAlpha.value = v
+        sp.edit().putFloat(K_INACTIVE, v).apply()
+    }
+
+    /** Сохранённое смещение трека; для ненастроенных треков — 0L. Диапазон ограничен ±500 мс. */
+    fun getTrackOffsetMs(trackKey: String): Long =
+        sp.getLong(offsetKey(trackKey), 0L).coerceIn(-OFFSET_LIMIT_MS, OFFSET_LIMIT_MS)
 
     /** Сохраняет смещение трека; значение 0L удаляет ключ. */
     fun setTrackOffsetMs(trackKey: String, offsetMs: Long) {
+        val v = offsetMs.coerceIn(-OFFSET_LIMIT_MS, OFFSET_LIMIT_MS)
         val e = sp.edit()
-        if (offsetMs == 0L) e.remove(offsetKey(trackKey)) else e.putLong(offsetKey(trackKey), offsetMs)
+        if (v == 0L) e.remove(offsetKey(trackKey)) else e.putLong(offsetKey(trackKey), v)
         e.apply()
     }
 
     companion object {
         const val PREFS_NAME = "dotify_lyrics_prefs"
         private const val K_SYNC = "sync_mode"
-        private const val K_FONT = "font_size_step"
+        private const val K_FONT_LEGACY = "font_size_step"
+        private const val K_FONT_V2 = "font_size_step_v2"
         private const val K_ALIGN = "align_style"
         private const val K_ANIM = "anim_style"
+        private const val K_GLOW = "glow_style"
+        private const val K_FONT_STYLE = "font_style"
+        private const val K_TEXT_ALIGN = "text_align"
+        private const val K_INACTIVE = "inactive_alpha"
 
-        val FONT_SIZES_SP = floatArrayOf(20f, 24f, 28f, 32f, 36f)
-        val FONT_LABELS = listOf("XS", "S", "M", "L", "XL")
+        const val OFFSET_LIMIT_MS = 500L
+        const val INACTIVE_MIN = 0.20f
+        const val INACTIVE_MAX = 0.70f
+
+        val FONT_SIZES_SP = floatArrayOf(22f, 26f, 30f, 34f)
+        val FONT_LABELS = listOf("S", "M", "L", "XL")
         val ALIGN_LABELS = listOf("Сдвиг", "По центру", "Без сдвига")
         val ANIM_LABELS = listOf("Обычная", "Плавная", "Резкая")
         val ANIM_DURATIONS_MS = intArrayOf(420, 620, 220)
+        val GLOW_LABELS = listOf("Выкл", "Мягкое", "Неон (как в острове)")
+        val FONT_STYLE_LABELS = listOf("Стандарт", "Моно", "Пиксельный", "Курсив")
+        val TEXT_ALIGN_LABELS = listOf("По левому краю", "По центру")
 
         fun offsetKey(trackKey: String) = "offset_${trackKey.trim().lowercase()}"
 

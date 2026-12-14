@@ -14,8 +14,8 @@ android {
         applicationId = "com.jarvis.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1050
-        versionName = "10.5.0"
+        versionCode = 1060
+        versionName = "10.6.0"
     }
 
     signingConfigs {
@@ -101,6 +101,8 @@ dependencies {
     // v10.1: Media3 (ExoPlayer для эквалайзера, 8D/16D и Slowed/Sped Up)
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-session:1.5.1")
+    implementation("androidx.media3:media3-common:1.5.1")
+    implementation("androidx.media3:media3-datasource:1.5.1")
     // v10: облачный менеджер (supabase-kt 3.x: пакет io.github.jan.supabase) + @Serializable-модели
     implementation(platform("io.github.jan-tennert.supabase:bom:3.0.3"))
     implementation("io.github.jan-tennert.supabase:auth-kt")

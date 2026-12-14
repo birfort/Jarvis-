@@ -2,12 +2,10 @@ package com.jarvis.app.ui.profile
 
 import android.graphics.Bitmap
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.BarChart
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Notifications
-import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material.icons.rounded.WorkspacePremium
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Checkroom
+import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -38,6 +36,14 @@ enum class NickEffect(val label: String) {
     FLOW("Перелив"),
     NEON("Неон"),
     GLITCH("Мультиколор")
+}
+
+/** Эффект неоновой рамки вокруг аватара. */
+enum class FrameEffect(val label: String) {
+    NONE("Без эффекта"),
+    NEON("Неон"),
+    PULSE("Пульс"),
+    ROTATE("Вращение")
 }
 
 @Immutable
@@ -83,25 +89,44 @@ data class ProfileState(
     val nickEffect: NickEffect = NickEffect.NEON,
     val links: List<ProfileLink> = emptyList(),
     val showcase: List<ShowcaseSlot> = List(SHOWCASE_SLOTS) { ShowcaseSlot(it) },
+    val frameEffect: FrameEffect = FrameEffect.NEON,
+    /** Приватность: профиль виден другим. */
+    val isPublic: Boolean = true,
+    /** Приватность: друзьям виден текущий трек. */
+    val showNowPlaying: Boolean = true,
+    /** Приватность: принимать заявки в Орбиты. */
+    val allowOrbitRequests: Boolean = true,
     val level: Int = 1,
     val xp: Int = 0,
     val xpToNext: Int = 500,
-    val tracksCount: Int = 0
+    val tracksCount: Int = 0,
+    val crystals: Int = 0,
+    val streakDays: Int = 0
 ) {
     val accent: Color get() = Color(accentArgb.toInt())
     val progress: Float
         get() = if (xpToNext > 0) (xp.toFloat() / xpToNext.toFloat()).coerceIn(0f, 1f) else 0f
 }
 
-/** Пункты сгруппированной карточки настроек. */
-enum class ProfileSection(val id: String, val title: String, val icon: ImageVector) {
-    SECURITY("security", "Безопасность", Icons.Rounded.Security),
-    PRIVACY("privacy", "Приватность", Icons.Rounded.VisibilityOff),
-    SUBSCRIPTION("subscription", "Подписка", Icons.Rounded.WorkspacePremium),
-    TASTE("taste", "Вкус", Icons.Rounded.GraphicEq),
-    STATS("stats", "Статистика", Icons.Rounded.BarChart),
-    NOTIFICATIONS("notifications", "Уведомления", Icons.Rounded.Notifications)
+/** Быстрые разделы профиля (перенесены со вкладки «Темы · ОТА»). */
+enum class ProfileSection(val id: String, val title: String, val subtitle: String, val icon: ImageVector) {
+    EQUIP("equip", "Экипировка", "скин · рамка · титул · эмблема", Icons.Rounded.Checkroom),
+    LIBRARY("library", "Библиотека и история", "лайки · история прослушиваний", Icons.Rounded.LibraryMusic),
+    ORBITS("orbits", "Орбиты друзей", "поиск по #ID · комнаты", Icons.Rounded.Hub),
+    TASTE("taste", "Вкус", "оттенки · вес рекомендаций", Icons.Rounded.AutoAwesome)
 }
+
+/** Данные карточки аккаунта (email, статусы подписки). Собираются в ProfileHost. */
+@Immutable
+data class AccountUi(
+    val email: String? = null,
+    val isRoot: Boolean = false,
+    /** FREE / CORE / APEX. */
+    val tier: String = "FREE",
+    /** «бессрочно», «осталось 12д …», «локальный доступ» или пусто. */
+    val tierNote: String = "",
+    val isBanned: Boolean = false
+)
 
 /** Состояние мини-плеера для UI. Собирается из общего DotifyMediaState (см. rememberPlayerUiState). */
 @Immutable

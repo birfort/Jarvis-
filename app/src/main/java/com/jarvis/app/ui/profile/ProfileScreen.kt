@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -38,6 +39,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Login
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.AlternateEmail
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Edit
@@ -48,6 +52,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -59,11 +65,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -77,6 +86,21 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import android.widget.Toast
+import com.jarvis.app.cloud.CloudBridge
+import com.jarvis.app.cloud.Tier
+import com.jarvis.app.cloud.currentTier
+import com.jarvis.app.island.Entitlements
+import com.jarvis.app.ui.auth.JarvisAuthScreen
+import com.jarvis.app.ui.dotify.FameBottomSheet
+import com.jarvis.app.ui.dotify.FameCipherEngine
+import com.jarvis.app.ui.dotify.FameProgressPill
+import com.jarvis.app.ui.fmtLeft
+import com.jarvis.app.ui.rememberNow
+import com.jarvis.app.v101.JarvisV101
+import kotlinx.coroutines.launch
 import com.jarvis.app.cloud.Cloud
 import com.jarvis.app.ui.dotify.rememberTrackArtwork
 import kotlinx.coroutines.Dispatchers
@@ -88,8 +112,8 @@ import java.net.URL
 import kotlin.math.max
 
 private val CardBg = Color(0xFF1B181F)
-private val Muted = Color(0xFF9A93A3)
-private val Hairline = Color.White.copy(alpha = 0.08f)
+private val Muted = ProfileMuted
+private val Hairline = ProfileHairline
 
 // ───────────────────────────── загрузка изображений ─────────────────────────────
 
@@ -172,11 +196,25 @@ fun ProfileBackdropLayer(modifier: Modifier = Modifier) {
     if (!uri.isNullOrBlank()) ProfileBackdropImage(uri, modifier)
 }
 
+// ───────────────────────────── состояние полноэкранного редактора ─────────────────────────────
+
+/**
+ * Глобальная навигация редактора профиля. Сам [EditProfileScreen] рисуется на верхнем уровне корневого Box
+ * (JarvisUi) поверх вкладок, мини-плеера и нижней панели, поэтому флаг живёт вне ProfileHost.
+ */
+object ProfileEditNav {
+    var open by mutableStateOf(false)
+
+    /** Растёт после сохранения: ProfileHost по нему перечитывает ProfileState. */
+    var version by mutableIntStateOf(0)
+}
+
 // ───────────────────────────── хост с навигацией ─────────────────────────────
 
 /**
- * Профиль + простая навигация. [onNavigate] вызывается с id раздела («edit», «security», «taste» …):
+ * Единый профиль. [onNavigate] вызывается с id раздела («equip», «library», «orbits», «taste»):
  * вернуть true, если приложение само открыло экран; иначе показывается страница-заглушка раздела.
+ * «Изменить» открывает полноэкранный редактор через [ProfileEditNav].
  */
 @Composable
 fun ProfileHost(
@@ -184,10 +222,17 @@ fun ProfileHost(
     onNavigate: (String) -> Boolean = { false }
 ) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val cloud by Cloud.state.collectAsState()
-    var version by remember { androidx.compose.runtime.mutableIntStateOf(0) }
-    val state = remember(cloud.me, version) { ProfileStore.load(ctx, cloud.me) }
+    val v101User by JarvisV101.cloud.currentUser.collectAsState()
+    val now = rememberNow()
+    var tick by remember { mutableIntStateOf(0) }
+    val editVersion = ProfileEditNav.version
+    val me = cloud.me
+    val state = remember(me, editVersion, v101User, tick) { ProfileStore.load(ctx, me) }
     var route by rememberSaveable { mutableStateOf<String?>(null) }
+    var showAuthDialog by remember { mutableStateOf(false) }
+    var showFame by remember { mutableStateOf(false) }
 
     DisposableEffect(state.backgroundUri) {
         ProfileBackdrop.uri.value = state.backgroundUri
@@ -199,25 +244,108 @@ fun ProfileHost(
         if (!onNavigate(id)) route = id
     }
 
+    // аккаунт: email + тариф. Тариф берём старший из облачного и локального Entitlements.
+    val email = remember(me?.userId, now / 2000L, tick) { runCatching { CloudBridge.currentEmail() }.getOrNull() }
+    val localTier by Entitlements.tierFlow.collectAsState()
+    val cloudTier = me?.currentTier(now) ?: Tier.FREE
+    val shownTier = if (localTier.atLeast(cloudTier)) localTier else cloudTier
+    val tierNote = when {
+        me?.isRoot == true -> "бессрочно"
+        me == null && shownTier != Tier.FREE -> "локальный доступ"
+        me == null || shownTier == Tier.FREE -> ""
+        me.tierExpiresAt <= 0 || cloudTier == Tier.FREE -> "бессрочно"
+        else -> "осталось " + fmtLeft(me.tierExpiresAt - now)
+    }
+    val account = AccountUi(
+        email = email,
+        isRoot = me?.isRoot == true,
+        tier = shownTier.label,
+        tierNote = tierNote,
+        isBanned = me?.isBanned == true
+    )
+
+    // Фейм: прогресс достижений и получение наград (раньше жили в дублирующем блоке «Темы · ОТА»)
+    val ach = remember(now / 5000L, tick) { FameCipherEngine.loadAchievements(ctx) }
+    val localGems = remember(now / 5000L, tick) { FameCipherEngine.getGems(ctx) }
+    val claimList = remember(ach) { FameCipherEngine.claimable(ach) }
+
     val current = route
-    if (current == "edit") {
-        EditProfileScreen(
-            onClose = { route = null },
-            onSaved = { version++ },
-            modifier = modifier
-        )
-    } else if (current == null) {
+    if (current == null) {
         ProfileScreen(
             state = state,
-            onEdit = { open("edit") },
+            account = account,
+            onEdit = { ProfileEditNav.open = true },
             onOpenSection = { open(it.id) },
+            onSwitchAccount = { showAuthDialog = true },
+            onSignOut = {
+                CloudBridge.signOut()
+                tick++
+                Toast.makeText(ctx, "Вы вышли из аккаунта", Toast.LENGTH_SHORT).show()
+            },
             modifier = modifier,
-            drawBackground = false
+            drawBackground = false,
+            progressExtra = {
+                FameProgressPill(
+                    level = state.level,
+                    activeAchievement = FameCipherEngine.getActiveTarget(ach),
+                    onClick = { showFame = true },
+                    claimable = claimList.firstOrNull(),
+                    claimableCount = claimList.size,
+                    onClaim = {
+                        val first = claimList.firstOrNull()
+                        if (first != null) {
+                            val res = FameCipherEngine.claim(ctx, first.id)
+                            if (res != null) {
+                                Toast.makeText(ctx, "+${res.gems} 💎 · ${res.rewardLabel}", Toast.LENGTH_SHORT).show()
+                                tick++
+                            }
+                        }
+                    }
+                )
+            }
         )
     } else {
-        val title = if (current == "edit") "Редактирование профиля"
-        else ProfileSection.entries.firstOrNull { it.id == current }?.title ?: "Раздел"
+        val title = ProfileSection.entries.firstOrNull { it.id == current }?.title ?: "Раздел"
         ProfileStubPage(title = title, accent = state.accent, onBack = { route = null }, modifier = modifier)
+    }
+
+    if (showAuthDialog) {
+        val cloudManager = remember { CloudBridge.manager() }
+        Dialog(
+            onDismissRequest = { showAuthDialog = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+        ) {
+            JarvisAuthScreen(
+                onLogin = { mail, password -> cloudManager.signInWithEmail(mail, password) },
+                onRegister = { mail, password, username -> cloudManager.signUpWithEmail(mail, password, username) },
+                onDismiss = { showAuthDialog = false },
+                onSuccess = { uid ->
+                    showAuthDialog = false
+                    tick++
+                    scope.launch {
+                        CloudBridge.onAuthenticated(uid)
+                        tick++
+                    }
+                }
+            )
+        }
+    }
+
+    if (showFame) {
+        val lvl = state.level.coerceAtLeast(1)
+        FameBottomSheet(
+            level = lvl,
+            currentXp = state.xp,
+            nextLevelXp = lvl * 500,
+            achievements = ach,
+            gemsBalance = localGems,
+            onSwitchTargetFor20Gems = {
+                if (FameCipherEngine.switchTargetPaid(ctx) != null) tick++
+            },
+            onDismiss = { showFame = false },
+            nickname = state.name,
+            onChanged = { tick++ }
+        )
     }
 }
 
@@ -231,12 +359,7 @@ private fun ProfileStubPage(title: String, accent: Color, onBack: () -> Unit, mo
             Text(title, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
         }
         Column(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .background(CardBg.copy(alpha = 0.90f))
-                .border(1.dp, Hairline, RoundedCornerShape(22.dp))
-                .padding(18.dp),
+            Modifier.fillMaxWidth().glassPanel(accent, RoundedCornerShape(22.dp)).padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text("Раздел «$title»", color = accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
@@ -245,16 +368,20 @@ private fun ProfileStubPage(title: String, accent: Color, onBack: () -> Unit, mo
     }
 }
 
-// ───────────────────────────── экран профиля ─────────────────────────────
+// ───────────────────────────── единый экран профиля ─────────────────────────────
 
 @Composable
 fun ProfileScreen(
     state: ProfileState,
+    account: AccountUi,
     onEdit: () -> Unit,
     onOpenSection: (ProfileSection) -> Unit,
+    onSwitchAccount: () -> Unit,
+    onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
     drawBackground: Boolean = true,
-    contentPadding: PaddingValues = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 32.dp)
+    contentPadding: PaddingValues = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 32.dp),
+    progressExtra: @Composable () -> Unit = {}
 ) {
     Box(modifier.fillMaxSize()) {
         if (drawBackground) ProfileBackdropImage(state.backgroundUri, Modifier.fillMaxSize())
@@ -263,9 +390,11 @@ fun ProfileScreen(
             contentPadding = contentPadding,
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            item { ProfileCard(state, onEdit) }
-            item { ProgressPlaque(state) }
-            item { SettingsGroup(state.accent, onOpenSection) }
+            item(key = "card") { ProfileCard(state, onEdit) }
+            item(key = "stats") { StatsCard(state) }
+            item(key = "extra") { progressExtra() }
+            item(key = "sections") { SectionsCard(state.accent, onOpenSection) }
+            item(key = "account") { AccountCard(state.accent, account, onSwitchAccount, onSignOut) }
         }
     }
 }
@@ -273,21 +402,14 @@ fun ProfileScreen(
 @Composable
 internal fun ProfileCard(state: ProfileState, onEdit: () -> Unit) {
     val shape = RoundedCornerShape(28.dp)
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(CardBg.copy(alpha = 0.90f))
-            .border(1.dp, Hairline, shape)
-    ) {
-        when (state.headerStyle) {
-            HeaderStyle.AVATAR -> AvatarHeader(state)
-            HeaderStyle.LARGE -> LargeHeader(state)
-            HeaderStyle.ON_BANNER -> OnBannerHeader(state)
-            HeaderStyle.CENTERED -> CenteredHeader(state)
+    Column(Modifier.fillMaxWidth().glassPanel(state.accent, shape)) {
+        if (state.headerStyle == HeaderStyle.ON_BANNER) {
+            OnBannerHeader(state)
+        } else {
+            BannerHeader(state)
         }
         Column(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             BioBlock(state)
@@ -298,34 +420,42 @@ internal fun ProfileCard(state: ProfileState, onEdit: () -> Unit) {
     }
 }
 
-/** «С аватаром»: аватар слева, инфо справа. */
+/** Баннер сверху (без картинки — неоновый градиент), аватар наезжает на его нижний край. Стили: аватар / большой / по центру. */
 @Composable
-private fun AvatarHeader(state: ProfileState) {
-    Row(
-        Modifier.fillMaxWidth().padding(16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Avatar(state, 88.dp)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            NameRow(state, 26.sp, Arrangement.Start)
-            InfoLines(state, Arrangement.Start)
+private fun BannerHeader(state: ProfileState) {
+    val banner by rememberRemoteBitmap(state.bannerUri, 1200)
+    val accent = state.accent
+    val centered = state.headerStyle == HeaderStyle.CENTERED
+    val avatarSize = if (state.headerStyle == HeaderStyle.LARGE) 112.dp else 88.dp
+    val bannerH = 116.dp
+    Box(Modifier.fillMaxWidth()) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(bannerH)
+                .background(Brush.linearGradient(listOf(accent.copy(alpha = 0.75f), Color(0xFF2A1730), Color(0xFF121015))))
+        ) {
+            val b = banner
+            if (b != null) {
+                val img = remember(b) { b.asImageBitmap() }
+                Image(img, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            }
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Brush.verticalGradient(0.5f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.45f)))
+            )
         }
-    }
-}
-
-/** «Большой»: увеличенный аватар и крупный ник. */
-@Composable
-private fun LargeHeader(state: ProfileState) {
-    Row(
-        Modifier.fillMaxWidth().padding(16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        Avatar(state, 124.dp)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            NameRow(state, 36.sp, Arrangement.Start, maxLines = 2)
-            InfoLines(state, Arrangement.Start)
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, top = bannerH - avatarSize / 2),
+            horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Avatar(state, avatarSize)
+            NameRow(state, if (state.headerStyle == HeaderStyle.LARGE) 32.sp else 26.sp, if (centered) Arrangement.Center else Arrangement.Start, maxLines = 2)
+            InfoLines(state, if (centered) Arrangement.Center else Arrangement.Start)
         }
     }
 }
@@ -350,12 +480,7 @@ private fun OnBannerHeader(state: ProfileState) {
         Box(
             Modifier
                 .matchParentSize()
-                .background(
-                    Brush.verticalGradient(
-                        0.30f to Color.Transparent,
-                        1f to Color.Black.copy(alpha = 0.82f)
-                    )
-                )
+                .background(Brush.verticalGradient(0.30f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.82f)))
         )
         Row(
             Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(16.dp),
@@ -371,28 +496,75 @@ private fun OnBannerHeader(state: ProfileState) {
     }
 }
 
+/** Аватар с неоновой обводкой. Эффект рамки: неон (свечение), пульс, вращение или без эффекта. */
 @Composable
-private fun CenteredHeader(state: ProfileState) {
-    Column(
-        Modifier.fillMaxWidth().padding(16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Avatar(state, 104.dp)
-        Spacer(Modifier.height(4.dp))
-        NameRow(state, 28.sp, Arrangement.Center)
-        InfoLines(state, Arrangement.Center)
-    }
-}
-
-@Composable
-private fun Avatar(state: ProfileState, size: Dp) {
+internal fun Avatar(state: ProfileState, size: Dp, modifier: Modifier = Modifier) {
     val bmp by rememberRemoteBitmap(state.avatarUri, 400)
     val accent = state.accent
+    val effect = state.frameEffect
+    val fx = rememberInfiniteTransition(label = "avatarFx")
+    val pulse by fx.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1500, easing = LinearEasing), RepeatMode.Reverse),
+        label = "avatarPulse"
+    )
+    val spin by fx.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(3600, easing = LinearEasing), RepeatMode.Restart),
+        label = "avatarSpin"
+    )
     Box(
-        Modifier
+        modifier
             .size(size)
-            .border(2.5.dp, Brush.sweepGradient(listOf(accent, accent.copy(alpha = 0.35f), accent)), CircleShape)
+            .drawBehind {
+                val r = this.size.minDimension / 2f
+                when (effect) {
+                    FrameEffect.NONE -> Unit
+                    FrameEffect.NEON -> {
+                        val rr = r * 1.5f
+                        drawCircle(
+                            brush = Brush.radialGradient(colors = listOf(accent.copy(alpha = 0.50f), Color.Transparent), center = center, radius = rr),
+                            radius = rr,
+                            center = center
+                        )
+                    }
+                    FrameEffect.PULSE -> {
+                        val rr = r * (1.25f + 0.35f * pulse)
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(accent.copy(alpha = 0.60f * (1.1f - pulse)), Color.Transparent),
+                                center = center,
+                                radius = rr
+                            ),
+                            radius = rr,
+                            center = center
+                        )
+                    }
+                    FrameEffect.ROTATE -> {
+                        val rr = r * 1.35f
+                        drawCircle(
+                            brush = Brush.radialGradient(colors = listOf(accent.copy(alpha = 0.30f), Color.Transparent), center = center, radius = rr),
+                            radius = rr,
+                            center = center
+                        )
+                        val stroke = 3.dp.toPx()
+                        rotate(spin, pivot = center) {
+                            drawCircle(
+                                brush = Brush.sweepGradient(listOf(accent, Color.Transparent, accent.copy(alpha = 0.4f), accent), center = center),
+                                radius = r - stroke / 2f,
+                                center = center,
+                                style = Stroke(stroke)
+                            )
+                        }
+                    }
+                }
+            }
+            .then(
+                if (effect == FrameEffect.ROTATE) Modifier
+                else Modifier.border(2.5.dp, Brush.sweepGradient(listOf(accent, accent.copy(alpha = 0.35f), accent)), CircleShape)
+            )
             .padding(5.dp)
             .clip(CircleShape)
             .background(Brush.linearGradient(listOf(accent.copy(alpha = 0.9f), accent.copy(alpha = 0.4f)))),
@@ -435,7 +607,7 @@ private fun NameRow(state: ProfileState, size: TextUnit, arrangement: Arrangemen
 }
 
 @Composable
-private fun TagPill(text: String, accent: Color) {
+internal fun TagPill(text: String, accent: Color) {
     Box(
         Modifier
             .clip(RoundedCornerShape(50))
@@ -565,7 +737,7 @@ private fun EditButton(accent: Color, onEdit: () -> Unit) {
             .fillMaxWidth()
             .height(50.dp)
             .clip(RoundedCornerShape(18.dp))
-            .background(accent)
+            .background(Brush.horizontalGradient(listOf(accent, accent.copy(alpha = 0.78f))))
             .clickable(onClick = onEdit),
         contentAlignment = Alignment.Center
     ) {
@@ -576,7 +748,7 @@ private fun EditButton(accent: Color, onEdit: () -> Unit) {
     }
 }
 
-// ───────────────────────────── прогресс ─────────────────────────────
+// ───────────────────────────── прогресс и статистика ─────────────────────────────
 
 private fun tracksWord(n: Int): String {
     val m100 = n % 100
@@ -589,71 +761,92 @@ private fun tracksWord(n: Int): String {
     }
 }
 
+private fun daysWord(n: Int): String {
+    val m100 = n % 100
+    val m10 = n % 10
+    return when {
+        m100 in 11..14 -> "дней подряд"
+        m10 == 1 -> "день подряд"
+        m10 in 2..4 -> "дня подряд"
+        else -> "дней подряд"
+    }
+}
+
 @Composable
-private fun ProgressPlaque(state: ProfileState) {
+private fun StatsCard(state: ProfileState) {
     val accent = state.accent
     val frac by animateFloatAsState(state.progress, tween(700), label = "xpProgress")
-    val shape = RoundedCornerShape(22.dp)
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(CardBg.copy(alpha = 0.90f))
-            .border(1.dp, Hairline, shape)
-            .padding(14.dp),
-        verticalAlignment = Alignment.CenterVertically
+    Column(
+        Modifier.fillMaxWidth().glassPanel(accent, RoundedCornerShape(24.dp)).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Box(
-            Modifier
-                .size(48.dp)
-                .clip(CircleShape)
-                .background(accent.copy(alpha = 0.16f))
-                .border(1.5.dp, accent.copy(alpha = 0.75f), CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Text("${state.level}", color = accent, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(accent.copy(alpha = 0.16f))
+                    .border(1.5.dp, accent.copy(alpha = 0.75f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("${state.level}", color = accent, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Уровень ${state.level}", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text("${state.xp} / ${state.xpToNext} XP", color = Muted, fontSize = 12.sp)
+                }
+                Spacer(Modifier.height(8.dp))
+                Box(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.10f))) {
+                    Box(
+                        Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(frac)
+                            .clip(RoundedCornerShape(50))
+                            .background(Brush.horizontalGradient(listOf(accent.copy(alpha = 0.6f), accent)))
+                    )
+                }
+            }
         }
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Уровень ${state.level}", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                Text("${state.tracksCount} ${tracksWord(state.tracksCount)}", color = Muted, fontSize = 13.sp)
-            }
-            Spacer(Modifier.height(8.dp))
-            Box(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.10f))) {
-                Box(
-                    Modifier
-                        .fillMaxHeight()
-                        .fillMaxWidth(frac)
-                        .clip(RoundedCornerShape(50))
-                        .background(Brush.horizontalGradient(listOf(accent.copy(alpha = 0.6f), accent)))
-                )
-            }
-            Spacer(Modifier.height(6.dp))
-            Text("${state.xp} / ${state.xpToNext} XP", color = Muted, fontSize = 11.sp)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StatChip("🎧", "${state.tracksCount}", tracksWord(state.tracksCount), accent, Modifier.weight(1f))
+            StatChip("💎", "${state.crystals}", "кристаллов", accent, Modifier.weight(1f))
+            StatChip("🔥", "${state.streakDays}", daysWord(state.streakDays), accent, Modifier.weight(1f))
         }
     }
 }
 
-// ───────────────────────────── настройки ─────────────────────────────
+@Composable
+private fun StatChip(icon: String, value: String, label: String, accent: Color, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        modifier
+            .clip(shape)
+            .background(Color.White.copy(alpha = 0.06f))
+            .border(1.dp, accent.copy(alpha = 0.22f), shape)
+            .padding(vertical = 10.dp, horizontal = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(icon, fontSize = 16.sp)
+        Text(value, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+        Text(label, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+// ───────────────────────────── быстрые разделы ─────────────────────────────
 
 @Composable
-private fun SettingsGroup(accent: Color, onOpen: (ProfileSection) -> Unit) {
-    val shape = RoundedCornerShape(24.dp)
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(CardBg.copy(alpha = 0.90f))
-            .border(1.dp, Hairline, shape)
-    ) {
+private fun SectionsCard(accent: Color, onOpen: (ProfileSection) -> Unit) {
+    Column(Modifier.fillMaxWidth().glassPanel(accent, RoundedCornerShape(24.dp))) {
         val items = ProfileSection.entries
         items.forEachIndexed { i, section ->
             Row(
                 Modifier
                     .fillMaxWidth()
                     .clickable { onOpen(section) }
-                    .padding(horizontal = 14.dp, vertical = 13.dp),
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
@@ -663,12 +856,102 @@ private fun SettingsGroup(accent: Color, onOpen: (ProfileSection) -> Unit) {
                     Icon(section.icon, null, tint = accent, modifier = Modifier.size(21.dp))
                 }
                 Spacer(Modifier.width(14.dp))
-                Text(section.title, color = Color.White, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                Column(Modifier.weight(1f)) {
+                    Text(section.title, color = Color.White, fontSize = 16.sp, maxLines = 1)
+                    Text(section.subtitle, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 Icon(Icons.Rounded.ChevronRight, null, tint = Muted, modifier = Modifier.size(22.dp))
             }
             if (i < items.lastIndex) {
                 Box(Modifier.fillMaxWidth().padding(start = 66.dp).height(1.dp).background(Hairline))
             }
+        }
+    }
+}
+
+// ───────────────────────────── компактная карточка аккаунта ─────────────────────────────
+
+@Composable
+private fun AccountCard(accent: Color, account: AccountUi, onSwitch: () -> Unit, onSignOut: () -> Unit) {
+    val danger = Color(0xFFFB7185)
+    val tierColor = when (account.tier) {
+        "APEX" -> accent
+        "CORE" -> Color(0xFF2EE6D0)
+        else -> Muted
+    }
+    Column(
+        Modifier.fillMaxWidth().glassPanel(accent, RoundedCornerShape(22.dp)).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(Icons.Rounded.AlternateEmail, null, tint = accent, modifier = Modifier.size(18.dp))
+            Text(
+                account.email ?: "Локальный профиль",
+                color = Color.White.copy(alpha = 0.88f),
+                fontSize = 13.sp,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (account.isRoot) StatusBadge("ROOT", Color(0xFFFFD23F))
+            StatusBadge(account.tier, tierColor)
+            if (account.tierNote.isNotBlank()) StatusBadge(account.tierNote, Muted, mono = false)
+            if (account.isBanned) StatusBadge("БАН", danger)
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AccountButton("Сменить аккаунт", accent, Modifier.weight(1f)) { onSwitch() }
+            AccountButton("Выйти", danger, Modifier.weight(0.8f), logout = true) { onSignOut() }
+        }
+    }
+}
+
+@Composable
+private fun StatusBadge(text: String, color: Color, mono: Boolean = true) {
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(50))
+            .background(color.copy(alpha = 0.16f))
+            .border(1.dp, color.copy(alpha = 0.45f), RoundedCornerShape(50))
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+    ) {
+        Text(
+            text,
+            color = color,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun AccountButton(text: String, color: Color, modifier: Modifier, logout: Boolean = false, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(12.dp)
+    Box(
+        modifier
+            .height(40.dp)
+            .clip(shape)
+            .background(color.copy(alpha = 0.16f))
+            .border(1.dp, color.copy(alpha = 0.42f), shape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon(
+                if (logout) Icons.AutoMirrored.Rounded.Logout else Icons.AutoMirrored.Rounded.Login,
+                contentDescription = null,
+                tint = color,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(text, color = color, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
         }
     }
 }

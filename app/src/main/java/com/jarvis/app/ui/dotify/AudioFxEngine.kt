@@ -27,7 +27,11 @@ data class SoundSettings(
     /** 0 — обычный, 1 — 8D, 2 — 16D */
     val space: Int = 0,
     /** 0..100 */
-    val reverb: Int = 0
+    val reverb: Int = 0,
+    /** Бас-буст 0..100. */
+    val bass: Int = 0,
+    /** Частота вращения 8D/16D в Гц (0.05..2). 0 — по режиму: 8D 0.16 Гц, 16D 0.38 Гц. */
+    val spin: Float = 0f
 ) {
     /** Активен ли хотя бы один нестандартный звуковой параметр. */
     val isActive: Boolean
@@ -35,6 +39,7 @@ data class SoundSettings(
             abs(pitch - 1.0f) > 0.001f ||
             space != 0 ||
             reverb > 0 ||
+            bass > 0 ||
             eq.any { it != 0 }
 
     /** Меняет скорость вместе с «ленточным» тоном — все пресеты и ползунок идут через эту функцию. */
@@ -49,6 +54,8 @@ data class SoundSettings(
         .put("eq", JSONArray(eq))
         .put("space", space)
         .put("reverb", reverb)
+        .put("bass", bass)
+        .put("spin", spin.toDouble())
 
     companion object {
         /** Тон следует за скоростью (эффект slowed / sped up): 0.85x → ~0.87, 1.2x → ~1.17. */
@@ -65,14 +72,16 @@ data class SoundSettings(
                 pitch = o.optDouble("pitch", pitchFor(sp).toDouble()).toFloat().coerceIn(0.5f, 2.0f),
                 eq = eq,
                 space = o.optInt("space", 0).coerceIn(0, 2),
-                reverb = o.optInt("reverb", 0).coerceIn(0, 100)
+                reverb = o.optInt("reverb", 0).coerceIn(0, 100),
+                bass = o.optInt("bass", 0).coerceIn(0, 100),
+                spin = o.optDouble("spin", 0.0).toFloat().let { if (it <= 0f) 0f else it.coerceIn(0.05f, 2f) }
             )
         }
     }
 }
 
 /**
- * Реальная обработка звука через Android AudioFX (Equalizer, EnvironmentalReverb, Virtualizer, LoudnessEnhancer, BassBoost).
+ * Реальная обработка звука внешних плееров через Android AudioFX (Equalizer, EnvironmentalReverb, Virtualizer, LoudnessEnhancer, BassBoost).
  * Плеер-источник (Spotify и т.п.) играет в своём процессе, поэтому сессии берём из широковещательных
  * ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION, которые плееры рассылают; плюс глобальный микс (сессия 0),
  * если не активен встроенный плеер.
@@ -337,8 +346,13 @@ object AudioFxEngine {
                 } catch (_: Exception) {}
                 try {
                     chain.bass?.let { b ->
-                        if (b.strengthSupported) b.setStrength(0)
-                        b.enabled = false
+                        if (s.bass > 0) {
+                            if (b.strengthSupported) b.setStrength((s.bass * 10).coerceIn(0, 1000).toShort())
+                            b.enabled = true
+                        } else {
+                            if (b.strengthSupported) b.setStrength(0)
+                            b.enabled = false
+                        }
                         worked = true
                     }
                 } catch (_: Exception) {}

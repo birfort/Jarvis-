@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.jarvis.app.cloud.Cloud
+import com.jarvis.app.v101.JarvisV101
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -72,6 +73,17 @@ class EditProfileViewModel(app: Application) : AndroidViewModel(app) {
     fun setNickFont(v: NickFont) = _draft.update { it.copy(nickFont = v) }
 
     fun setNickEffect(v: NickEffect) = _draft.update { it.copy(nickEffect = v) }
+
+    fun setFrameEffect(v: FrameEffect) = _draft.update { it.copy(frameEffect = v) }
+
+    /** Бейдж-титул рядом с ником («11:11»). Пусто — бейдж скрыт. */
+    fun setBadge(v: String) = _draft.update { it.copy(badge = v.take(12)) }
+
+    fun setPublic(v: Boolean) = _draft.update { it.copy(isPublic = v) }
+
+    fun setShowNowPlaying(v: Boolean) = _draft.update { it.copy(showNowPlaying = v) }
+
+    fun setAllowOrbits(v: Boolean) = _draft.update { it.copy(allowOrbitRequests = v) }
 
     /** Закрепляет трек в слоте витрины; тот же трек в другом слоте освобождается, чтобы не было дублей. */
     fun pinTrack(slot: Int, title: String, artist: String) = _draft.update { st ->
@@ -159,6 +171,14 @@ class EditProfileViewModel(app: Application) : AndroidViewModel(app) {
             }
             committed = true
             _saving.value = false
+            // приватность и профиль уходят в облако фоном: без сети экран не должен зависать на «Сохранение…»
+            if (JarvisV101.cloud.currentUser.value != null) {
+                viewModelScope.launch {
+                    runCatching {
+                        JarvisV101.cloud.updateProfile(d.name, d.bio, d.isPublic, d.allowOrbitRequests, d.showNowPlaying)
+                    }
+                }
+            }
             onDone()
         }
     }

@@ -1,5 +1,6 @@
 package com.jarvis.app.ui.profile
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -71,7 +72,15 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.rounded.Add
@@ -93,12 +102,20 @@ import com.jarvis.app.ui.dotify.rememberTrackArtwork
 import com.jarvis.app.v101.JarvisTrack
 import kotlinx.coroutines.flow.MutableStateFlow
 
-private val EditCard = Color(0xFF1B181F)
+private val EditCard = Color.White.copy(alpha = 0.06f)
+private val EditDialogBg = Color(0xFF1B181F)
 private val EditField = Color(0xFF241F29)
 private val EditMuted = Color(0xFF9A93A3)
 private val EditLine = Color.White.copy(alpha = 0.08f)
 
-/** Экран редактирования профиля: живое превью сверху, секции в скролле, «Готово» внизу. */
+/** Акцент редактируемого профиля: нужен glass-панелям секций, чтобы рамки следовали выбранному цвету. */
+private val LocalEditAccent = compositionLocalOf { Color(0xFFFF4FA3) }
+
+/**
+ * Полноэкранный редактор профиля. Рисуется на верхнем уровне корневого Box (поверх вкладок, мини-плеера и нижней панели),
+ * поэтому сам перехватывает касания и системную кнопку «назад». Сверху закреплены топ-бар и компактный Live Preview,
+ * ниже — LazyColumn со всеми настройками на всю оставшуюся высоту.
+ */
 @Composable
 fun EditProfileScreen(
     onClose: () -> Unit,
@@ -112,25 +129,46 @@ fun EditProfileScreen(
 
     val picker = rememberImagePicker(vm)
 
-    Column(modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        EditTopBar(onClose)
-        LivePreview(draft)
-        Spacer(Modifier.height(10.dp))
-        Column(
-            Modifier.weight(1f).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+    BackHandler(enabled = true) { onClose() }
+
+    CompositionLocalProvider(LocalEditAccent provides accent) {
+        Box(
+            modifier
+                .background(Brush.verticalGradient(listOf(Color(0xFF09080D), Color(0xFF120A19))))
+                // перехват касаний: экраны под редактором не должны реагировать на тапы
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
         ) {
-            ImagesSection(draft, onPick = picker, onClear = vm::clearImage)
-            ColorSection(draft.accentArgb, onPick = vm::setAccent)
-            HeaderStyleSection(draft, onPick = vm::setHeaderStyle)
-            NickFontSection(draft, onPick = vm::setNickFont)
-            NickEffectSection(draft, onPick = vm::setNickEffect)
-            FieldsSection(draft, vm)
-            ShowcaseSection(draft, onPin = vm::pinTrack, onUnpin = vm::unpinTrack)
-            LinksSection(draft.links, accent, onAdd = vm::addLink, onRemove = vm::removeLink)
-            Spacer(Modifier.height(4.dp))
+            ProfileBackdropImage(draft.backgroundUri, Modifier.matchParentSize())
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .background(Brush.verticalGradient(0f to accent.copy(alpha = 0.16f), 0.45f to Color.Transparent))
+            )
+            Column(Modifier.fillMaxSize().statusBarsPadding().imePadding()) {
+                EditTopBar(accent, saving, onClose) { vm.save { onSaved(); onClose() } }
+                CompactLivePreview(draft, Modifier.padding(horizontal = 16.dp))
+                Spacer(Modifier.height(10.dp))
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    item(key = "avatar") { ImagesSection("Аватар", draft, listOf(ImageSlot.AVATAR), onPick = picker, onClear = vm::clearImage) }
+                    item(key = "banner") { ImagesSection("Баннер и фон", draft, listOf(ImageSlot.BANNER, ImageSlot.BACKGROUND), onPick = picker, onClear = vm::clearImage) }
+                    item(key = "fields") { FieldsSection(draft, vm) }
+                    item(key = "cardStyle") { HeaderStyleSection(draft, onPick = vm::setHeaderStyle) }
+                    item(key = "nickColor") { ColorSection(draft.accentArgb, onPick = vm::setAccent) }
+                    item(key = "nickFont") { NickFontSection(draft, onPick = vm::setNickFont) }
+                    item(key = "nickEffect") { NickEffectSection(draft, onPick = vm::setNickEffect) }
+                    item(key = "frameEffect") { FrameEffectSection(draft, onPick = vm::setFrameEffect) }
+                    item(key = "badge") { BadgeSection(draft, vm) }
+                    item(key = "showcase") { ShowcaseSection(draft, onPin = vm::pinTrack, onUnpin = vm::unpinTrack) }
+                    item(key = "links") { LinksSection(draft.links, accent, onAdd = vm::addLink, onRemove = vm::removeLink) }
+                    item(key = "privacy") { PrivacySection(draft, vm) }
+                    item(key = "bottom") { Spacer(Modifier.navigationBarsPadding().height(4.dp)) }
+                }
+            }
         }
-        DoneButton(accent, saving) { vm.save { onSaved(); onClose() } }
     }
 }
 
@@ -148,45 +186,93 @@ private fun rememberImagePicker(vm: EditProfileViewModel): (ImageSlot) -> Unit {
     }
 }
 
+/** Закреплённый топ-бар: «← Редактирование профиля» и кнопка «Готово» (сохраняет и закрывает). */
 @Composable
-private fun EditTopBar(onClose: () -> Unit) {
-    Row(Modifier.fillMaxWidth().height(52.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun EditTopBar(accent: Color, saving: Boolean, onClose: () -> Unit, onDone: () -> Unit) {
+    val fg = if (accent.luminance() > 0.5f) Color(0xFF121015) else Color.White
+    Row(Modifier.fillMaxWidth().height(56.dp).padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onClose) {
             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Назад", tint = Color.White)
         }
-        Text("Редактирование профиля", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            "Редактирование профиля",
+            color = Color.White,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(Modifier.width(8.dp))
+        Box(
+            Modifier
+                .clip(RoundedCornerShape(50))
+                .background(accent.copy(alpha = if (saving) 0.55f else 1f))
+                .clickable(enabled = !saving, onClick = onDone)
+                .padding(horizontal = 18.dp, vertical = 9.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(if (saving) "Сохранение…" else "Готово", color = fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        }
     }
 }
 
 // ───────────────────────────── превью ─────────────────────────────
 
-/** Ужимает содержимое: измеряет его в ширину/scale и масштабирует слоем, высота резервируется по факту. */
-private fun Modifier.scaledContent(scale: Float): Modifier = layout { measurable, constraints ->
-    val w = (constraints.maxWidth / scale).toInt()
-    val p = measurable.measure(Constraints(minWidth = w, maxWidth = w, minHeight = 0, maxHeight = Constraints.Infinity))
-    layout((p.width * scale).toInt(), (p.height * scale).toInt()) {
-        p.placeWithLayer(0, 0) {
-            scaleX = scale
-            scaleY = scale
-            transformOrigin = TransformOrigin(0f, 0f)
-        }
-    }
-}
-
+/** Компактная карточка Live Preview фиксированной высоты: баннер, аватар с рамкой, ник со стилем, бейдж и @username. */
 @Composable
-private fun LivePreview(state: ProfileState) {
-    val shape = RoundedCornerShape(24.dp)
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(max = 300.dp)
-            .clip(shape)
-            .background(Color(0xFF121015))
-            .border(1.dp, EditLine, shape)
-    ) {
-        ProfileBackdropImage(state.backgroundUri, Modifier.matchParentSize())
-        Box(Modifier.verticalScroll(rememberScrollState()).padding(10.dp).scaledContent(0.66f)) {
-            ProfileCard(state = state, onEdit = {})
+private fun CompactLivePreview(state: ProfileState, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(22.dp)
+    val accent = state.accent
+    val banner by rememberRemoteBitmap(state.bannerUri, 900)
+    Box(modifier.fillMaxWidth().height(118.dp).glassPanel(accent, shape)) {
+        Box(
+            Modifier
+                .matchParentSize()
+                .background(Brush.linearGradient(listOf(accent.copy(alpha = 0.55f), Color(0xFF2A1730), Color(0xFF121015))))
+        )
+        val b = banner
+        if (b != null) {
+            val img = remember(b) { b.asImageBitmap() }
+            Image(img, null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
+        }
+        Box(
+            Modifier
+                .matchParentSize()
+                .background(Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.12f), 1f to Color.Black.copy(alpha = 0.78f)))
+        )
+        Text(
+            "● LIVE",
+            color = accent,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 1.sp,
+            modifier = Modifier.align(Alignment.TopEnd).padding(10.dp)
+        )
+        Row(
+            Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Avatar(state, 68.dp)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NickText(
+                        text = nickOrPlaceholder(state),
+                        font = state.nickFont,
+                        effect = state.nickEffect,
+                        accent = accent,
+                        size = 22.sp,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (state.badge.isNotBlank()) TagPill(state.badge, accent)
+                }
+                val idPart = if (state.publicId.isNotBlank()) "  ·  #${state.publicId}" else ""
+                Text("@${state.username}$idPart", color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (state.status.isNotBlank()) {
+                    Text(state.status, color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
         }
     }
 }
@@ -197,24 +283,28 @@ private fun LivePreview(state: ProfileState) {
 private fun SectionCard(title: String, content: @Composable () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(title.uppercase(), color = EditMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp, modifier = Modifier.padding(start = 4.dp))
-        val shape = RoundedCornerShape(22.dp)
-        Column(
-            Modifier.fillMaxWidth().clip(shape).background(EditCard).border(1.dp, EditLine, shape)
-        ) { content() }
+        Column(Modifier.fillMaxWidth().glassPanel(LocalEditAccent.current, RoundedCornerShape(22.dp))) { content() }
     }
 }
 
+private fun imageUriOf(state: ProfileState, slot: ImageSlot): String? = when (slot) {
+    ImageSlot.AVATAR -> state.avatarUri
+    ImageSlot.BANNER -> state.bannerUri
+    ImageSlot.BACKGROUND -> state.backgroundUri
+}
+
+private fun imageIconOf(slot: ImageSlot): ImageVector = when (slot) {
+    ImageSlot.AVATAR -> Icons.Rounded.Person
+    ImageSlot.BANNER -> Icons.Rounded.Image
+    ImageSlot.BACKGROUND -> Icons.Rounded.Wallpaper
+}
+
 @Composable
-private fun ImagesSection(state: ProfileState, onPick: (ImageSlot) -> Unit, onClear: (ImageSlot) -> Unit) {
-    SectionCard("Изображения") {
-        val rows = listOf(
-            Triple(ImageSlot.AVATAR, Icons.Rounded.Person, state.avatarUri),
-            Triple(ImageSlot.BANNER, Icons.Rounded.Image, state.bannerUri),
-            Triple(ImageSlot.BACKGROUND, Icons.Rounded.Wallpaper, state.backgroundUri)
-        )
-        rows.forEachIndexed { i, (slot, icon, uri) ->
-            ImageRow(slot.title, icon, uri != null, state.accent, onClick = { onPick(slot) }, onClear = { onClear(slot) })
-            if (i < rows.lastIndex) Box(Modifier.fillMaxWidth().padding(start = 60.dp).height(1.dp).background(EditLine))
+private fun ImagesSection(title: String, state: ProfileState, slots: List<ImageSlot>, onPick: (ImageSlot) -> Unit, onClear: (ImageSlot) -> Unit) {
+    SectionCard(title) {
+        slots.forEachIndexed { i, slot ->
+            ImageRow(slot.title, imageIconOf(slot), imageUriOf(state, slot) != null, state.accent, onClick = { onPick(slot) }, onClear = { onClear(slot) })
+            if (i < slots.lastIndex) Box(Modifier.fillMaxWidth().padding(start = 60.dp).height(1.dp).background(EditLine))
         }
     }
 }
@@ -246,7 +336,7 @@ private fun ImageRow(title: String, icon: ImageVector, isSet: Boolean, accent: C
 
 @Composable
 private fun ColorSection(current: Long, onPick: (Long?) -> Unit) {
-    SectionCard("Цвет профиля") {
+    SectionCard("Цвет ника и профиля") {
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 14.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -426,7 +516,7 @@ private fun LinkDialog(
     var url by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = EditCard,
+        containerColor = EditDialogBg,
         title = { Text(if (presetTitle.isBlank()) "Своя ссылка" else "Ссылка: $presetTitle", color = Color.White, fontSize = 18.sp) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -442,26 +532,6 @@ private fun LinkDialog(
         dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена", color = EditMuted) } }
     )
 }
-
-// ───────────────────────────── «Готово» ─────────────────────────────
-
-@Composable
-private fun DoneButton(accent: Color, saving: Boolean, onClick: () -> Unit) {
-    val fg = if (accent.luminance() > 0.5f) Color(0xFF121015) else Color.White
-    Box(
-        Modifier
-            .padding(vertical = 10.dp)
-            .fillMaxWidth()
-            .height(54.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(accent.copy(alpha = if (saving) 0.6f else 1f))
-            .clickable(enabled = !saving, onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(if (saving) "Сохранение…" else "Готово", color = fg, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-    }
-}
-
 
 // ───────────────────────────── карточки выбора (вид шапки / шрифт / эффект) ─────────────────────────────
 
@@ -509,7 +579,7 @@ private fun OptionRow(content: @Composable () -> Unit) {
 
 @Composable
 private fun HeaderStyleSection(state: ProfileState, onPick: (HeaderStyle) -> Unit) {
-    SectionCard("Вид шапки") {
+    SectionCard("Стиль карточки") {
         OptionRow {
             HeaderStyle.entries.forEach { style ->
                 OptionCard(style.label, state.headerStyle == style, state.accent, 112.dp, { onPick(style) }) {
@@ -588,7 +658,7 @@ private fun nickOrPlaceholder(state: ProfileState) = state.name.ifBlank { "Ни�
 
 @Composable
 private fun NickFontSection(state: ProfileState, onPick: (NickFont) -> Unit) {
-    SectionCard("Шрифт") {
+    SectionCard("Шрифт ника") {
         OptionRow {
             NickFont.entries.forEach { font ->
                 OptionCard(font.label, state.nickFont == font, state.accent, 124.dp, { onPick(font) }) {
@@ -607,7 +677,7 @@ private fun NickFontSection(state: ProfileState, onPick: (NickFont) -> Unit) {
 
 @Composable
 private fun NickEffectSection(state: ProfileState, onPick: (NickEffect) -> Unit) {
-    SectionCard("Эффект") {
+    SectionCard("Эффект ника") {
         OptionRow {
             NickEffect.entries.forEach { effect ->
                 OptionCard(effect.label, state.nickEffect == effect, state.accent, 124.dp, { onPick(effect) }) {
@@ -621,6 +691,77 @@ private fun NickEffectSection(state: ProfileState, onPick: (NickEffect) -> Unit)
                 }
             }
         }
+    }
+}
+
+// ───────────────────────────── эффекты рамки ─────────────────────────────
+
+@Composable
+private fun FrameEffectSection(state: ProfileState, onPick: (FrameEffect) -> Unit) {
+    SectionCard("Эффекты рамки") {
+        OptionRow {
+            FrameEffect.entries.forEach { fx ->
+                OptionCard(fx.label, state.frameEffect == fx, state.accent, 104.dp, { onPick(fx) }) {
+                    Avatar(state.copy(frameEffect = fx), 46.dp)
+                }
+            }
+        }
+    }
+}
+
+// ───────────────────────────── бейдж ─────────────────────────────
+
+private val BadgePresets = listOf("11:11", "ROOT", "APEX", "NEW")
+
+@Composable
+private fun BadgeSection(state: ProfileState, vm: EditProfileViewModel) {
+    SectionCard("Бейдж-титул") {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            DarkField(state.badge, vm::setBadge, Icons.Rounded.Info, "Текст бейджа, например 11:11", state.accent, capitalization = KeyboardCapitalization.None)
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                BadgePresets.forEach { preset -> AddButton(preset, state.accent) { vm.setBadge(preset) } }
+                AddButton("Скрыть", state.accent) { vm.setBadge("") }
+            }
+        }
+    }
+}
+
+// ───────────────────────────── приватность ─────────────────────────────
+
+@Composable
+private fun PrivacySection(state: ProfileState, vm: EditProfileViewModel) {
+    SectionCard("Приватность") {
+        PrivacyRow("Публичный профиль", "Виден другим пользователям", state.isPublic, state.accent, vm::setPublic)
+        Box(Modifier.fillMaxWidth().padding(start = 14.dp).height(1.dp).background(EditLine))
+        PrivacyRow("Показывать текущий трек друзьям", "Друзья видят, что ты слушаешь", state.showNowPlaying, state.accent, vm::setShowNowPlaying)
+        Box(Modifier.fillMaxWidth().padding(start = 14.dp).height(1.dp).background(EditLine))
+        PrivacyRow("Принимать заявки в Орбиты", "Другие могут отправлять запросы", state.allowOrbitRequests, state.accent, vm::setAllowOrbits)
+    }
+}
+
+@Composable
+private fun PrivacyRow(title: String, subtitle: String, checked: Boolean, accent: Color, onChange: (Boolean) -> Unit) {
+    val onAccent = if (accent.luminance() > 0.5f) Color(0xFF121015) else Color.White
+    Row(
+        Modifier.fillMaxWidth().clickable { onChange(!checked) }.padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = Color.White, fontSize = 16.sp)
+            Text(subtitle, color = EditMuted, fontSize = 12.sp)
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = onAccent,
+                checkedTrackColor = accent,
+                uncheckedThumbColor = Color.White.copy(alpha = 0.8f),
+                uncheckedTrackColor = Color.White.copy(alpha = 0.12f),
+                uncheckedBorderColor = Color.White.copy(alpha = 0.25f)
+            )
+        )
     }
 }
 

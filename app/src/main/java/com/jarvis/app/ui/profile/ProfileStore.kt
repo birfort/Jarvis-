@@ -6,6 +6,7 @@ import com.jarvis.app.cloud.CloudBridge
 import com.jarvis.app.cloud.Profile
 import com.jarvis.app.cloud.Schema
 import com.jarvis.app.ui.dotify.FameCipherEngine
+import com.jarvis.app.v101.JarvisV101
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -65,6 +66,9 @@ object ProfileStore {
         }
     }
 
+    private fun loadFrameEffect(sp: SharedPreferences): FrameEffect =
+        sp.getString("frame_effect_v1", null)?.let { n -> FrameEffect.entries.firstOrNull { it.name == n } } ?: FrameEffect.NEON
+
     /** Закреплённые треки витрины, уже приведённые к SHOWCASE_SLOTS слотам. */
     fun loadShowcase(ctx: Context): List<ShowcaseSlot> = parseShowcase(p(ctx).getString("showcase", "[]").orEmpty())
 
@@ -78,6 +82,9 @@ object ProfileStore {
         val level = (me?.level ?: 1L).toInt().coerceAtLeast(1)
         val tracks = maxOf((me?.tracksListened ?: 0L).toInt(), FameCipherEngine.getTotalPlays(ctx))
         val defaults = ProfileState()
+        // приватность: облачное значение (v10.1) главнее локальной копии
+        val cloudV101 = runCatching { JarvisV101.cloud.currentUser.value }.getOrNull()
+        val gems = (me?.crystals ?: FameCipherEngine.getGems(ctx).toLong()).toInt()
         return ProfileState(
             name = cleanName,
             username = sp.getString("username", null)?.takeIf { it.isNotBlank() } ?: slug(cleanName),
@@ -95,10 +102,16 @@ object ProfileStore {
             nickEffect = loadEffect(sp),
             links = parseLinks(sp.getString("links", "[]").orEmpty()),
             showcase = parseShowcase(sp.getString("showcase", "[]").orEmpty()),
+            frameEffect = loadFrameEffect(sp),
+            isPublic = cloudV101?.isPublic ?: sp.getBoolean("priv_public", true),
+            showNowPlaying = cloudV101?.showNowPlaying ?: sp.getBoolean("priv_now_playing", true),
+            allowOrbitRequests = cloudV101?.allowOrbitRequests ?: sp.getBoolean("priv_orbits", true),
             level = level,
             xp = (me?.xp ?: 0L).toInt().coerceAtLeast(0),
             xpToNext = level * 500,
-            tracksCount = tracks
+            tracksCount = tracks,
+            crystals = gems,
+            streakDays = (me?.streakDays ?: 0L).toInt()
         )
     }
 
@@ -117,6 +130,10 @@ object ProfileStore {
             .putString("header_v3", s.headerStyle.name)
             .putString("nick_font_v3", s.nickFont.name)
             .putString("nick_effect_v3", s.nickEffect.name)
+            .putString("frame_effect_v1", s.frameEffect.name)
+            .putBoolean("priv_public", s.isPublic)
+            .putBoolean("priv_now_playing", s.showNowPlaying)
+            .putBoolean("priv_orbits", s.allowOrbitRequests)
             .putString("links", linksJson(s.links))
             .putString("showcase", showcaseJson(s.showcase))
             .apply()

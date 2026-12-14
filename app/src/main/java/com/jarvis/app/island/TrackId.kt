@@ -84,14 +84,8 @@ object TrackId {
                     body = (if (album.isNotBlank()) "Альбом: $album\n" else "") + "Источник: $via"
                     ttlMs = 25_000L
                     actions = listOf(
-                        IslandAction("Открыть", Tone.ACCENT) {
-                            val url = link.ifBlank {
-                                "https://www.google.com/search?q=" + URLEncoder.encode("$a $t", "UTF-8")
-                            }
-                            try {
-                                app.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                            } catch (_: Exception) {
-                            }
+                        IslandAction("Играть", Tone.ACCENT) {
+                            com.jarvis.app.player.JarvisAudioPlayer.playByQuery(app, a, t)
                         },
                         IslandAction("Текст", Tone.NEUTRAL, dismissAfter = false) { lyrics(app, a, t) }
                     )

@@ -15,13 +15,15 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Sync
@@ -52,6 +54,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -61,8 +64,8 @@ import kotlin.math.roundToInt
 
 private val SheetBg = Color(0xFF121A15)
 private val DarkText = Color(0xFF0E1410)
-private const val OFFSET_RANGE_MS = 5000L
-private const val OFFSET_STEP_MS = 50L
+private const val OFFSET_RANGE_MS = LyricsPrefs.OFFSET_LIMIT_MS // ±500 мс
+private const val OFFSET_STEP_MS = 10L
 
 private fun formatOffset(ms: Long): String = when {
     ms > 0 -> "+$ms мс"
@@ -94,6 +97,10 @@ fun DotifyLyricsControlSheet(
     val fontStep by prefs.fontSizeStep.collectAsState()
     val alignStyle by prefs.alignStyle.collectAsState()
     val animStyle by prefs.animStyle.collectAsState()
+    val glowStyle by prefs.glowStyle.collectAsState()
+    val fontStyle by prefs.fontStyle.collectAsState()
+    val textAlign by prefs.textAlign.collectAsState()
+    val inactiveAlpha by prefs.inactiveAlpha.collectAsState()
     var styleExpanded by remember { mutableStateOf(false) }
     val ff = family ?: FontFamily.Default
 
@@ -115,6 +122,7 @@ fun DotifyLyricsControlSheet(
         Column(
             Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -134,9 +142,11 @@ fun DotifyLyricsControlSheet(
                 label = "Размер",
                 valueText = LyricsPrefs.FONT_LABELS[fontStep],
                 fillStart = 0f,
-                fillEnd = (fontStep + 1) / 5f,
+                fillEnd = (fontStep + 1) / LyricsPrefs.FONT_LABELS.size.toFloat(),
                 family = ff,
-                onFraction = { f -> prefs.setFontSizeStep((f * 5f).toInt().coerceIn(0, 4)) }
+                onFraction = { f ->
+                    prefs.setFontSizeStep((f * LyricsPrefs.FONT_LABELS.size).toInt().coerceIn(0, LyricsPrefs.FONT_LABELS.lastIndex))
+                }
             )
 
             // Блок 3 — стиль и анимация
@@ -154,7 +164,7 @@ fun DotifyLyricsControlSheet(
                     Column(Modifier.weight(1f)) {
                         Text("Стиль и анимация", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, fontFamily = ff)
                         Text(
-                            "${LyricsPrefs.ALIGN_LABELS[alignStyle]}, ${LyricsPrefs.ANIM_LABELS[animStyle]}",
+                            "${LyricsPrefs.ALIGN_LABELS[alignStyle]}, ${LyricsPrefs.ANIM_LABELS[animStyle]}, ${LyricsPrefs.GLOW_LABELS[glowStyle].substringBefore(' ')}",
                             color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp, fontFamily = ff
                         )
                     }
@@ -167,8 +177,16 @@ fun DotifyLyricsControlSheet(
                 }
                 AnimatedVisibility(visible = styleExpanded) {
                     Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SectionCaption("Анимация строки", ff)
                         OptionRow(LyricsPrefs.ALIGN_LABELS, alignStyle, ff) { prefs.setAlignStyle(it) }
+                        SectionCaption("Скорость анимации", ff)
                         OptionRow(LyricsPrefs.ANIM_LABELS, animStyle, ff) { prefs.setAnimStyle(it) }
+                        SectionCaption("Свечение текста", ff)
+                        OptionRow(LyricsPrefs.GLOW_LABELS, glowStyle, ff) { prefs.setGlowStyle(it) }
+                        SectionCaption("Шрифт текста", ff)
+                        OptionRow(LyricsPrefs.FONT_STYLE_LABELS, fontStyle, ff, perRow = 2) { prefs.setFontStyle(it) }
+                        SectionCaption("Выравнивание", ff)
+                        OptionRow(LyricsPrefs.TEXT_ALIGN_LABELS, textAlign, ff) { prefs.setTextAlign(it) }
                     }
                 }
             }
@@ -191,6 +209,21 @@ fun DotifyLyricsControlSheet(
                     commit(snapped.coerceIn(-OFFSET_RANGE_MS, OFFSET_RANGE_MS))
                 },
                 onDoubleTap = { commit(0L) }
+            )
+
+            // Блок 4б — контраст неактивных строк (прозрачность фонового текста 20%..70%)
+            val alphaSpan = LyricsPrefs.INACTIVE_MAX - LyricsPrefs.INACTIVE_MIN
+            CapsuleSlider(
+                label = "Контраст неактивных строк",
+                valueText = "${(inactiveAlpha * 100f).roundToInt()}%",
+                fillStart = 0f,
+                fillEnd = ((inactiveAlpha - LyricsPrefs.INACTIVE_MIN) / alphaSpan).coerceIn(0f, 1f),
+                family = ff,
+                onFraction = { f ->
+                    val raw = LyricsPrefs.INACTIVE_MIN + f * alphaSpan
+                    prefs.setInactiveAlpha((raw * 20f).roundToInt() / 20f) // шаг 5%
+                },
+                onDoubleTap = { prefs.setInactiveAlpha(0.34f) }
             )
 
             val isCore = tier.atLeast(Tier.CORE)
@@ -267,28 +300,61 @@ private fun TierBadge(text: String, family: FontFamily) {
 }
 
 @Composable
-private fun ModePill(text: String, active: Boolean, family: FontFamily, modifier: Modifier, onClick: () -> Unit) {
+private fun ModePill(
+    text: String,
+    active: Boolean,
+    family: FontFamily,
+    modifier: Modifier,
+    fontSize: Int = 15,
+    onClick: () -> Unit
+) {
     Box(
         modifier
-            .height(44.dp)
+            .heightIn(min = 44.dp)
             .clip(RoundedCornerShape(22.dp))
             .background(if (active) Color.White else Color.White.copy(alpha = 0.08f))
-            .clickable(onClick = onClick),
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text,
             color = if (active) DarkText else Color.White,
-            fontSize = 15.sp, fontWeight = FontWeight.SemiBold, fontFamily = family
+            fontSize = fontSize.sp, fontWeight = FontWeight.SemiBold, fontFamily = family,
+            textAlign = TextAlign.Center, maxLines = 2
         )
     }
 }
 
 @Composable
-private fun OptionRow(options: List<String>, selected: Int, family: FontFamily, onSelect: (Int) -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        options.forEachIndexed { i, label ->
-            ModePill(label, selected == i, family, Modifier.weight(1f)) { onSelect(i) }
+private fun SectionCaption(text: String, family: FontFamily) {
+    Text(
+        text,
+        color = Color.White.copy(alpha = 0.6f),
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Medium,
+        fontFamily = family,
+        modifier = Modifier.padding(start = 6.dp, top = 4.dp)
+    )
+}
+
+@Composable
+private fun OptionRow(
+    options: List<String>,
+    selected: Int,
+    family: FontFamily,
+    perRow: Int = options.size,
+    onSelect: (Int) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        options.indices.chunked(perRow.coerceAtLeast(1)).forEach { rowIdx ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                rowIdx.forEach { i ->
+                    ModePill(options[i], selected == i, family, Modifier.weight(1f), fontSize = 13) { onSelect(i) }
+                }
+                // добиваем неполный ряд, чтобы кнопки были одной ширины
+                repeat(perRow - rowIdx.size) { Spacer(Modifier.weight(1f)) }
+            }
         }
     }
 }

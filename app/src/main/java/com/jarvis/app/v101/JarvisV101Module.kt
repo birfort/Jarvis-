@@ -1,8 +1,10 @@
 package com.jarvis.app.v101
 
 import android.content.Context
+import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
+import android.media.audiofx.PresetReverb
 import android.media.audiofx.Virtualizer
 import android.net.Uri
 import androidx.compose.animation.animateColorAsState
@@ -51,6 +53,7 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import com.jarvis.app.player.JarvisAudioPlayer
 import java.nio.ByteBuffer
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.Auth
@@ -72,6 +75,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.ln
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -88,7 +92,7 @@ import kotlin.math.sin
 // ============================================================================
 
 object JarvisAppMeta {
-    const val VERSION_NAME = "10.5.0"
+    const val VERSION_NAME = "10.6.0"
     const val VERSION_CODE = 11
     const val GITHUB_REPO = "birfort/Jarvis-"
 
@@ -560,15 +564,21 @@ data class AudioFxState(
     val eqPreset: String = "Нейтральный",
     val bands: List<Float> = listOf(0f, 0f, 0f, 0f, 0f, 0f),
     val spaceMode: SpaceMode = SpaceMode.NORMAL,
-    val reverbPercent: Float = 0.0f
+    val reverbPercent: Float = 0.0f,
+    /** Бас-буст 0..1. */
+    val bassPercent: Float = 0.0f,
+    /** Частота вращения 8D/16D в Гц; 0 — по режиму (8D 0.16 Гц, 16D 0.38 Гц). */
+    val spinHz: Float = 0.0f,
+    /** Точный тон из шторки звука (SoundSettings.pitch); null — тон считается по режиму скорости. */
+    val pitchOverride: Float? = null
 ) {
     /** Скорость, которую реально получает ExoPlayer. */
     val effectiveSpeed: Float
         get() = if (speedMode == SpeedMode.CUSTOM) customSpeed else speedMode.speed
 
-    /** Тон: у пресетов фиксированный, у «Своей» скорости — «ленточный» (тон следует за скоростью). */
+    /** Тон: из шторки звука как есть; у пресетов фиксированный, у «Своей» скорости — «ленточный» (тон следует за скоростью). */
     val effectivePitch: Float
-        get() = if (speedMode == SpeedMode.CUSTOM) {
+        get() = pitchOverride ?: if (speedMode == SpeedMode.CUSTOM) {
             com.jarvis.app.ui.dotify.SoundSettings.pitchFor(customSpeed)
         } else speedMode.pitch
 
@@ -577,6 +587,7 @@ data class AudioFxState(
         get() = kotlin.math.abs(effectiveSpeed - 1.0f) > 0.001f ||
             spaceMode != SpaceMode.NORMAL ||
             reverbPercent > 0.01f ||
+            bassPercent > 0.01f ||
             bands.any { kotlin.math.abs(it) > 0.001f }
 }
 
@@ -600,6 +611,7 @@ class StereoPanAudioProcessor : BaseAudioProcessor() {
     @Volatile private var targetMode: Int = 0
     @Volatile private var speedFactor: Float = 1f
     @Volatile private var reverbMix: Float = 0f
+    @Volatile private var rotationHz: Float = 0f
 
     private var sampleRate = 44100
     private var inChannels = 2
@@ -631,6 +643,14 @@ class StereoPanAudioProcessor : BaseAudioProcessor() {
     fun setReverbMix(mix: Float) {
         reverbMix = mix.coerceIn(0f, 1f)
     }
+
+    /** Частота вращения звука в Гц (0.05..2). 0 — брать по режиму: 8D 0.16 Гц, 16D 0.38 Гц. */
+    fun setRotationHz(hz: Float) {
+        rotationHz = if (hz <= 0f) 0f else hz.coerceIn(0.05f, 2f)
+    }
+
+    /** true, если процессор настроен на текущий формат и реально обрабатывает звук (не пропускает его мимо). */
+    fun isProcessing(): Boolean = isActive()
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         val enc = inputAudioFormat.encoding
@@ -675,8 +695,11 @@ class StereoPanAudioProcessor : BaseAudioProcessor() {
         val out = replaceOutputBuffer(frames * bytesPerSample * 2)
 
         val mode = targetMode
-        val freq = if (mode == 2) 0.38 else 0.16
-        val phaseInc = 2.0 * PI * freq * speedFactor / sampleRate
+        val freq = if (rotationHz > 0f) rotationHz.toDouble() else if (mode == 2) 0.38 else 0.16
+        // Процессор стоит ДО Sonic, а Sonic ускоряет/замедляет поток: за секунду реального времени он потребляет
+        // speed секунд источника. Чтобы вращение шло с заданной частотой в реальном времени, фазу на отсчёт источника
+        // нужно делить на скорость (раньше умножали: при 1.2x вращение было 1.44x, при 0.85x — 0.72x).
+        val phaseInc = 2.0 * PI * freq / (sampleRate * speedFactor.toDouble())
         val depthTarget = if (mode == 0) 0f else 1f
         val depthStep = 1f / (sampleRate * 0.25f)
         val mixTarget = reverbMix
@@ -835,6 +858,23 @@ class JarvisRenderersFactory(
         .build()
 }
 
+/**
+ * Движок эффектов встроенного плеера.
+ *
+ * Привязывается к живой аудиосессии ExoPlayer: одна подписка на Player.Listener.onAudioSessionIdChanged,
+ * при каждой смене сессии (и при audioSessionId != C.AUDIO_SESSION_ID_UNSET) Equalizer, BassBoost, PresetReverb,
+ * Virtualizer и LoudnessEnhancer пересоздаются на новой сессии и получают текущие настройки заново.
+ * Каждый эффект создаётся и настраивается в своём try/catch: устройство без BassBoost или PresetReverb не ломает остальные.
+ *
+ * Что за что отвечает:
+ *  - скорость и тон: PlaybackParameters(speed, pitch);
+ *  - 8D/16D: StereoPanAudioProcessor в цепочке DefaultAudioSink (вращение L/R по синусоиде);
+ *  - реверб: Freeverb в том же процессоре; системный PresetReverb включается только как запасной вариант,
+ *    когда процессор не может обработать формат (например, многоканальный звук);
+ *  - эквалайзер: 6 полос интерфейса раскладываются по реальным полосам устройства по частоте;
+ *  - бас: BassBoost, а если его нет — подъём нижних полос эквалайзера.
+ */
+@androidx.annotation.OptIn(UnstableApi::class)
 class AudioFxEngine(context: Context) {
     private val prefs = context.getSharedPreferences("jarvis_audio_fx_v10", Context.MODE_PRIVATE)
 
@@ -844,30 +884,36 @@ class AudioFxEngine(context: Context) {
     private var player: ExoPlayer? = null
     private var pan: StereoPanAudioProcessor? = null
     private var equalizer: Equalizer? = null
+    private var bassBoost: BassBoost? = null
+    private var presetReverb: PresetReverb? = null
     private var virtualizer: Virtualizer? = null
     private var loudness: LoudnessEnhancer? = null
+    private var boundSessionId = C.AUDIO_SESSION_ID_UNSET
     private var playerListener: Player.Listener? = null
     private var lastExternal: com.jarvis.app.ui.dotify.SoundSettings? = null
 
     /** Подключает процессор панорамы (он же стоит в DefaultRenderersFactory плеера). */
     fun bindPanProcessor(processor: StereoPanAudioProcessor) {
         pan = processor
-        processor.setMode(modeIndex(_state.value.spaceMode))
-        processor.setPlaybackSpeed(_state.value.effectiveSpeed)
+        val s = _state.value
+        processor.setMode(modeIndex(s.spaceMode))
+        processor.setPlaybackSpeed(s.effectiveSpeed)
+        processor.setReverbMix(s.reverbPercent)
+        processor.setRotationHz(s.spinHz)
     }
 
+    /**
+     * Подписывается на аудиосессию плеера. Безопасно вызывать повторно: старая подписка снимается,
+     * эффекты не дублируются.
+     */
     fun attachToPlayer(exoPlayer: ExoPlayer) {
-        val old = player
-        val oldListener = playerListener
-        if (old != null && oldListener != null) runCatching { old.removeListener(oldListener) }
+        detachListener()
         player = exoPlayer
-        val sessionId = exoPlayer.audioSessionId
-        // системные эффекты встроенного плеера ведёт только этот движок: внешний движок свою сессию пропускает
-        com.jarvis.app.ui.dotify.AudioFxEngine.ignoredSessionId = sessionId
-        lastExternal = null
-        if (sessionId != 0) initHardwareEffects(sessionId)
-
         val listener = object : Player.Listener {
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                if (player === exoPlayer) bindSession(audioSessionId)
+            }
+
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 applySpeed(_state.value, force = true)
             }
@@ -875,38 +921,52 @@ class AudioFxEngine(context: Context) {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING) {
                     applySpeed(_state.value, force = true)
+                    // к этому моменту аудиосинк уже настроен: становится известно, работает ли DSP-процессор
+                    applyReverb(_state.value)
                 }
-            }
-
-            override fun onAudioSessionIdChanged(audioSessionId: Int) {
-                if (audioSessionId == 0 || player !== exoPlayer) return
-                com.jarvis.app.ui.dotify.AudioFxEngine.ignoredSessionId = audioSessionId
-                initHardwareEffects(audioSessionId)
-                applyEqualizerBands(_state.value.bands)
-                applySpace(_state.value.spaceMode)
-                com.jarvis.app.ui.dotify.AudioFxEngine.apply(com.jarvis.app.ui.dotify.AudioFxEngine.settings())
             }
         }
         playerListener = listener
         exoPlayer.addListener(listener)
-
+        // сессия ExoPlayer известна сразу после создания; если ещё нет, её принесёт onAudioSessionIdChanged
+        bindSession(exoPlayer.audioSessionId)
         applyAll(_state.value)
-        // пересобираем цепочки внешнего движка: сессия встроенного плеера из них исключается
-        com.jarvis.app.ui.dotify.AudioFxEngine.apply(com.jarvis.app.ui.dotify.AudioFxEngine.settings())
     }
 
-    private fun initHardwareEffects(audioSessionId: Int) {
+    private fun detachListener() {
+        val p = player
+        val l = playerListener
+        if (p != null && l != null) runCatching { p.removeListener(l) }
+        playerListener = null
+    }
+
+    /** Привязывает эффекты строго к живой аудиосессии. UNSET — сессии нет: эффекты освобождаются. */
+    private fun bindSession(sessionId: Int) {
+        if (sessionId == C.AUDIO_SESSION_ID_UNSET) {
+            releaseEffects()
+            boundSessionId = C.AUDIO_SESSION_ID_UNSET
+            return
+        }
+        if (sessionId == boundSessionId && equalizer != null) return
         releaseEffects()
-        runCatching { equalizer = Equalizer(0, audioSessionId).apply { enabled = true } }
-        runCatching { virtualizer = Virtualizer(0, audioSessionId).apply { enabled = false } }
-        runCatching { loudness = LoudnessEnhancer(audioSessionId).apply { enabled = false } }
+        boundSessionId = sessionId
+        // системные эффекты этой сессии ведёт только этот движок: внешний движок свою цепочку для неё пропускает
+        com.jarvis.app.ui.dotify.AudioFxEngine.ignoredSessionId = sessionId
+        equalizer = try { Equalizer(0, sessionId) } catch (_: Exception) { null }
+        bassBoost = try { BassBoost(0, sessionId) } catch (_: Exception) { null }
+        presetReverb = try { PresetReverb(0, sessionId) } catch (_: Exception) { null }
+        virtualizer = try { Virtualizer(0, sessionId) } catch (_: Exception) { null }
+        loudness = try { LoudnessEnhancer(sessionId) } catch (_: Exception) { null }
+        applyEffects(_state.value)
+        // пересобираем цепочки внешнего движка: сессия встроенного плеера из них исключается
+        com.jarvis.app.ui.dotify.AudioFxEngine.apply(com.jarvis.app.ui.dotify.AudioFxEngine.settings())
     }
 
     // ── интеграция с шторкой звука Dotify (SoundSettings) ──
 
     /**
-     * Применяет параметры из общей шторки звука (скорость, тон, 6-полосный EQ, 8D/16D, реверб)
-     * к встроенному плееру. Вызывается из JarvisBuiltInPlayer при каждом изменении SoundSettings.
+     * Применяет параметры из общей шторки звука (скорость, тон, 6-полосный EQ, бас, 8D/16D, скорость вращения, реверб)
+     * к встроенному плееру. Вызывается из JarvisAudioPlayer при каждом изменении SoundSettings.
      */
     fun applyExternalSettings(s: com.jarvis.app.ui.dotify.SoundSettings) {
         if (lastExternal == s) return
@@ -930,7 +990,10 @@ class AudioFxEngine(context: Context) {
                 eqPreset = if (bands.all { b -> b == 0f }) "Нейтральный" else "Свой",
                 bands = bands,
                 spaceMode = space,
-                reverbPercent = (s.reverb / 100f).coerceIn(0f, 1f)
+                reverbPercent = (s.reverb / 100f).coerceIn(0f, 1f),
+                bassPercent = (s.bass / 100f).coerceIn(0f, 1f),
+                spinHz = s.spin,
+                pitchOverride = s.pitch
             )
         }
         applyAll(_state.value)
@@ -943,7 +1006,9 @@ class AudioFxEngine(context: Context) {
             pitch = st.effectivePitch,
             eq = st.bands.map { (it * 12f).roundToInt().coerceIn(-12, 12) },
             space = modeIndex(st.spaceMode),
-            reverb = (st.reverbPercent * 100f).roundToInt().coerceIn(0, 100)
+            reverb = (st.reverbPercent * 100f).roundToInt().coerceIn(0, 100),
+            bass = (st.bassPercent * 100f).roundToInt().coerceIn(0, 100),
+            spin = st.spinHz
         )
         lastExternal = ss
         com.jarvis.app.ui.dotify.AudioFxEngine.apply(ss)
@@ -958,9 +1023,10 @@ class AudioFxEngine(context: Context) {
     // ── публичные сеттеры (используются UI) ──
 
     fun setSpeedMode(mode: SpeedMode, customValue: Float = _state.value.customSpeed) {
-        _state.update { it.copy(speedMode = mode, customSpeed = customValue) }
+        _state.update { it.copy(speedMode = mode, customSpeed = customValue, pitchOverride = null) }
         applySpeed(_state.value)
         pushToShared()
+        saveCurrentPreset()
     }
 
     fun setEqPreset(presetName: String) {
@@ -970,8 +1036,9 @@ class AudioFxEngine(context: Context) {
             else -> listOf(0f, 0f, 0f, 0f, 0f, 0f)
         }
         _state.update { it.copy(eqPreset = presetName, bands = values) }
-        applyEqualizerBands(values)
+        applyEqualizerBands(_state.value)
         pushToShared()
+        saveCurrentPreset()
     }
 
     fun setBandLevel(index: Int, normalizedValue: Float) {
@@ -980,15 +1047,32 @@ class AudioFxEngine(context: Context) {
             if (index in indices) this[index] = clamped
         }
         _state.update { it.copy(eqPreset = "Свой", bands = updated) }
-        applyEqualizerBands(updated)
+        applyEqualizerBands(_state.value)
         pushToShared()
+        saveCurrentPreset()
+    }
+
+    fun setBass(percent: Float) {
+        _state.update { it.copy(bassPercent = percent.coerceIn(0f, 1f)) }
+        applyBass(_state.value)
+        pushToShared()
+        saveCurrentPreset()
     }
 
     fun setSpaceMode(mode: SpaceMode) {
         _state.update { it.copy(spaceMode = mode) }
-        applySpace(mode)
+        applySpace(_state.value)
         applyReverb(_state.value)
         pushToShared()
+        saveCurrentPreset()
+    }
+
+    /** Частота вращения 8D/16D в Гц; 0 — по режиму. */
+    fun setSpinHz(hz: Float) {
+        _state.update { it.copy(spinHz = if (hz <= 0f) 0f else hz.coerceIn(0.05f, 2f)) }
+        pan?.setRotationHz(_state.value.spinHz)
+        pushToShared()
+        saveCurrentPreset()
     }
 
     fun setReverb(percent: Float) {
@@ -996,6 +1080,7 @@ class AudioFxEngine(context: Context) {
         _state.update { it.copy(reverbPercent = clamped) }
         applyReverb(_state.value)
         pushToShared()
+        saveCurrentPreset()
     }
 
     fun saveCurrentPreset() {
@@ -1007,15 +1092,22 @@ class AudioFxEngine(context: Context) {
             .putString("bands", s.bands.joinToString(","))
             .putString("space_mode", s.spaceMode.name)
             .putFloat("reverb", s.reverbPercent)
+            .putFloat("bass", s.bassPercent)
+            .putFloat("spin_hz", s.spinHz)
             .apply()
     }
 
-    // ── применение к ExoPlayer ──
+    // ── применение к ExoPlayer и системным эффектам ──
 
     private fun applyAll(s: AudioFxState) {
         applySpeed(s)
-        applyEqualizerBands(s.bands)
-        applySpace(s.spaceMode)
+        applyEffects(s)
+    }
+
+    private fun applyEffects(s: AudioFxState) {
+        applyEqualizerBands(s)
+        applyBass(s)
+        applySpace(s)
         applyReverb(s)
     }
 
@@ -1034,20 +1126,63 @@ class AudioFxEngine(context: Context) {
         }
     }
 
-    private fun applyEqualizerBands(bands: List<Float>) {
+    /**
+     * 6 полос интерфейса (60, 150, 400, 1k, 2.4k, 15k Гц) → реальные полосы устройства (обычно 5 штук) по центральной
+     * частоте с интерполяцией в логарифмической шкале. Раньше полосы сопоставлялись по номеру, и «бас» попадал не туда.
+     */
+    private fun applyEqualizerBands(s: AudioFxState) {
         val eq = equalizer ?: return
-        runCatching {
+        try {
             val numBands = eq.numberOfBands.toInt()
-            val minMb = eq.bandLevelRange[0]
-            val maxMb = eq.bandLevelRange[1]
+            val minMb = eq.bandLevelRange[0].toInt()
+            val maxMb = eq.bandLevelRange[1].toInt()
+            // без системного BassBoost бас делаем подъёмом нижних полос (до ~+6 дБ при 100%)
+            val bassViaEq = bassBoost == null && s.bassPercent > 0f
             for (i in 0 until numBands) {
-                val mappedIdx = ((i.toFloat() / numBands) * bands.size).toInt().coerceIn(0, bands.lastIndex)
-                val v = bands[mappedIdx]
-                val targetMb = if (v >= 0f) (v * maxMb).toInt() else (-v * minMb).toInt()
-                eq.setBandLevel(i.toShort(), targetMb.toShort())
+                val centerHz = eq.getCenterFreq(i.toShort()) / 1000.0
+                var v = bandValueAt(s.bands, centerHz)
+                if (bassViaEq) v += s.bassPercent * 0.5f * bassWeight(centerHz)
+                v = v.coerceIn(-1f, 1f)
+                val mb = if (v >= 0f) v * maxMb else -v * minMb
+                eq.setBandLevel(i.toShort(), mb.roundToInt().coerceIn(minMb, maxMb).toShort())
             }
-            eq.enabled = bands.any { kotlin.math.abs(it) > 0.001f }
+            eq.enabled = s.bands.any { kotlin.math.abs(it) > 0.001f } || bassViaEq
+        } catch (_: Exception) {
         }
+    }
+
+    private fun bandValueAt(bands: List<Float>, hz: Double): Float {
+        val f = UI_BAND_HZ
+        if (bands.size < f.size) return 0f
+        if (hz <= f.first()) return bands.first()
+        if (hz >= f.last()) return bands[f.lastIndex]
+        for (i in 0 until f.size - 1) {
+            if (hz <= f[i + 1]) {
+                val t = ((ln(hz) - ln(f[i])) / (ln(f[i + 1]) - ln(f[i]))).toFloat()
+                return bands[i] + (bands[i + 1] - bands[i]) * t
+            }
+        }
+        return 0f
+    }
+
+    /** Вес бас-подъёма по частоте: полный до 120 Гц, плавно до нуля к 500 Гц. */
+    private fun bassWeight(hz: Double): Float = when {
+        hz <= 120.0 -> 1f
+        hz >= 500.0 -> 0f
+        else -> (1.0 - (ln(hz) - ln(120.0)) / (ln(500.0) - ln(120.0))).toFloat()
+    }
+
+    private fun applyBass(s: AudioFxState) {
+        val strength = (s.bassPercent.coerceIn(0f, 1f) * 1000f).roundToInt()
+        try {
+            bassBoost?.let { b ->
+                if (strength > 0 && b.strengthSupported) b.setStrength(strength.toShort())
+                b.enabled = strength > 0
+            }
+        } catch (_: Exception) {
+        }
+        // без BassBoost бас живёт в полосах эквалайзера
+        if (bassBoost == null) applyEqualizerBands(s)
     }
 
     /**
@@ -1055,23 +1190,43 @@ class AudioFxEngine(context: Context) {
      * без изменения player.volume. Virtualizer и LoudnessEnhancer выставляются один раз и статично —
      * никаких фоновых корутин, периодически дёргающих системные эффекты (это давало щелчки).
      */
-    private fun applySpace(mode: SpaceMode) {
+    private fun applySpace(s: AudioFxState) {
+        val mode = s.spaceMode
         pan?.setMode(modeIndex(mode))
+        pan?.setRotationHz(s.spinHz)
         player?.volume = 1f
         if (mode == SpaceMode.NORMAL) {
-            runCatching { virtualizer?.apply { if (strengthSupported) setStrength(0); enabled = false } }
-            runCatching { loudness?.apply { setTargetGain(0); enabled = false } }
+            try { virtualizer?.apply { if (strengthSupported) setStrength(0); enabled = false } } catch (_: Exception) {}
+            try { loudness?.apply { setTargetGain(0); enabled = false } } catch (_: Exception) {}
             return
         }
         val is16 = mode == SpaceMode.MODE_16D
-        runCatching { virtualizer?.apply { if (strengthSupported) setStrength(if (is16) 700 else 450); enabled = true } }
+        try { virtualizer?.apply { if (strengthSupported) setStrength(if (is16) 700 else 450); enabled = true } } catch (_: Exception) {}
         // компенсация громкости: 8D ≈ +380 mB, 16D ≈ +520 mB
-        runCatching { loudness?.apply { setTargetGain(if (is16) 520 else 380); enabled = true } }
+        try { loudness?.apply { setTargetGain(if (is16) 520 else 380); enabled = true } } catch (_: Exception) {}
     }
 
-    /** Реверб встроенного плеера — настоящий DSP внутри StereoPanAudioProcessor, а не системный PresetReverb. */
+    /**
+     * Реверб встроенного плеера — настоящий DSP внутри StereoPanAudioProcessor. Системный PresetReverb нужен только
+     * когда процессор неактивен (формат, который он не умеет), иначе реверб получился бы двойным.
+     */
     private fun applyReverb(s: AudioFxState) {
         pan?.setReverbMix(s.reverbPercent)
+        val pr = presetReverb ?: return
+        try {
+            val percent = s.reverbPercent * 100f
+            if (percent <= 0f || pan?.isProcessing() == true) {
+                pr.enabled = false
+            } else {
+                pr.preset = when {
+                    percent < 34f -> PresetReverb.PRESET_SMALLROOM
+                    percent < 67f -> PresetReverb.PRESET_MEDIUMHALL
+                    else -> PresetReverb.PRESET_LARGEHALL
+                }
+                pr.enabled = true
+            }
+        } catch (_: Exception) {
+        }
     }
 
     private fun loadSavedState(): AudioFxState {
@@ -1093,17 +1248,27 @@ class AudioFxEngine(context: Context) {
             eqPreset = prefs.getString("eq_preset", "Нейтральный") ?: "Нейтральный",
             bands = bands,
             spaceMode = spaceMode,
-            reverbPercent = prefs.getFloat("reverb", 0.0f)
+            reverbPercent = prefs.getFloat("reverb", 0.0f),
+            bassPercent = prefs.getFloat("bass", 0.0f),
+            spinHz = prefs.getFloat("spin_hz", 0.0f)
         )
     }
 
     fun releaseEffects() {
-        runCatching { equalizer?.release() }
-        runCatching { virtualizer?.release() }
-        runCatching { loudness?.release() }
+        try { equalizer?.release() } catch (_: Exception) {}
+        try { bassBoost?.release() } catch (_: Exception) {}
+        try { presetReverb?.release() } catch (_: Exception) {}
+        try { virtualizer?.release() } catch (_: Exception) {}
+        try { loudness?.release() } catch (_: Exception) {}
         equalizer = null
+        bassBoost = null
+        presetReverb = null
         virtualizer = null
         loudness = null
+    }
+
+    private companion object {
+        val UI_BAND_HZ = doubleArrayOf(60.0, 150.0, 400.0, 1000.0, 2400.0, 15000.0)
     }
 }
 
@@ -1128,184 +1293,68 @@ data class JarvisTrack(
     val lyrics: List<LyricLineUi> = emptyList()
 )
 
+/**
+ * Фасад над единым [JarvisAudioPlayer]: сохраняет прежний API для экранов (мини-плеер, полноэкранный плеер,
+ * шторка очереди), но сам плеером не владеет. ExoPlayer, очередь и эффекты живут в синглтоне и сервисе
+ * [com.jarvis.app.player.JarvisPlaybackService], поэтому release() фасада их не останавливает:
+ * закрытие экрана или Activity больше не обрывает музыку.
+ */
 class JarvisBuiltInPlayer(
     context: Context,
     private val cloudManager: JarvisCloudManager
 ) {
-    private val _isPlaying = MutableStateFlow(false)
-    val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
-
-    /** true после первого playTrack: нужен MainShell, чтобы понять, что встроенный плеер вообще запускали. */
-    private val _hasStarted = MutableStateFlow(false)
-    val hasStarted: StateFlow<Boolean> = _hasStarted.asStateFlow()
-
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var released = false
 
-    val fxEngine = AudioFxEngine(context)
-
-    /** Constant-power панорамер 8D/16D, подключённый в аудио-цепочку ExoPlayer. */
-    private val panProcessor = StereoPanAudioProcessor().also { fxEngine.bindPanProcessor(it) }
-
-    val exoPlayer: ExoPlayer = ExoPlayer.Builder(context, JarvisRenderersFactory(context, panProcessor))
-        // аудиофокус: при старте встроенного трека системные плееры ставятся на паузу сами
-        .setAudioAttributes(
-            AudioAttributes.Builder()
-                .setUsage(C.USAGE_MEDIA)
-                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-                .build(),
-            true
-        )
-        .setHandleAudioBecomingNoisy(true)
-        .build().apply {
-        addListener(object : Player.Listener {
-            override fun onAudioSessionIdChanged(audioSessionId: Int) {
-                fxEngine.attachToPlayer(this@apply)
+    init {
+        JarvisAudioPlayer.init(context.applicationContext)
+        // XP за прослушивание: один раз на трек после 15 секунд
+        JarvisAudioPlayer.setTrackCountedListener(this) { track ->
+            scope.launch {
+                cloudManager.recordTrackPlay(track.title, track.artist, (track.durationMs / 1000L).toInt())
             }
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                _isPlaying.value = isPlaying
-            }
-        })
+        }
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val fxEngine: AudioFxEngine get() = JarvisAudioPlayer.fx
+    val exoPlayer: ExoPlayer get() = JarvisAudioPlayer.exo
 
-    private val _queue = MutableStateFlow(sampleTracks())
-    val queue: StateFlow<List<JarvisTrack>> = _queue.asStateFlow()
+    val isPlaying: StateFlow<Boolean> = JarvisAudioPlayer.isPlaying
 
-    private val _playedHistory = MutableStateFlow<List<JarvisTrack>>(emptyList())
-    val playedHistory: StateFlow<List<JarvisTrack>> = _playedHistory.asStateFlow()
-
-    private val _currentIndex = MutableStateFlow(0)
-    val currentTrack: StateFlow<JarvisTrack> = combine(_queue, _currentIndex) { q, idx ->
-        q.getOrElse(idx) { q.first() }
-    }.stateIn(scope, SharingStarted.Eagerly, _queue.value.first())
-
-    private val _positionMs = MutableStateFlow(0L)
-    val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
+    /** true после первого запуска трека: нужен MainShell, чтобы понять, что встроенный плеер вообще запускали. */
+    val hasStarted: StateFlow<Boolean> = JarvisAudioPlayer.hasStarted
+    val queue: StateFlow<List<JarvisTrack>> = JarvisAudioPlayer.queue
+    val playedHistory: StateFlow<List<JarvisTrack>> = JarvisAudioPlayer.playedHistory
+    val currentTrack: StateFlow<JarvisTrack> = JarvisAudioPlayer.currentTrack
+    val positionMs: StateFlow<Long> = JarvisAudioPlayer.positionMs
+    val durationMs: StateFlow<Long> = JarvisAudioPlayer.durationMs
 
     /** Повтор текущего трека и случайный порядок (кнопки в полноэкранном плеере). */
-    private val _repeatOn = MutableStateFlow(false)
-    val repeatOn: StateFlow<Boolean> = _repeatOn.asStateFlow()
-    private val _shuffleOn = MutableStateFlow(false)
-    val shuffleOn: StateFlow<Boolean> = _shuffleOn.asStateFlow()
+    val repeatOn: StateFlow<Boolean> = JarvisAudioPlayer.repeatOn
+    val shuffleOn: StateFlow<Boolean> = JarvisAudioPlayer.shuffleOn
 
-    fun setRepeat(on: Boolean) { _repeatOn.value = on }
-    fun setShuffle(on: Boolean) { _shuffleOn.value = on }
+    fun setRepeat(on: Boolean) = JarvisAudioPlayer.setRepeat(on)
+    fun setShuffle(on: Boolean) = JarvisAudioPlayer.setShuffle(on)
 
-    private var xpAwardedForCurrentTrack = false
-
-    init {
-        fxEngine.attachToPlayer(exoPlayer)
-        // Шторка звука (Dotify SoundSheet) управляет и встроенным плеером: скорость/тон, EQ, 8D/16D, реверб
-        scope.launch {
-            com.jarvis.app.ui.dotify.AudioFxEngine.settingsFlow.collect { fxEngine.applyExternalSettings(it) }
-        }
-        scope.launch {
-            while (isActive) {
-                if (_isPlaying.value) {
-                    val track = currentTrack.value
-                    val nextPos = if (exoPlayer.playbackState == Player.STATE_READY) {
-                        exoPlayer.currentPosition
-                    } else {
-                        (_positionMs.value + 100L)
-                    }
-                    if (nextPos >= track.durationMs) {
-                        if (_repeatOn.value) restartCurrent() else nextTrack()
-                    } else {
-                        _positionMs.value = nextPos
-                        if (!xpAwardedForCurrentTrack && nextPos >= 15_000L) {
-                            xpAwardedForCurrentTrack = true
-                            cloudManager.recordTrackPlay(track.title, track.artist, (track.durationMs / 1000L).toInt())
-                        }
-                    }
-                }
-                delay(100L)
-            }
-        }
-    }
-
-    fun playTrack(track: JarvisTrack) {
-        val idx = _queue.value.indexOfFirst { it.id == track.id }
-        if (idx >= 0) {
-            if (_hasStarted.value) {
-                _playedHistory.update { listOf(currentTrack.value) + it.take(49) }
-            }
-            _hasStarted.value = true
-            _currentIndex.value = idx
-            _positionMs.value = 0L
-            xpAwardedForCurrentTrack = false
-            track.streamUri?.let { uri ->
-                exoPlayer.setMediaItem(MediaItem.fromUri(uri))
-                exoPlayer.prepare()
-                exoPlayer.play()
-            }
-            _isPlaying.value = true
-        }
-    }
+    fun playTrack(track: JarvisTrack) = JarvisAudioPlayer.playTrack(track)
 
     /** Ищет трек в очереди встроенного плеера по исполнителю и названию (без учёта регистра). */
-    fun findTrack(artist: String, title: String): JarvisTrack? {
-        fun norm(x: String) = x.trim().lowercase()
-        val t = norm(title)
-        if (t.isEmpty()) return null
-        val a = norm(artist)
-        return _queue.value.firstOrNull { norm(it.title) == t && (a.isEmpty() || norm(it.artist) == a) }
-            ?: _queue.value.firstOrNull { norm(it.title) == t }
-    }
+    fun findTrack(artist: String, title: String): JarvisTrack? = JarvisAudioPlayer.findTrack(artist, title)
 
-    fun togglePlayPause() {
-        if (_isPlaying.value) {
-            exoPlayer.pause()
-            _isPlaying.value = false
-        } else {
-            if (exoPlayer.playbackState == Player.STATE_READY) exoPlayer.play()
-            _isPlaying.value = true
-        }
-    }
+    fun togglePlayPause() = JarvisAudioPlayer.togglePlayPause()
 
-    fun seekTo(ms: Long) {
-        val clamped = ms.coerceIn(0L, currentTrack.value.durationMs)
-        _positionMs.value = clamped
-        if (exoPlayer.playbackState == Player.STATE_READY) {
-            exoPlayer.seekTo(clamped)
-        }
-    }
+    fun seekTo(ms: Long) = JarvisAudioPlayer.seekTo(ms)
 
-    /** Повтор: тот же трек с начала, без записи в историю. */
-    private fun restartCurrent() {
-        _positionMs.value = 0L
-        if (exoPlayer.playbackState == Player.STATE_READY || exoPlayer.playbackState == Player.STATE_ENDED) {
-            exoPlayer.seekTo(0L)
-            exoPlayer.play()
-        }
-        _isPlaying.value = true
-    }
+    fun nextTrack() = JarvisAudioPlayer.next()
 
-    fun nextTrack() {
-        val q = _queue.value
-        if (q.isEmpty()) return
-        val cur = _currentIndex.value
-        val nextIdx = if (_shuffleOn.value && q.size > 1) {
-            (q.indices).filter { it != cur }.random()
-        } else {
-            (cur + 1) % q.size
-        }
-        playTrack(q[nextIdx])
-    }
+    fun prevTrack() = JarvisAudioPlayer.previous()
 
-    fun prevTrack() {
-        val q = _queue.value
-        if (q.isEmpty()) return
-        val prevIdx = if (_currentIndex.value - 1 < 0) q.lastIndex else _currentIndex.value - 1
-        playTrack(q[prevIdx])
-    }
-
+    /** Отписывает этот фасад от счётчика XP. Сам плеер продолжает играть в фоне. */
     fun release() {
         if (released) return
         released = true
+        JarvisAudioPlayer.clearTrackCountedListener(this)
         scope.cancel()
-        fxEngine.releaseEffects()
-        exoPlayer.release()
     }
 
     companion object {
