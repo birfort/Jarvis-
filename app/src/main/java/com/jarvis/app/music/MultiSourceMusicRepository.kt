@@ -1,0 +1,277 @@
+package com.jarvis.app.music
+
+import android.content.Context
+import android.util.LruCache
+import com.jarvis.app.player.StreamResolver
+import com.jarvis.app.ui.dotify.TrackArtworkCache
+import com.jarvis.app.v101.JarvisTrack
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.abs
+
+/**
+ * Единый поисковый движок музыки + библиотека, история и кэш ссылок (Room).
+ *
+ * Поиск: один источник или два сразу (Dual Search). Два источника опрашиваются параллельно (coroutineScope + async),
+ * ленты объединяются по кругу (A1, B1, A2, B2...), полные дубликаты убираются, а у каждого трека остаётся его исходный
+ * [MusicTrack.source]. Сбой одного источника не рушит выдачу второго: причина попадает в [SearchResultBundle.failures].
+ *
+ * Все обращения к Room выполняются на Dispatchers.IO, UI подписывается на Flow и не блокируется.
+ */
+class MultiSourceMusicRepository private constructor(context: Context) {
+
+    private val app = context.applicationContext
+    private val dao: MusicDao = MusicDb.get(app).music()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    val config = MusicConfig(app)
+
+    private val catalogs: Map<MusicSource, MusicCatalog> = listOf(
+        youTubeCatalog(), soundCloudCatalog(), SpotifyCatalog(config), DeezerCatalog(), YandexCatalog(config), VkCatalog(config)
+    ).associateBy { it.source }
+
+    /** Выбранные источники (1 или 2). */
+    val activeSources: StateFlow<List<MusicSource>> get() = config.activeSources
+
+    fun setActiveSources(list: List<MusicSource>) = config.setActiveSources(list)
+
+    // ── поиск ──
+
+    private class CachedBundle(val bundle: SearchResultBundle, val at: Long)
+
+    /** Повторный запрос с теми же источниками в течение 5 минут отдаётся из памяти мгновенно. */
+    private val searchCache = LruCache<String, CachedBundle>(24)
+
+    /**
+     * Поиск для вкладок «Всё / Треки / Альбомы / Артисты». [sources] по умолчанию — выбранные в настройках;
+     * больше двух не опрашивается. [limit] — на тип сущности и на источник.
+     */
+    suspend fun search(
+        query: String,
+        sources: List<MusicSource> = activeSources.value,
+        limit: Int = DEFAULT_LIMIT
+    ): SearchResultBundle {
+        val q = query.trim()
+        val srcs = sources.distinct().take(MusicConfig.MAX_ACTIVE).ifEmpty { listOf(MusicSource.YOUTUBE) }
+        if (q.isEmpty()) return SearchResultBundle.empty(q, srcs)
+
+        val cacheKey = q.lowercase() + "|" + srcs.joinToString(",") { it.name } + "|" + limit
+        searchCache.get(cacheKey)?.let { if (System.currentTimeMillis() - it.at < SEARCH_CACHE_TTL_MS) return it.bundle }
+
+        scope.launch { runCatching { dao.recordQuery(q, System.currentTimeMillis()); dao.trimQueries(MAX_QUERIES) } }
+
+        val outcomes: List<Pair<MusicSource, Result<CatalogResult>>> = coroutineScope {
+            srcs.map { s -> async { s to safeSearch(s, q, limit) } }.awaitAll()
+        }
+
+        val failures = LinkedHashMap<MusicSource, String>()
+        val ok = ArrayList<CatalogResult>()
+        for ((s, r) in outcomes) {
+            r.onSuccess { ok.add(it) }.onFailure { failures[s] = it.message ?: "Ошибка источника" }
+        }
+
+        val tracks = dedupeTracks(interleave(ok.map { it.tracks }))
+        // обложки пришли вместе с метаданными: плеер не должен искать их заново в iTunes/Deezer
+        for (t in tracks) TrackArtworkCache.registerCover(t.artist, t.title, t.coverUrl)
+        val albums = dedupeAlbums(interleave(ok.map { it.albums }))
+        val artists = dedupeArtists(interleave(ok.map { it.artists }))
+        val bundle = SearchResultBundle(q, srcs, pickTopHit(q, tracks, albums, artists), tracks, albums, artists, failures)
+
+        // ошибочные ответы не кэшируем: следующая попытка должна идти в сеть
+        if (failures.isEmpty()) searchCache.put(cacheKey, CachedBundle(bundle, System.currentTimeMillis()))
+        return bundle
+    }
+
+    private suspend fun safeSearch(source: MusicSource, q: String, limit: Int): Result<CatalogResult> {
+        val catalog = catalogs[source] ?: return Result.failure(IllegalStateException("Источник не подключён"))
+        return try {
+            val r = withTimeoutOrNull(SOURCE_TIMEOUT_MS) { catalog.search(q, limit) }
+            if (r == null) Result.failure(java.io.IOException("${source.label}: нет ответа за ${SOURCE_TIMEOUT_MS / 1000} с"))
+            else Result.success(r)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(java.io.IOException(e.message?.let { "${source.label}: $it" } ?: "${source.label}: ошибка"))
+        }
+    }
+
+    // ── объединение и дубликаты ──
+
+    private fun <T> interleave(lists: List<List<T>>): List<T> {
+        if (lists.size == 1) return lists[0]
+        val out = ArrayList<T>(lists.sumOf { it.size })
+        val max = lists.maxOfOrNull { it.size } ?: 0
+        for (i in 0 until max) for (l in lists) if (i < l.size) out.add(l[i])
+        return out
+    }
+
+    private fun norm(s: String) = StreamResolver.norm(s)
+
+    /** Дубликат трека: тот же артист и название, длительность отличается не больше чем на 3 секунды (или неизвестна). */
+    private fun dedupeTracks(list: List<MusicTrack>): List<MusicTrack> {
+        val seen = HashMap<String, MutableList<Long>>()
+        val out = ArrayList<MusicTrack>(list.size)
+        for (t in list) {
+            val key = norm(t.artist) + "|" + norm(t.title)
+            val durations = seen.getOrPut(key) { ArrayList() }
+            val dup = durations.any { d -> d <= 0L || t.durationMs <= 0L || abs(d - t.durationMs) <= 3_000L }
+            if (dup) continue
+            durations.add(t.durationMs)
+            out.add(t)
+        }
+        return out
+    }
+
+    private fun dedupeAlbums(list: List<MusicAlbum>): List<MusicAlbum> =
+        list.distinctBy { norm(it.artist) + "|" + norm(it.title) }
+
+    private fun dedupeArtists(list: List<MusicArtist>): List<MusicArtist> =
+        list.distinctBy { norm(it.name) }
+
+    /** Лучшее совпадение для вкладки «Всё»: артист, альбом или трек, который больше всего похож на запрос. */
+    private fun pickTopHit(q: String, tracks: List<MusicTrack>, albums: List<MusicAlbum>, artists: List<MusicArtist>): TopHit? {
+        val nq = norm(q)
+        if (nq.isEmpty()) return null
+        fun sim(text: String): Int {
+            val n = norm(text)
+            return when {
+                n.isEmpty() -> 0
+                n == nq -> 100
+                n.startsWith(nq) -> 80
+                n.contains(nq) || nq.contains(n) -> 65
+                else -> {
+                    val a = nq.split(' ').toSet()
+                    val b = n.split(' ').toSet()
+                    (50f * a.intersect(b).size / maxOf(a.size, b.size).coerceAtLeast(1)).toInt()
+                }
+            }
+        }
+        var best: TopHit? = null
+        var bestScore = -1
+        fun consider(hit: TopHit, score: Int) {
+            if (score > bestScore) { best = hit; bestScore = score }
+        }
+        artists.firstOrNull()?.let { consider(TopHit.OfArtist(it), sim(it.name) + 3) }
+        tracks.firstOrNull()?.let { consider(TopHit.OfTrack(it), maxOf(sim(it.title), sim("${it.artist} ${it.title}"))) }
+        albums.firstOrNull()?.let { consider(TopHit.OfAlbum(it), sim(it.title) - 2) }
+        return best
+    }
+
+    // ── история запросов ──
+
+    fun recentQueries(limit: Int = 20): Flow<List<String>> =
+        dao.recentQueriesFlow(limit).map { rows -> rows.map { it.text } }.distinctUntilChanged()
+
+    suspend fun suggestions(prefix: String, limit: Int = 8): List<String> = withContext(Dispatchers.IO) {
+        val p = prefix.trim()
+        if (p.isEmpty()) return@withContext emptyList()
+        val escaped = p.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        dao.suggestions("$escaped%", limit).map { it.text }
+    }
+
+    suspend fun deleteQuery(text: String) = withContext(Dispatchers.IO) { dao.deleteQuery(text); Unit }
+
+    suspend fun clearQueries() = withContext(Dispatchers.IO) { dao.clearQueries(); Unit }
+
+    // ── библиотека и история прослушиваний ──
+
+    val library: Flow<List<MusicTrack>> = dao.libraryFlow().map { rows -> rows.map { it.toMusicTrack() } }
+
+    fun history(limit: Int = 100): Flow<List<MusicTrack>> =
+        dao.historyFlow(limit).map { rows -> rows.map { it.toMusicTrack() } }
+
+    fun mostPlayed(limit: Int = 50): Flow<List<MusicTrack>> =
+        dao.mostPlayedFlow(limit).map { rows -> rows.map { it.toMusicTrack() } }
+
+    fun isInLibrary(trackId: String): Flow<Boolean> =
+        dao.inLibraryFlow(trackId).map { it == true }.distinctUntilChanged()
+
+    suspend fun addToLibrary(track: MusicTrack) = withContext(Dispatchers.IO) {
+        dao.addToLibrary(track.toEntity(), System.currentTimeMillis())
+    }
+
+    suspend fun removeFromLibrary(trackId: String) = withContext(Dispatchers.IO) {
+        dao.setInLibrary(trackId, false, 0L)
+        Unit
+    }
+
+    suspend fun clearHistory() = withContext(Dispatchers.IO) { dao.clearHistory(); Unit }
+
+    suspend fun removeFromHistory(trackId: String) = withContext(Dispatchers.IO) { dao.removeFromHistory(trackId); Unit }
+
+    /** Сохраняет метаданные выдачи (обложки, длительность) заранее, чтобы библиотека и история открывались без сети. */
+    fun remember(tracks: List<MusicTrack>) {
+        scope.launch { runCatching { dao.upsertMeta(tracks.map { it.toEntity() }) } }
+    }
+
+    // ── воспроизведение ──
+
+    /**
+     * Реальный старт воспроизведения: один атомарный `playCount = playCount + 1` в SQLite.
+     * Вызывает только плеер (JarvisAudioPlayer) на переходе в isPlaying для нового элемента очереди; экраны и Compose
+     * этот метод не вызывают, поэтому пересборка UI и повторное открытие экрана счётчик не накручивают.
+     * Возвращает новый счётчик прослушиваний.
+     */
+    suspend fun recordPlayStart(track: JarvisTrack): Int = withContext(Dispatchers.IO) {
+        dao.registerPlayStart(entityOf(track), System.currentTimeMillis())
+    }
+
+    /** Без ожидания результата: для вызова из главного потока плеера. */
+    fun recordPlayStartAsync(track: JarvisTrack) {
+        scope.launch { runCatching { recordPlayStart(track) } }
+    }
+
+    private fun entityOf(t: JarvisTrack): TrackEntity {
+        val parsed = t.streamUri?.let(::parseTrackUri)
+        return TrackEntity(
+            id = t.id,
+            source = parsed?.first ?: "OTHER",
+            externalId = parsed?.second ?: t.id,
+            title = t.title,
+            artist = t.artist,
+            durationMs = if (parsed != null && parsed.third > 0L) parsed.third else t.durationMs
+        )
+    }
+
+    /** Чистка в фоне: протухшие ссылки и строки, которые не нужны ни библиотеке, ни истории. Раз в запуск. */
+    fun housekeeping() {
+        scope.launch {
+            runCatching {
+                val now = System.currentTimeMillis()
+                dao.dropExpiredLinks(now)
+                dao.purgeUnused(now)
+            }
+        }
+    }
+
+    companion object {
+        const val DEFAULT_LIMIT = 20
+        private const val SOURCE_TIMEOUT_MS = 10_000L
+        private const val SEARCH_CACHE_TTL_MS = 5 * 60_000L
+        private const val MAX_QUERIES = 100
+
+        @Volatile
+        private var inst: MultiSourceMusicRepository? = null
+
+        fun get(context: Context): MultiSourceMusicRepository =
+            inst ?: synchronized(this) {
+                inst ?: MultiSourceMusicRepository(context).also {
+                    inst = it
+                    MusicStreamResolver.init(context)
+                    it.housekeeping()
+                }
+            }
+    }
+}
