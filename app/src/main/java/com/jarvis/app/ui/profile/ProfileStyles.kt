@@ -1,4 +1,5 @@
 package com.jarvis.app.ui.profile
+import androidx.compose.runtime.getValue
 
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
