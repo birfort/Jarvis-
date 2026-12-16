@@ -1,4 +1,10 @@
 package com.jarvis.app.ui
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.material.icons.rounded.ManageSearch
+import androidx.compose.material.icons.rounded.GraphicEq
+import com.jarvis.app.ui.catalog.MusicSearchScreen
+import com.jarvis.app.ui.catalog.LibraryScreen
+import com.jarvis.app.ui.catalog.HistoryScreen
 
 import android.Manifest
 import android.app.Activity
