@@ -3,9 +3,8 @@ package com.jarvis.app.ui.lyrics
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -24,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -38,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -81,6 +82,8 @@ import com.jarvis.app.lyrics.SyncedLyricLine
 import com.jarvis.app.ui.dotify.JarvisFonts
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -213,13 +216,89 @@ private fun buildLyricItems(lines: List<SyncedLyricLine>, durationMs: Long): Lis
     return out
 }
 
+/**
+ * Индекс активного элемента: последний, чей startMs <= позиция + упреждение. Список отсортирован по startMs, поэтому
+ * бинарный поиск: функция вызывается из derivedStateOf на КАЖДЫЙ кадр (60–120 раз в секунду), линейный проход по
+ * сотне строк там был бы лишней работой.
+ */
 private fun findActiveItem(items: List<LyricItem>, posMs: Float): Int {
     val target = posMs + LOOKAHEAD_MS
+    var lo = 0
+    var hi = items.size - 1
     var found = -1
-    for (i in items.indices) {
-        if (target >= items[i].startMs) found = i else break
+    while (lo <= hi) {
+        val mid = (lo + hi) ushr 1
+        if (target >= items[mid].startMs) {
+            found = mid
+            lo = mid + 1
+        } else {
+            hi = mid - 1
+        }
     }
     return found
+}
+
+// ───────────────────────────── Состояние строки без рекомпозиции ─────────────────────────────
+
+/** Битовая маска «отношения строки к активной»: активна / уже спета / соседняя (±1). */
+private const val REL_ACTIVE = 1
+private const val REL_PAST = 2
+private const val REL_NEAR = 4
+
+private fun relationOf(itemIndex: Int, active: Int): Int {
+    if (active < 0) return 0
+    var r = 0
+    if (itemIndex == active) r = r or REL_ACTIVE
+    if (itemIndex < active) r = r or REL_PAST
+    if (abs(itemIndex - active) <= 1) r = r or REL_NEAR
+    return r
+}
+
+/**
+ * Отношение конкретной строки к активной как State. derivedStateOf сообщает подписчикам только когда маска
+ * ИЗМЕНИЛАСЬ: из десятка видимых строк при смене активной реагируют 3–4 (была активной, стала, вошла/вышла из «соседних»),
+ * остальные не просыпаются вообще. Читать значение нужно только в graphicsLayer / draw / snapshotFlow, а не в теле
+ * composable — иначе строка рекомпозируется.
+ */
+@Composable
+private fun rememberRelation(itemIndex: Int, activeIndex: State<Int>): State<Int> =
+    remember(itemIndex, activeIndex) { derivedStateOf { relationOf(itemIndex, activeIndex.value) } }
+
+/** Две анимации строки: [fade] 0..1 — «активность», [rest] — прозрачность в покое. Читаются только в graphicsLayer / draw. */
+private class RowAnim(val fade: Animatable<Float, androidx.compose.animation.core.AnimationVector1D>, val rest: Animatable<Float, androidx.compose.animation.core.AnimationVector1D>)
+
+/**
+ * Анимации строки на Animatable внутри LaunchedEffect: значения читаются в graphicsLayer, поэтому смена активной строки
+ * не вызывает ни рекомпозиции, ни relayout, а только перерисовку слоя на GPU. Строка, появившаяся в списке уже активной
+ * (скролл, первый показ), стартует с fade = 1 и не «въезжает» из нуля.
+ */
+@Composable
+private fun rememberRowAnim(
+    rel: State<Int>,
+    animDurationMs: Int,
+    restFor: (near: Boolean) -> Float
+): RowAnim {
+    val anim = remember {
+        val r = rel.value
+        RowAnim(
+            Animatable(if (r and REL_ACTIVE != 0) 1f else 0f),
+            Animatable(restFor(r and REL_NEAR != 0))
+        )
+    }
+    LaunchedEffect(anim, animDurationMs) {
+        snapshotFlow { rel.value and REL_ACTIVE != 0 }.distinctUntilChanged().collectLatest { active ->
+            anim.fade.animateTo(
+                if (active) 1f else 0f,
+                tween(animDurationMs.coerceAtLeast(120), easing = FastOutSlowInEasing)
+            )
+        }
+    }
+    LaunchedEffect(anim, restFor) {
+        snapshotFlow { rel.value and REL_NEAR != 0 }.distinctUntilChanged().collectLatest { near ->
+            anim.rest.animateTo(restFor(near), tween(260))
+        }
+    }
+    return anim
 }
 
 // ───────────────────────────── Покадровая позиция ─────────────────────────────
@@ -329,9 +408,11 @@ fun DotifyBirfortLyricsPane(
 ) {
     val posState = rememberFramePositionMs(trackKey, reportedPositionMs, isPlaying, playbackSpeed, offsetMs)
     val items = remember(lines, durationMs) { buildLyricItems(lines, durationMs) }
-    val activeItem by remember(items) {
-        derivedStateOf { findActiveItem(items, posState.value) }
-    }
+    // Индекс активного элемента — State<Int>. Он обновляется на каждом кадре внутри derivedStateOf, но ПОДПИСЧИКИ
+    // просыпаются, только когда число реально изменилось (раз в несколько секунд). В теле этого composable значение
+    // не читается: ни экран, ни LazyColumn не рекомпозируются от смены строки.
+    val activeIndexState = remember(items) { derivedStateOf { findActiveItem(items, posState.value) } }
+    val hasActive by remember(items) { derivedStateOf { activeIndexState.value >= 0 } }
 
     // Цвета свечения: акцент обложки (с фолбэком на неоновый фиолетовый/бирюзовый)
     val hasArt = artworkBitmap != null && !artworkBitmap.isRecycled
@@ -418,13 +499,15 @@ fun DotifyBirfortLyricsPane(
             }
         }
 
-        // Единый плавный автоскролл при смене активного элемента (строка или проигрыш).
-        // В списке первым стоит спейсер, поэтому индекс элемента в списке = index + 1.
-        LaunchedEffect(activeItem, userScrolling, trackKey, viewportPx, animDurationMs) {
-            if (activeItem >= 0 && !userScrolling && viewportPx > 0) {
-                centerLyricItem(listState, activeItem + 1, viewportPx, animDurationMs)
-            }
-        }
+        // Плавный автоскролл при смене активного элемента (строка или проигрыш). Чтение activeIndex вынесено
+        // в отдельный composable без UI: рекомпозируется только он.
+        LyricsAutoScroll(
+            activeIndexState = activeIndexState,
+            listState = listState,
+            viewportPx = viewportPx,
+            enabled = !userScrolling,
+            trackKey = trackKey
+        )
 
         if (lines.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -442,26 +525,24 @@ fun DotifyBirfortLyricsPane(
                     .fillMaxSize()
                     .drawVerticalEdgeFade()
             ) {
-                item(key = "top_spacer") { Box(Modifier.height(maxHeight / 2)) }
+                item(key = "top_spacer", contentType = "spacer") { Box(Modifier.height(maxHeight / 2)) }
                 itemsIndexed(
                     items = items,
+                    // стабильные ключи: индекс + время начала + трек (уникальны и не меняются при смене активной строки)
                     key = { _, it ->
                         when (it) {
                             is LineItem -> "${trackKey}_l${it.index}_${it.startMs}"
                             is InterludeItem -> "${trackKey}_n${it.startMs}"
                         }
-                    }
+                    },
+                    // contentType: LazyColumn переиспользует композиции только между строками одного вида
+                    contentType = { _, it -> if (it is LineItem) CONTENT_LINE else CONTENT_INTERLUDE }
                 ) { itemIndex, item ->
-                    val active = activeItem
-                    val isActive = itemIndex == active
-                    val isPast = active >= 0 && itemIndex < active
-                    val distance = if (active >= 0) abs(itemIndex - active) else 2
                     when (item) {
                         is LineItem -> DotifyLyricRow(
                             line = item.line,
-                            isActive = isActive,
-                            isPast = isPast,
-                            distance = distance,
+                            itemIndex = itemIndex,
+                            activeIndex = activeIndexState,
                             posState = posState,
                             highlightMode = highlightMode,
                             fontSizeSp = fontSizeSp,
@@ -483,8 +564,8 @@ fun DotifyBirfortLyricsPane(
                         )
                         is InterludeItem -> InterludeRow(
                             item = item,
-                            isActive = isActive,
-                            distance = distance,
+                            itemIndex = itemIndex,
+                            activeIndex = activeIndexState,
                             posState = posState,
                             fontSizeSp = fontSizeSp,
                             textCenter = textCenter,
@@ -501,13 +582,13 @@ fun DotifyBirfortLyricsPane(
                         )
                     }
                 }
-                item(key = "bottom_spacer") { Box(Modifier.height(maxHeight / 2)) }
+                item(key = "bottom_spacer", contentType = "spacer") { Box(Modifier.height(maxHeight / 2)) }
             }
         }
 
         // Кнопки внизу — только при ручном скролле: возврат к синхронизации и обновление текста
         AnimatedVisibility(
-            visible = userScrolling && (activeItem >= 0 || onReload != null),
+            visible = userScrolling && (hasActive || onReload != null),
             enter = fadeIn(tween(180)),
             exit = fadeOut(tween(180)),
             modifier = Modifier
@@ -515,10 +596,10 @@ fun DotifyBirfortLyricsPane(
                 .padding(bottom = 8.dp)
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (activeItem >= 0) {
+                if (hasActive) {
                     LyricsPill(text = "↻ ВЕРНУТЬ СИНХРОНИЗАЦИЮ") {
                         userScrolling = false
-                        scope.launch { centerLyricItem(listState, activeItem + 1, viewportPx, animDurationMs) }
+                        scope.launch { centerLyricItem(listState, activeIndexState.value + 1, viewportPx) }
                     }
                 }
                 if (onReload != null) {
@@ -529,28 +610,47 @@ fun DotifyBirfortLyricsPane(
     }
 }
 
+private const val CONTENT_LINE = 0
+private const val CONTENT_INTERLUDE = 1
+
 /**
- * Плавно доводит центр элемента списка до viewportPx / 2 по его РЕАЛЬНОМУ offset и size.
- * Если элемент вне экрана — сначала мгновенный scrollToItem, затем плавная доводка по фактической высоте.
+ * Автоскролл к активной строке. Отдельный composable без разметки: чтение [activeIndexState] происходит здесь,
+ * поэтому от смены строки рекомпозируется только он (нулевая стоимость), а не экран и не LazyColumn.
+ * В списке первым стоит спейсер, поэтому индекс элемента в списке = индекс строки + 1.
  */
-private suspend fun centerLyricItem(listState: LazyListState, itemIndex: Int, viewportPx: Int, durationMs: Int = 420) {
-    var info = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == itemIndex }
-    if (info == null) {
-        listState.scrollToItem(itemIndex, -(viewportPx / 2))
-        info = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == itemIndex } ?: return
-    }
-    val delta = (info.offset + info.size / 2f) - viewportPx / 2f
-    if (abs(delta) < 1f) return
-    var last = 0f
-    listState.scroll {
-        animate(
-            initialValue = 0f,
-            targetValue = delta,
-            animationSpec = tween(durationMillis = durationMs, easing = FastOutSlowInEasing)
-        ) { value, _ ->
-            scrollBy(value - last)
-            last = value
+@Composable
+private fun LyricsAutoScroll(
+    activeIndexState: State<Int>,
+    listState: LazyListState,
+    viewportPx: Int,
+    enabled: Boolean,
+    trackKey: String
+) {
+    val activeIndex = activeIndexState.value
+    LaunchedEffect(activeIndex, enabled, trackKey, viewportPx) {
+        if (activeIndex >= 0 && enabled && viewportPx > 0) {
+            centerLyricItem(listState, activeIndex + 1, viewportPx)
         }
+    }
+}
+
+/**
+ * Плавно ставит центр элемента в центр экрана через animateScrollToItem. scrollOffset = size/2 - viewport/2:
+ * положительный offset уводит элемент вверх, поэтому его верх оказывается на (viewport - size) / 2 от начала.
+ * Размер известен у видимого элемента; если элемент ещё за экраном, берём средний размер видимых строк, а когда он
+ * показался, одной короткой доводкой убираем ошибку оценки.
+ */
+private suspend fun centerLyricItem(listState: LazyListState, itemIndex: Int, viewportPx: Int) {
+    val visible = listState.layoutInfo.visibleItemsInfo
+    val known = visible.firstOrNull { it.index == itemIndex }
+    val size = known?.size
+        ?: visible.filter { it.index != 0 && it.key != "bottom_spacer" }.map { it.size }.takeIf { it.isNotEmpty() }?.average()?.toInt()
+        ?: (viewportPx / 6)
+    listState.animateScrollToItem(itemIndex, scrollOffset = size / 2 - viewportPx / 2)
+    if (known == null) {
+        val now = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == itemIndex } ?: return
+        val delta = (now.offset + now.size / 2f) - viewportPx / 2f
+        if (abs(delta) > 2f) listState.animateScrollBy(delta)
     }
 }
 
@@ -657,9 +757,8 @@ private fun computeFront(h: LayoutHolder, layout: TextLayoutResult, exactPos: Fl
 @Composable
 private fun DotifyLyricRow(
     line: SyncedLyricLine,
-    isActive: Boolean,
-    isPast: Boolean,
-    distance: Int,
+    itemIndex: Int,
+    activeIndex: State<Int>,
     posState: State<Float>,
     highlightMode: LyricsHighlightMode,
     fontSizeSp: Float,
@@ -677,13 +776,14 @@ private fun DotifyLyricRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val fade = animateFloatAsState(
-        targetValue = if (isActive) 1f else 0f,
-        animationSpec = tween(animDurationMs.coerceAtLeast(120), easing = FastOutSlowInEasing),
-        label = "line_fade"
-    )
-    val restTarget = if (distance <= 1) inactiveAlpha else (inactiveAlpha * 0.6f).coerceAtLeast(0.12f)
-    val rest = animateFloatAsState(restTarget, tween(260), label = "line_rest")
+    // Отношение к активной строке и анимации живут вне композиции: смена активной строки не рекомпозирует эту функцию
+    val rel = rememberRelation(itemIndex, activeIndex)
+    val restFor = remember(inactiveAlpha) {
+        { near: Boolean -> if (near) inactiveAlpha else (inactiveAlpha * 0.6f).coerceAtLeast(0.12f) }
+    }
+    val anim = rememberRowAnim(rel, animDurationMs, restFor)
+    val fade = anim.fade
+    val rest = anim.rest
 
     val holder = remember { LayoutHolder() }
     val text = line.text
@@ -692,25 +792,30 @@ private fun DotifyLyricRow(
 
     val lineHeightSp = fontSizeSp * 33f / 26f
     val align = if (textCenter) TextAlign.Center else TextAlign.Start
-    val baseStyle = TextStyle(
-        color = Color.White,
-        fontSize = fontSizeSp.sp,
-        lineHeight = lineHeightSp.sp,
-        textAlign = align,
-        fontWeight = FontWeight.Bold, // фиксированный вес — ширина символов не меняется
-        fontStyle = fontStyle,
-        fontFamily = fontFamily,
-        letterSpacing = (-0.3).sp,
-        shadow = Shadow(color = Color.Black.copy(alpha = 0.45f), offset = Offset.Zero, blurRadius = 10f)
-    )
-    val topStyle = baseStyle.copy(
-        color = if (glowStyle == 2) lerpColor(Color.White, accent, 0.18f) else Color.White,
-        shadow = when (glowStyle) {
-            1 -> Shadow(color = accent.copy(alpha = 0.55f), offset = Offset.Zero, blurRadius = 20f)
-            2 -> Shadow(color = accent.copy(alpha = 0.95f), offset = Offset.Zero, blurRadius = 36f)
-            else -> Shadow(color = Color.Black.copy(alpha = 0.65f), offset = Offset.Zero, blurRadius = 12f)
-        }
-    )
+    // Базовый (неактивный) слой БЕЗ тени с размытием: блюр-тень на каждой из десятков видимых строк тяжёлая для GPU,
+    // а свечение нужно только активной — оно у верхнего слоя и в drawBehind.
+    val baseStyle = remember(fontSizeSp, lineHeightSp, align, fontStyle, fontFamily) {
+        TextStyle(
+            color = Color.White,
+            fontSize = fontSizeSp.sp,
+            lineHeight = lineHeightSp.sp,
+            textAlign = align,
+            fontWeight = FontWeight.Bold, // фиксированный вес — ширина символов не меняется
+            fontStyle = fontStyle,
+            fontFamily = fontFamily,
+            letterSpacing = (-0.3).sp
+        )
+    }
+    val topStyle = remember(baseStyle, glowStyle, accent) {
+        baseStyle.copy(
+            color = if (glowStyle == 2) lerpColor(Color.White, accent, 0.18f) else Color.White,
+            shadow = when (glowStyle) {
+                1 -> Shadow(color = accent.copy(alpha = 0.55f), offset = Offset.Zero, blurRadius = 20f)
+                2 -> Shadow(color = accent.copy(alpha = 0.95f), offset = Offset.Zero, blurRadius = 36f)
+                else -> Shadow(color = Color.Black.copy(alpha = 0.65f), offset = Offset.Zero, blurRadius = 12f)
+            }
+        )
+    }
 
     Box(
         modifier = modifier
@@ -772,7 +877,7 @@ private fun DotifyLyricRow(
                         }
                         // неон: тугой тёплый ореол у фронта заливки (бегёт вместе со словами)
                         if (neon && wordMode && len > 0) {
-                            val prog = if (isPast) 1f else lineFillProgress(line, posState.value)
+                            val prog = if (rel.value and REL_PAST != 0) 1f else lineFillProgress(line, posState.value)
                             if (prog in 0.001f..0.999f) {
                                 computeFront(holder, layout, prog * len, len)
                                 val ln = holder.frontLine.coerceIn(0, layout.lineCount - 1)
@@ -810,20 +915,28 @@ private fun DotifyLyricRow(
                             alpha = 1f - (1f - activeDim) * f
                         }
                 )
-                // слой 2: яркий текст — заливка/пульс/свечение только в draw-фазе (без relayout)
-                if (distance <= 1) {
+                // слой 2: яркий текст — заливка/пульс/свечение только в draw-фазе (без relayout).
+                // Слой composed ВСЕГДА (раньше появлялся при distance <= 1: на каждой смене строки в композицию входил
+                // новый Text с замером текста — это и давало подлагивание). Скрытый слой ничего не стоит: alpha = 0,
+                // Offscreen включается только пока fade > 0, а draw выходит до чтения позиции (нет подписки на кадры).
+                run {
                     Text(
                         text = text,
                         style = topStyle,
                         modifier = Modifier
                             .fillMaxWidth()
                             .graphicsLayer {
-                                alpha = fade.value
-                                compositingStrategy = CompositingStrategy.Offscreen
+                                val f = fade.value
+                                alpha = f
+                                compositingStrategy = if (f > 0.001f) CompositingStrategy.Offscreen else CompositingStrategy.Auto
                             }
                             .drawWithContent {
+                                if (fade.value <= 0.001f) return@drawWithContent
                                 val layout = holder.layout
                                 val pos = posState.value
+                                val relNow = rel.value
+                                val isPast = relNow and REL_PAST != 0
+                                val isActive = relNow and REL_ACTIVE != 0
                                 if (layout == null || !wordMode || len <= 0) {
                                     drawContent()
                                     return@drawWithContent
@@ -914,7 +1027,7 @@ private fun DotifyLyricRow(
                 Text(
                     text = trText,
                     style = TextStyle(
-                        color = Color.White.copy(alpha = if (isActive) 0.78f else 0.5f),
+                        color = Color.White,
                         fontSize = trSize.sp,
                         lineHeight = (trSize * 1.3f).sp,
                         textAlign = align,
@@ -922,7 +1035,10 @@ private fun DotifyLyricRow(
                         fontStyle = fontStyle,
                         fontFamily = fontFamily
                     ),
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp)
+                        .graphicsLayer { alpha = 0.5f + 0.28f * fade.value }
                 )
             }
         }
@@ -940,8 +1056,8 @@ private val NOTE_GLYPHS = arrayOf("♪", "♫", "♪")
 @Composable
 private fun InterludeRow(
     item: InterludeItem,
-    isActive: Boolean,
-    distance: Int,
+    itemIndex: Int,
+    activeIndex: State<Int>,
     posState: State<Float>,
     fontSizeSp: Float,
     textCenter: Boolean,
@@ -953,13 +1069,13 @@ private fun InterludeRow(
     animDurationMs: Int,
     onClick: () -> Unit
 ) {
-    val fade = animateFloatAsState(
-        targetValue = if (isActive) 1f else 0f,
-        animationSpec = tween(animDurationMs.coerceAtLeast(120), easing = FastOutSlowInEasing),
-        label = "interlude_fade"
-    )
-    val restTarget = (if (distance <= 1) inactiveAlpha else inactiveAlpha * 0.6f).coerceAtLeast(0.12f) * 0.8f
-    val rest = animateFloatAsState(restTarget, tween(260), label = "interlude_rest")
+    val rel = rememberRelation(itemIndex, activeIndex)
+    val restFor = remember(inactiveAlpha) {
+        { near: Boolean -> (if (near) inactiveAlpha else inactiveAlpha * 0.6f).coerceAtLeast(0.12f) * 0.8f }
+    }
+    val anim = rememberRowAnim(rel, animDurationMs, restFor)
+    val fade = anim.fade
+    val rest = anim.rest
     val noteSize = fontSizeSp * 1.15f
     val shadow = when (glowStyle) {
         1 -> Shadow(color = accent.copy(alpha = 0.55f), offset = Offset.Zero, blurRadius = 18f)
@@ -998,6 +1114,13 @@ private fun InterludeRow(
                     modifier = Modifier
                         .graphicsLayer {
                             val f = fade.value
+                            if (f <= 0.001f) {
+                                // неактивный проигрыш: без тригонометрии и без подписки на позицию кадров
+                                alpha = rest.value
+                                scaleX = 1f
+                                scaleY = 1f
+                                return@graphicsLayer
+                            }
                             val pos = posState.value
                             val p = ((pos - item.startMs) / span).coerceIn(0f, 1f)
                             val seg = (p * 3f - k).coerceIn(0f, 1f)

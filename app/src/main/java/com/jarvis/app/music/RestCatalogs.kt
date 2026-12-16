@@ -87,6 +87,7 @@ internal class SpotifyCatalog(private val config: MusicConfig) : MusicCatalog {
 
     @Volatile private var token: String? = null
     @Volatile private var tokenExpiresAt = 0L
+    @Volatile private var tokenKeysVersion = -1
 
     override suspend fun search(query: String, limit: Int): CatalogResult = withContext(Dispatchers.IO) {
         val n = limit.coerceIn(1, 10) // Web API после 2026 принимает не больше 10 на тип
@@ -99,7 +100,7 @@ internal class SpotifyCatalog(private val config: MusicConfig) : MusicCatalog {
                 401 -> CatalogHttp.getJson(url, mapOf("Authorization" to "Bearer ${accessToken(force = true)}"))
                 403, 429 -> throw SourceUnavailableException(
                     if (e.code == 429) "Spotify: слишком много запросов, повторите позже"
-                    else "Spotify закрыл доступ этому токену. Введите свои Client ID и Secret в настройках музыки"
+                    else "Spotify: ошибка 403, доступ закрыт. Введите свои Client ID и Secret в настройках источников"
                 )
                 else -> throw e
             }
@@ -109,7 +110,8 @@ internal class SpotifyCatalog(private val config: MusicConfig) : MusicCatalog {
 
     private fun accessToken(force: Boolean = false): String {
         val cached = token
-        if (!force && cached != null && System.currentTimeMillis() < tokenExpiresAt - 60_000L) return cached
+        // ключи поменяли в настройках — прежний токен недействителен
+        if (!force && cached != null && tokenKeysVersion == config.keysVersion.value && System.currentTimeMillis() < tokenExpiresAt - 60_000L) return cached
         val id = config.spotifyClientId
         val secret = config.spotifyClientSecret
         if (id.isNotEmpty() && secret.isNotEmpty()) {
@@ -138,6 +140,7 @@ internal class SpotifyCatalog(private val config: MusicConfig) : MusicCatalog {
         if (t.isEmpty()) throw SourceUnavailableException("Spotify не выдал токен")
         token = t
         tokenExpiresAt = expiresAt
+        tokenKeysVersion = config.keysVersion.value
         return t
     }
 

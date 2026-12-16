@@ -4,6 +4,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import org.schabi.newpipe.extractor.InfoItem
 import org.schabi.newpipe.extractor.StreamingService
 import org.schabi.newpipe.extractor.channel.ChannelInfoItem
@@ -66,5 +67,61 @@ private class NewPipeCatalog(
 internal fun youTubeCatalog(): MusicCatalog =
     NewPipeCatalog(MusicSource.YOUTUBE, { NewPipeClient.youtube }, "music_songs", "music_albums", "music_artists")
 
-internal fun soundCloudCatalog(): MusicCatalog =
-    NewPipeCatalog(MusicSource.SOUNDCLOUD, { NewPipeClient.soundcloud }, "tracks", "albums", "users")
+/**
+ * SoundCloud: поиск через собственный клиент api-v2 с автоматическим client_id ([SoundCloudClient]) — работает из коробки.
+ * Если он не ответил или вернул пустоту, выдачу даёт прежний путь через NewPipeExtractor; пустой результат — только когда
+ * не нашлось ничего нигде, а ошибка сети не прячется за «ничего не нашлось».
+ */
+private class SoundCloudCatalog : MusicCatalog {
+    override val source = MusicSource.SOUNDCLOUD
+
+    private val fallback = NewPipeCatalog(MusicSource.SOUNDCLOUD, { NewPipeClient.soundcloud }, "tracks", "albums", "users")
+
+    override suspend fun search(query: String, limit: Int): CatalogResult = withContext(Dispatchers.IO) {
+        var ownError: IOException? = null
+        val own: CatalogResult? = try {
+            coroutineScope {
+                val tracks = async { SoundCloudClient.searchTracks(query, limit) }
+                val albums = async { try { SoundCloudClient.searchAlbums(query, limit) } catch (e: IOException) { emptyList() } }
+                val users = async { try { SoundCloudClient.searchUsers(query, limit) } catch (e: IOException) { emptyList() } }
+                CatalogResult(
+                    tracks = tracks.await().map {
+                        MusicTrack(
+                            source = source,
+                            externalId = it.url,
+                            title = it.title,
+                            artist = it.artist,
+                            coverUrl = it.coverUrl,
+                            durationMs = it.durationMs
+                        )
+                    },
+                    albums = albums.await().map {
+                        MusicAlbum(source, it.url, it.title, it.artist, it.coverUrl, it.trackCount)
+                    },
+                    artists = users.await().map { MusicArtist(source, it.url, it.name, it.avatarUrl, it.followers) }
+                )
+            }
+        } catch (e: IOException) {
+            ownError = e
+            null
+        }
+        if (own != null && own.tracks.isNotEmpty()) return@withContext own
+
+        // запасной путь: NewPipeExtractor (у него свой client_id, который мы тоже обновили)
+        var fbError: IOException? = null
+        val fb: CatalogResult? = try {
+            fallback.search(query, limit)
+        } catch (e: IOException) {
+            fbError = e
+            null
+        }
+        when {
+            fb != null && fb.tracks.isNotEmpty() -> fb
+            own != null -> own
+            fb != null -> fb
+            else -> throw (ownError ?: fbError ?: IOException("SoundCloud недоступен"))
+        }
+    }
+}
+
+internal fun soundCloudCatalog(): MusicCatalog = SoundCloudCatalog()

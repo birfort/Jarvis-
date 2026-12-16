@@ -10,8 +10,10 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.NoOpCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import java.io.File
@@ -32,6 +34,10 @@ import java.io.IOException
  * поэтому прослушанные треки стартуют мгновенно и играют офлайн. Подписанные ссылки YouTube живут несколько часов,
  * а ключ кэша от них не зависит.
  *
+ * Офлайн-загрузки (кнопка «Скачать», тариф CORE+) лежат в ОТДЕЛЬНОМ кэше без вытеснения (filesDir/offline_audio,
+ * NoOpCacheEvictor): «умный» LRU на 250 МБ не должен стирать то, что пользователь скачал сам. Цепочка чтения:
+ * офлайн-кэш (только чтение) → LRU-кэш → сеть. Запись в офлайн-кэш идёт только из [OfflineDownloads].
+ *
  * Чтобы в одном ключе не смешались байты разных потоков (другое видео, другой формат), выбранный поток «закрепляется»
  * в метаданных самого кэша (см. [pinOf]/[setPin]) и при следующем запуске разрешается точно таким же.
  */
@@ -44,6 +50,42 @@ object AudioCache {
 
     @Volatile
     private var cache: SimpleCache? = null
+
+    @Volatile
+    private var offlineCache: SimpleCache? = null
+
+    /** Кэш офлайн-загрузок: без вытеснения, в filesDir (система не чистит его при нехватке места). */
+    fun offline(context: Context): SimpleCache {
+        offlineCache?.let { return it }
+        synchronized(this) {
+            offlineCache?.let { return it }
+            val app = context.applicationContext
+            val dir = File(app.filesDir, "offline_audio").apply { mkdirs() }
+            val created = SimpleCache(dir, NoOpCacheEvictor(), StandaloneDatabaseProvider(app))
+            offlineCache = created
+            return created
+        }
+    }
+
+    /** Занятое офлайн-загрузками место в байтах. */
+    fun offlineUsedBytes(): Long = try { offlineCache?.cacheSpace ?: 0L } catch (_: Exception) { 0L }
+
+    /** Полностью ли лежит трек в офлайн-кэше (для сверки отметок в Room с диском). */
+    fun isOfflineCached(context: Context, key: String): Boolean = try {
+        val c = offline(context)
+        val len = ContentMetadata.getContentLength(c.getContentMetadata(key))
+        len > 0L && c.isCached(key, 0L, len)
+    } catch (_: Exception) {
+        false
+    }
+
+    /** Удаляет трек из офлайн-кэша. */
+    fun evictOffline(context: Context, key: String) {
+        try {
+            offline(context).removeResource(key)
+        } catch (_: Exception) {
+        }
+    }
 
     /** Единственный SimpleCache на процесс (два экземпляра на одну папку запрещены). Создаётся лениво, вне главного потока. */
     fun get(context: Context): SimpleCache {
@@ -92,13 +134,10 @@ object AudioCache {
         }
     }
 
-    /** Готовая фабрика источников данных для DefaultMediaSourceFactory. */
-    fun dataSourceFactory(context: Context): DataSource.Factory {
-        val app = context.applicationContext
-
+    /** Резолвер потока поверх OkHttp: ленивая подстановка настоящей ссылки (NewPipe / Audius). */
+    private fun resolvingFactory(): DataSource.Factory {
         val okHttp = OkHttpDataSource.Factory(MediaHttp.client).setUserAgent(MediaHttp.USER_AGENT)
-
-        val resolving = ResolvingDataSource.Factory(okHttp, ResolvingDataSource.Resolver { spec ->
+        return ResolvingDataSource.Factory(okHttp, ResolvingDataSource.Resolver { spec ->
             if (StreamResolver.isResolveUri(spec.uri)) {
                 val stream = StreamResolver.resolveBlocking(spec.uri)
                 var out = spec.withUri(Uri.parse(stream.url))
@@ -110,15 +149,43 @@ object AudioCache {
                 spec
             }
         })
+    }
+
+    /** LRU-кэш поверх резолвера. */
+    private fun lruCachedFactory(app: Context, resolving: DataSource.Factory): CacheDataSource.Factory =
+        CacheDataSource.Factory()
+            .setCache(get(app))
+            .setUpstreamDataSourceFactory(resolving)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+
+    /** Готовая фабрика источников данных для DefaultMediaSourceFactory. */
+    fun dataSourceFactory(context: Context): DataSource.Factory {
+        val app = context.applicationContext
+        val resolving = resolvingFactory()
 
         return DefaultDataSource.Factory(app, DataSource.Factory {
+            // офлайн-кэш снаружи и только на чтение: скачанный трек играет без сети и без поиска потока
             val cached = CacheDataSource.Factory()
-                .setCache(get(app))
-                .setUpstreamDataSourceFactory(resolving)
+                .setCache(offline(app))
+                .setCacheWriteDataSinkFactory(null)
+                .setUpstreamDataSourceFactory(lruCachedFactory(app, resolving))
                 .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
                 .createDataSource()
             CacheRouter(cached, resolving.createDataSource())
         })
+    }
+
+    /**
+     * Источник данных для скачивания: пишет в офлайн-кэш под тем же ключом, что и плеер (jt:…), а сеть берёт через
+     * резолвер напрямую, минуя LRU-кэш (иначе трек пришлось бы хранить дважды).
+     */
+    fun offlineWriterDataSource(context: Context): CacheDataSource {
+        val app = context.applicationContext
+        return CacheDataSource.Factory()
+            .setCache(offline(app))
+            .setUpstreamDataSourceFactory(resolvingFactory())
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+            .createDataSource()
     }
 
     /** Решает на open(): кэшировать ли этот запрос. Один экземпляр обслуживает один поток загрузки. */

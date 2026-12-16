@@ -11,11 +11,31 @@ enum class MusicSource(val label: String) {
     SPOTIFY("Spotify"),
     DEEZER("Deezer"),
     YANDEX("Яндекс Музыка"),
-    VK("VK Музыка");
+    VK("VK Музыка"),
+
+    /**
+     * Служебный «источник» для треков, перенесённых из старого хранилища (лайки и история профиля):
+     * у них есть только «Артист — Название». В поиске не участвует, поток подбирается при Play.
+     */
+    LOCAL("Моя библиотека");
 
     /** true — источник отдаёт сразу полные потоки; false — только метаданные, поток ищется при Play. */
     val hasOwnStreams: Boolean get() = this == YOUTUBE || this == SOUNDCLOUD
+
+    /** Участвует в поиске и в переключателе площадок. */
+    val searchable: Boolean get() = this != LOCAL
+
+    companion object {
+        /** Площадки для поиска и переключателя (без служебного LOCAL). */
+        val searchables: List<MusicSource> by lazy { values().filter { it.searchable } }
+    }
 }
+
+/**
+ * Ключ «артист|название» в нижнем регистре. Совпадает до символа со старым хранилищем лайков
+ * («like:артист|название» в SharedPreferences «dotify_likes»), поэтому без trim().
+ */
+fun likeKeyOf(artist: String, title: String): String = "${artist.lowercase()}|${title.lowercase()}"
 
 /** Трек выдачи. [source] — откуда он пришёл, сохраняется и при объединении двух источников. */
 data class MusicTrack(
@@ -48,9 +68,13 @@ data class MusicTrack(
         artist = artist,
         durationMs = durationMs,
         durationText = durationText,
-        streamUri = StreamResolver.metaUri(id, artist, title, source.name, externalId, durationMs),
+        // LOCAL-трек без src/ext: поток ищется по «Артист — Название», а ключ кэша общий с прежним playByQuery
+        streamUri = if (source == MusicSource.LOCAL) StreamResolver.metaUri(id, artist, title)
+        else StreamResolver.metaUri(id, artist, title, source.name, externalId, durationMs),
         isExplicit = isExplicit,
-        isDownloaded = false
+        isDownloaded = false,
+        // обложка едет вместе с треком: MediaItem, мини-плеер, большой плеер и остров берут её отсюда
+        artworkUrl = coverUrl?.takeIf { it.isNotBlank() }
     )
 }
 

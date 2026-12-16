@@ -518,6 +518,7 @@ class SystemMediaBridge(context: Context) {
         if (cur.title.isBlank()) return false
         val v = !flag(kind)
         try { prefs.edit().putBoolean("$kind:${likedKey(cur.artist, cur.title)}", v).apply() } catch (_: Exception) {}
+        com.jarvis.app.music.LibrarySync.onLegacyFlag(app, cur.artist, cur.title, kind, v)
         return v
     }
 
@@ -627,6 +628,8 @@ class SystemMediaBridge(context: Context) {
             if (cur.artist.equals(artist, ignoreCase = true) && cur.title.equals(title, ignoreCase = true)) {
                 shared.value = cur.copy(isLiked = liked)
             }
+            // единая библиотека: тот же лайк сразу попадает в Room-каталог (вкладка «Библиотека»)
+            com.jarvis.app.music.LibrarySync.onLegacyLike(context, artist, title, liked)
         }
 
         /** Фолбэк из уведомления плеера. Игнорируется, пока есть живая медиасессия. */

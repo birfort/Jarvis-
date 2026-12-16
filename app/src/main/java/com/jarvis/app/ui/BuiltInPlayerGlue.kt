@@ -5,6 +5,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalContext
@@ -12,6 +13,7 @@ import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.jarvis.app.player.JarvisArtwork
 import com.jarvis.app.ui.dotify.DotifyMediaState
 import com.jarvis.app.ui.dotify.MiniTransport
 import com.jarvis.app.ui.dotify.NowPlayingControls
@@ -97,6 +99,8 @@ internal class BuiltInControls(
     override fun toggleFlag(kind: String): Boolean {
         val v = !flag(kind)
         try { flagPrefs.edit().putBoolean(flagKey(kind), v).apply() } catch (_: Exception) {}
+        val t = player.currentTrack.value
+        com.jarvis.app.music.LibrarySync.onLegacyFlag(app, t.artist, t.title, kind, v)
         return v
     }
     override fun openSource(): Boolean {
@@ -136,6 +140,15 @@ internal fun rememberBuiltInMediaState(
     }
     val pos by posFlow.collectAsState(initial = 0L)
     val liked = remember(track.id, likeTick) { isTrackLiked(app, track) }
+    // Обложка текущего трека для мини-плеера, большого плеера и Dynamic Island: из общего кэша мгновенно, иначе грузится
+    // (URL каталога → iTunes/Deezer) и состояние обновляется само. Раньше art всегда был null, и висела нота.
+    val art by produceState(
+        initialValue = JarvisArtwork.peek(track.artworkUrl, track.artist, track.title),
+        track.id, track.artworkUrl, track.artist, track.title
+    ) {
+        value = JarvisArtwork.peek(track.artworkUrl, track.artist, track.title)
+            ?: JarvisArtwork.load(app, track.artworkUrl, track.artist, track.title)
+    }
 
     val idx = queue.indexOfFirst { it.id == track.id }
     val next = if (queue.isEmpty()) null else queue[(idx + 1).coerceAtLeast(0) % queue.size]
@@ -147,6 +160,7 @@ internal fun rememberBuiltInMediaState(
         positionMs = pos,
         durationMs = track.durationMs,
         packageName = app.packageName,
+        art = art,
         nextTrackHint = next?.let { "${it.artist} - ${it.title}" }.orEmpty(),
         queue = queue.map { it.title },
         queueIndex = idx,

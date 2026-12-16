@@ -10,9 +10,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.jarvis.app.music.LibrarySync
 import com.jarvis.app.music.MultiSourceMusicRepository
 import com.jarvis.app.music.MusicTrack
 import com.jarvis.app.player.JarvisAudioPlayer
+import com.jarvis.app.player.OfflineDownloads
+import com.jarvis.app.player.OfflineState
 import com.jarvis.app.ui.dotify.TrackArtworkCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -46,9 +49,13 @@ internal object CatalogPlayback {
 }
 
 /**
- * Общая часть экранов поиска, библиотеки и истории: воспроизведение, очередь, библиотека.
+ * Общая часть экранов поиска, библиотеки и истории: воспроизведение, очередь, библиотека, офлайн-загрузки.
  * Все записи в Room идут на Dispatchers.IO; состояние «в библиотеке» обновляется оптимистично,
  * поэтому сердечко/меню реагируют мгновенно, не дожидаясь Room.
+ *
+ * Единая библиотека: при создании любой из ViewModel запускается [LibrarySync.start] — лайки и история из старого
+ * хранилища профиля переносятся в Room (один раз, в фоне), а дальше лайк/дизлайк и история в любом месте приложения
+ * отражаются в обоих хранилищах сразу (см. LibrarySync и MultiSourceMusicRepository.addToLibrary и др.).
  */
 abstract class CatalogBaseViewModel(app: Application) : AndroidViewModel(app), TrackActions {
 
@@ -67,6 +74,7 @@ abstract class CatalogBaseViewModel(app: Application) : AndroidViewModel(app), T
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
 
     init {
+        LibrarySync.start(app)
         // как только Room совпал с ожиданием — оптимистичную запись снимаем
         viewModelScope.launch(Dispatchers.Default) {
             dbLibraryIds.collect { ids -> optimistic.update { m -> m.filter { (id, want) -> (id in ids) != want } } }
@@ -119,6 +127,21 @@ abstract class CatalogBaseViewModel(app: Application) : AndroidViewModel(app), T
 
     protected open fun onLibraryChanged(track: MusicTrack, inLibrary: Boolean) {}
 
+    /** Скачать / отменить / удалить офлайн-копию. Тариф уже проверен в UI (requestDownload). */
+    override fun toggleDownload(track: MusicTrack, state: OfflineState) {
+        val app = getApplication<Application>()
+        when (state) {
+            is OfflineState.None -> {
+                rememberArt(listOf(track))
+                repo.remember(listOf(track))
+                OfflineDownloads.download(app, track)
+                toast("Скачиваю: ${track.title}")
+            }
+            is OfflineState.Downloading -> OfflineDownloads.cancel(track)
+            is OfflineState.Done -> OfflineDownloads.remove(app, track)
+        }
+    }
+
     protected fun toast(msg: String) {
         Handler(Looper.getMainLooper()).post { Toast.makeText(getApplication<Application>(), msg, Toast.LENGTH_SHORT).show() }
     }
@@ -137,8 +160,12 @@ class LibraryViewModel(app: Application) : CatalogBaseViewModel(app) {
     private val filterFlow = snapshotFlow { filter }.debounce(120).map { it.trim().lowercase() }.distinctUntilChanged()
 
     /** null — первая загрузка (рисуем скелет, а не «пусто»). */
-    val tracks: StateFlow<List<MusicTrack>?> = combine(repo.library.onEach { rememberArt(it) }, filterFlow, hidden) { all, q, hide ->
-        all.filter { t ->
+    val tracks: StateFlow<List<MusicTrack>?> = combine(
+        repo.library.onEach { rememberArt(it) }, filterFlow, hidden, LibrarySync.ready
+    ) { all, q, hide, ready ->
+        // пока идёт перенос из старого хранилища, пустой список — это «ещё грузим», а не «Библиотека пуста»
+        if (!ready && all.isEmpty()) null
+        else all.filter { t ->
             t.id !in hide && (q.isEmpty() || t.title.lowercase().contains(q) || t.artist.lowercase().contains(q))
         }
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
@@ -195,8 +222,9 @@ class HistoryViewModel(app: Application) : CatalogBaseViewModel(app) {
         }
     }.onEach { rememberArt(it) }
 
-    val tracks: StateFlow<List<MusicTrack>?> = combine(source, hidden) { all, hide ->
-        if (hide.isEmpty()) all else all.filter { it.id !in hide }
+    val tracks: StateFlow<List<MusicTrack>?> = combine(source, hidden, LibrarySync.ready) { all, hide, ready ->
+        if (!ready && all.isEmpty()) null
+        else if (hide.isEmpty()) all else all.filter { it.id !in hide }
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     init {

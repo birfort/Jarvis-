@@ -32,6 +32,8 @@ class JarvisPlaybackService : MediaSessionService() {
         session = MediaSession.Builder(this, JarvisAudioPlayer.exo)
             .setId("jarvis-player")
             .setSessionActivity(open)
+            // обложки шторки, экрана блокировки и острова: общий кэш + браузерный User-Agent (см. ArtworkBitmapLoader)
+            .setBitmapLoader(ArtworkBitmapLoader(applicationContext))
             .build()
     }
 

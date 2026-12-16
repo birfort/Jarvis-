@@ -109,36 +109,10 @@ fun rememberListBottomPadding(overlayBottomBars: Boolean): Dp {
 // ───────────────────────── обложки без сторонних библиотек ─────────────────────────
 
 private object UrlBitmaps {
-    private val mem = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 12).toInt().coerceAtLeast(4 shl 20)) {
-        override fun sizeOf(key: String, value: Bitmap) = value.byteCount
-    }
-    private val gate = Semaphore(6)
-    private val failed = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    /** Общий кэш с плеером: обложка из выдачи в мини-плеере и в большом плеере появляется мгновенно. */
+    fun peek(url: String): Bitmap? = MediaHttp.Artwork.peek(url)
 
-    fun peek(url: String): Bitmap? = mem.get(url)
-
-    suspend fun load(url: String, px: Int): Bitmap? {
-        mem.get(url)?.let { return it }
-        failed[url]?.let { if (System.currentTimeMillis() - it < 120_000L) return null }
-        return gate.withPermit {
-            mem.get(url)?.let { return@withPermit it }
-            val bmp = try {
-                runInterruptible(Dispatchers.IO) {
-                    val req = Request.Builder().url(url).header("User-Agent", MediaHttp.USER_AGENT).build()
-                    MediaHttp.client.newCall(req).execute().use { r ->
-                        if (!r.isSuccessful) return@use null
-                        decode(r.body?.bytes() ?: return@use null, px)
-                    }
-                }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                null
-            }
-            if (bmp != null) mem.put(url, bmp) else failed[url] = System.currentTimeMillis()
-            bmp
-        }
-    }
+    suspend fun load(url: String, px: Int): Bitmap? = MediaHttp.Artwork.load(url)
 
     private fun decode(bytes: ByteArray, px: Int): Bitmap? {
         val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }

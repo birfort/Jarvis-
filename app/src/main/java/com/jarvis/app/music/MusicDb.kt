@@ -1,6 +1,7 @@
 package com.jarvis.app.music
 
 import android.content.Context
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -12,6 +13,8 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 /** История поисковых запросов. */
@@ -27,10 +30,15 @@ data class SearchHistoryEntity(
  *  - библиотека: [inLibrary] = true;
  *  - история прослушиваний: [lastPlayedAt] > 0 и счётчик [playCount];
  *  - кэш ссылок на поток: [streamUrl] с временем жизни [streamExpiresAt] (5 часов).
+ *
+ * Для единой библиотеки со старым хранилищем профиля (SharedPreferences «dotify_likes» / «birfort_tracks»):
+ *  - [likeKey] — «артист|название» в нижнем регистре, тот же ключ, что у старых лайков (см. [likeKeyOf]);
+ *  - [disliked] — реакция «не нравится»;
+ *  - [downloadedAt] > 0 — трек целиком скачан в офлайн-кэш (см. OfflineDownloads).
  */
 @Entity(
     tableName = "tracks",
-    indices = [Index("inLibrary"), Index("lastPlayedAt"), Index("playCount")]
+    indices = [Index("inLibrary"), Index("lastPlayedAt"), Index("playCount"), Index("likeKey"), Index("downloadedAt")]
 )
 data class TrackEntity(
     @PrimaryKey val id: String,
@@ -50,10 +58,14 @@ data class TrackEntity(
     val streamUserAgent: String? = null,
     val streamPin: String? = null,
     val streamSource: String? = null,
-    val streamExpiresAt: Long = 0L
+    val streamExpiresAt: Long = 0L,
+    @ColumnInfo(defaultValue = "''") val likeKey: String = "",
+    @ColumnInfo(defaultValue = "0") val disliked: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val downloadedAt: Long = 0L
 ) {
     fun toMusicTrack(): MusicTrack = MusicTrack(
-        source = runCatching { MusicSource.valueOf(source) }.getOrDefault(MusicSource.YOUTUBE),
+        // неизвестный источник (старые строки «OTHER») — это трек без площадки: LOCAL, а не YouTube
+        source = runCatching { MusicSource.valueOf(source) }.getOrDefault(MusicSource.LOCAL),
         externalId = externalId,
         title = title,
         artist = artist,
@@ -73,8 +85,18 @@ fun MusicTrack.toEntity(): TrackEntity = TrackEntity(
     album = album,
     coverUrl = coverUrl,
     durationMs = durationMs,
-    isExplicit = isExplicit
+    isExplicit = isExplicit,
+    likeKey = likeKeyOf(artist, title)
 )
+
+/** Трек, у которого известны только артист и название (старые лайки и история). */
+fun localEntity(artist: String, title: String): TrackEntity {
+    val key = likeKeyOf(artist, title)
+    return TrackEntity(
+        id = "LOCAL:$key", source = MusicSource.LOCAL.name, externalId = key,
+        title = title, artist = artist, likeKey = key
+    )
+}
 
 /** Ссылка на поток, лежащая в кэше. */
 data class CachedLink(
@@ -103,11 +125,45 @@ abstract class MusicDao {
 
     /** Создаёт трек или обновляет только описание: счётчики, библиотека и кэш ссылки не затираются. */
     @Transaction
-    open fun upsertMeta(t: TrackEntity) {
+    open fun upsertMeta(t0: TrackEntity) {
+        val t = if (t0.likeKey.isEmpty()) t0.copy(likeKey = likeKeyOf(t0.artist, t0.title)) else t0
         if (insertIgnore(t) == -1L) {
             refreshMeta(t.id, t.title, t.artist, t.album, t.coverUrl, t.durationMs, t.isExplicit)
+        } else if (t.source != MusicSource.LOCAL.name) {
+            absorbLocal(t.id, t.likeKey)
         }
     }
+
+    /**
+     * Появилась «настоящая» запись трека (с площадкой и обложкой), а раньше он жил как LOCAL из старого хранилища:
+     * переносим на неё библиотеку, историю, реакции и загрузку и удаляем дубль, чтобы в списках не было двух копий.
+     */
+    @Transaction
+    open fun absorbLocal(realId: String, key: String) {
+        if (key.isEmpty()) return
+        val local = byId("LOCAL:$key") ?: return
+        val real = byId(realId) ?: return
+        if (real.id == local.id) return
+        mergeInto(
+            realId,
+            inLibrary = real.inLibrary || local.inLibrary,
+            addedAt = maxOf(real.addedAt, local.addedAt),
+            playCount = maxOf(real.playCount, local.playCount),
+            lastPlayedAt = maxOf(real.lastPlayedAt, local.lastPlayedAt),
+            disliked = real.disliked || local.disliked,
+            downloadedAt = maxOf(real.downloadedAt, local.downloadedAt)
+        )
+        deleteById(local.id)
+    }
+
+    @Query(
+        "UPDATE tracks SET inLibrary = :inLibrary, addedAt = :addedAt, playCount = :playCount, lastPlayedAt = :lastPlayedAt, " +
+            "disliked = :disliked, downloadedAt = :downloadedAt WHERE id = :id"
+    )
+    abstract fun mergeInto(id: String, inLibrary: Boolean, addedAt: Long, playCount: Int, lastPlayedAt: Long, disliked: Boolean, downloadedAt: Long): Int
+
+    @Query("DELETE FROM tracks WHERE id = :id")
+    abstract fun deleteById(id: String): Int
 
     @Transaction
     open fun upsertMeta(list: List<TrackEntity>) {
@@ -125,10 +181,13 @@ abstract class MusicDao {
 
     /** Реальный старт воспроизведения: создать трек при необходимости и атомарно +1. Возвращает новый счётчик. */
     @Transaction
-    open fun registerPlayStart(t: TrackEntity, now: Long): Int {
+    open fun registerPlayStart(t0: TrackEntity, now: Long): Int {
+        val t = if (t0.likeKey.isEmpty()) t0.copy(likeKey = likeKeyOf(t0.artist, t0.title)) else t0
         upsertMeta(t)
-        incrementPlay(t.id, now)
-        return playCountOf(t.id)
+        // трек без площадки считаем на «настоящей» записи, если она уже есть (иначе в истории будут две копии)
+        val id = if (t.source == MusicSource.LOCAL.name) (preferredByKey(t.likeKey)?.id ?: t.id) else t.id
+        incrementPlay(id, now)
+        return playCountOf(id)
     }
 
     // ── библиотека и история ──
@@ -139,6 +198,9 @@ abstract class MusicDao {
     @Query("SELECT * FROM tracks WHERE lastPlayedAt > 0 ORDER BY lastPlayedAt DESC LIMIT :limit")
     abstract fun historyFlow(limit: Int): Flow<List<TrackEntity>>
 
+    @Query("SELECT * FROM tracks WHERE lastPlayedAt > 0 ORDER BY lastPlayedAt DESC LIMIT :limit")
+    abstract fun historyNow(limit: Int): List<TrackEntity>
+
     @Query("SELECT * FROM tracks WHERE playCount > 0 ORDER BY playCount DESC, lastPlayedAt DESC LIMIT :limit")
     abstract fun mostPlayedFlow(limit: Int): Flow<List<TrackEntity>>
 
@@ -147,6 +209,88 @@ abstract class MusicDao {
 
     @Query("SELECT * FROM tracks WHERE id = :id")
     abstract fun byId(id: String): TrackEntity?
+
+    /** Запись по ключу «артист|название»: настоящая (с площадкой) важнее LOCAL. */
+    @Query("SELECT * FROM tracks WHERE likeKey = :key ORDER BY (source = 'LOCAL') ASC, inLibrary DESC LIMIT 1")
+    abstract fun preferredByKey(key: String): TrackEntity?
+
+    @Query("SELECT * FROM tracks WHERE likeKey = :key")
+    abstract fun allByKey(key: String): List<TrackEntity>
+
+    @Query("SELECT * FROM tracks WHERE inLibrary = 1")
+    abstract fun libraryNow(): List<TrackEntity>
+
+    @Query("SELECT * FROM tracks WHERE likeKey = ''")
+    abstract fun withoutKey(): List<TrackEntity>
+
+    @Query("UPDATE tracks SET likeKey = :key WHERE id = :id")
+    abstract fun setKey(id: String, key: String): Int
+
+    @Query("UPDATE tracks SET inLibrary = :inLibrary, addedAt = :now WHERE likeKey = :key")
+    abstract fun setInLibraryByKey(key: String, inLibrary: Boolean, now: Long): Int
+
+    /** Лайк из старого хранилища: включает трек в библиотеку, а если его в Room ещё нет — создаёт LOCAL-запись. */
+    @Transaction
+    open fun likeByKey(artist: String, title: String, liked: Boolean, at: Long) {
+        if (artist.isBlank() && title.isBlank()) return
+        val key = likeKeyOf(artist, title)
+        if (liked) {
+            val row = preferredByKey(key)
+            if (row == null) {
+                insertIgnore(localEntity(artist, title))
+                setInLibrary("LOCAL:$key", true, at)
+            } else if (!row.inLibrary) {
+                setInLibrary(row.id, true, at)
+            }
+        } else {
+            setInLibraryByKey(key, false, 0L)
+        }
+    }
+
+    /** История из старого хранилища: поднимает lastPlayedAt и счётчик, но никогда не уменьшает уже накопленное. */
+    @Transaction
+    open fun mergeHistory(artist: String, title: String, lastAt: Long, plays: Int) {
+        if (artist.isBlank() && title.isBlank()) return
+        val key = likeKeyOf(artist, title)
+        var row = preferredByKey(key)
+        if (row == null) {
+            insertIgnore(localEntity(artist, title))
+            row = byId("LOCAL:$key")
+        }
+        val r = row ?: return
+        mergeInto(
+            r.id, r.inLibrary, r.addedAt, maxOf(r.playCount, plays), maxOf(r.lastPlayedAt, lastAt), r.disliked, r.downloadedAt
+        )
+    }
+
+    @Query("UPDATE tracks SET disliked = :disliked WHERE likeKey = :key")
+    abstract fun setDislikedByKey(key: String, disliked: Boolean): Int
+
+    /** «Не нравится»: если трека в Room ещё нет, заводим для него невидимую LOCAL-запись, чтобы реакция не потерялась. */
+    @Transaction
+    open fun dislikeByKey(artist: String, title: String, disliked: Boolean) {
+        if (artist.isBlank() && title.isBlank()) return
+        val key = likeKeyOf(artist, title)
+        if (disliked && preferredByKey(key) == null) insertIgnore(localEntity(artist, title))
+        setDislikedByKey(key, disliked)
+    }
+
+    @Query("UPDATE tracks SET lastPlayedAt = 0 WHERE likeKey = :key")
+    abstract fun removeFromHistoryByKey(key: String): Int
+
+    @Query("SELECT likeKey FROM tracks WHERE disliked = 1")
+    abstract fun dislikedKeys(): List<String>
+
+    // ── офлайн ──
+
+    @Query("SELECT id FROM tracks WHERE downloadedAt > 0")
+    abstract fun downloadedIdsFlow(): Flow<List<String>>
+
+    @Query("SELECT * FROM tracks WHERE downloadedAt > 0")
+    abstract fun downloadedNow(): List<TrackEntity>
+
+    @Query("UPDATE tracks SET downloadedAt = :at WHERE id = :id")
+    abstract fun setDownloaded(id: String, at: Long): Int
 
     @Query("UPDATE tracks SET inLibrary = :inLibrary, addedAt = :now WHERE id = :id")
     abstract fun setInLibrary(id: String, inLibrary: Boolean, now: Long): Int
@@ -166,7 +310,7 @@ abstract class MusicDao {
     abstract fun removeFromHistory(id: String): Int
 
     /** Строки, которые не нужны ни библиотеке, ни истории, ни живому кэшу ссылок. */
-    @Query("DELETE FROM tracks WHERE inLibrary = 0 AND lastPlayedAt = 0 AND streamExpiresAt < :now")
+    @Query("DELETE FROM tracks WHERE inLibrary = 0 AND lastPlayedAt = 0 AND downloadedAt = 0 AND disliked = 0 AND streamExpiresAt < :now")
     abstract fun purgeUnused(now: Long): Int
 
     // ── кэш ссылок ──
@@ -218,7 +362,7 @@ abstract class MusicDao {
 }
 
 /** Отдельная база музыки: не трогает JarvisDb (память, CRM) и не требует её миграций. */
-@Database(entities = [SearchHistoryEntity::class, TrackEntity::class], version = 1, exportSchema = false)
+@Database(entities = [SearchHistoryEntity::class, TrackEntity::class], version = 2, exportSchema = false)
 abstract class MusicDb : RoomDatabase() {
     abstract fun music(): MusicDao
 
@@ -226,9 +370,39 @@ abstract class MusicDb : RoomDatabase() {
         @Volatile
         private var inst: MusicDb? = null
 
+        /**
+         * 1 → 2: ключ «артист|название», реакция «не нравится», отметка офлайн-загрузки.
+         * Ключи уже существующих строк дозаполняются в Kotlin (SQLite lower() не понимает кириллицу).
+         */
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tracks ADD COLUMN likeKey TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN disliked INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN downloadedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_tracks_likeKey ON tracks (likeKey)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_tracks_downloadedAt ON tracks (downloadedAt)")
+                db.query("SELECT id, artist, title, source FROM tracks").use { c ->
+                    while (c.moveToNext()) {
+                        val id = c.getString(0)
+                        val key = likeKeyOf(c.getString(1).orEmpty(), c.getString(2).orEmpty())
+                        db.execSQL("UPDATE tracks SET likeKey = ? WHERE id = ?", arrayOf<Any>(key, id))
+                        // старые строки «OTHER» (трек без площадки) становятся LOCAL с общим id «LOCAL:артист|название»
+                        if (c.getString(3) == "OTHER") {
+                            db.execSQL(
+                                "UPDATE OR IGNORE tracks SET id = ?, source = 'LOCAL', externalId = ? WHERE id = ?",
+                                arrayOf<Any>("LOCAL:$key", key, id)
+                            )
+                        }
+                    }
+                }
+                db.execSQL("DELETE FROM tracks WHERE source = 'OTHER'") // дубли, которые не удалось переименовать
+            }
+        }
+
         fun get(context: Context): MusicDb =
             inst ?: synchronized(this) {
                 inst ?: Room.databaseBuilder(context.applicationContext, MusicDb::class.java, "jarvis_music.db")
+                    .addMigrations(MIGRATION_1_2)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { inst = it }

@@ -10,3 +10,4 @@
 -dontwarn org.mozilla.javascript.tools.**
 -dontwarn javax.script.**
 -dontwarn jdk.dynalink.**
+-keepclassmembers class org.schabi.newpipe.extractor.services.soundcloud.SoundcloudParsingHelper { static *; }

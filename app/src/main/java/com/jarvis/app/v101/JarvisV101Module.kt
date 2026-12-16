@@ -566,7 +566,9 @@ data class JarvisTrack(
     val streamUri: Uri? = null,
     val isExplicit: Boolean = false,
     val isDownloaded: Boolean = true,
-    val lyrics: List<LyricLineUi> = emptyList()
+    val lyrics: List<LyricLineUi> = emptyList(),
+    /** Обложка из метаданных каталога (Spotify / Deezer / Яндекс / YouTube...). null — у трека её нет, плеер ищет по «Артист — Название». */
+    val artworkUrl: String? = null
 )
 
 /**

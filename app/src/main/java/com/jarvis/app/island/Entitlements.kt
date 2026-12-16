@@ -8,8 +8,23 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.time.LocalDate
 
-/** Функции острова. Сейчас открыты на всех тарифах; разница между тарифами — в лимитах (TierLimits). */
-enum class Feature { MACROS, AUTOREPLY, LIVE_ACTIVITIES, TRANSLATOR, BRIEFING, CLIPBOARD, SCREEN_AI }
+/**
+ * Функции приложения. Функции острова (первые семь) открыты на всех тарифах: разница между тарифами — в лимитах (TierLimits).
+ * Музыкальные премиум-функции закрыты по тарифу, см. [Entitlements.required].
+ */
+enum class Feature {
+    MACROS, AUTOREPLY, LIVE_ACTIVITIES, TRANSLATOR, BRIEFING, CLIPBOARD, SCREEN_AI,
+    /** Поиск сразу по нескольким площадкам. */
+    MULTI_SEARCH,
+    /** Скачивание и офлайн-кэш треков. */
+    OFFLINE_DOWNLOAD,
+    /** Lossless-качество. */
+    LOSSLESS,
+    /** Пространственный звук 8D / 16D. */
+    SPATIAL_AUDIO,
+    /** Расширенные AI-функции (сверх базового чата с дневным лимитом). */
+    AI_TOOLS
+}
 
 object Entitlements {
     private val _tier = MutableStateFlow(Tier.FREE)
@@ -23,10 +38,19 @@ object Entitlements {
         _tier.value = t
     }
 
-    /** Минимальный тариф для функции. Пусто — открыто всем. */
-    private val required: Map<Feature, Tier> = emptyMap()
+    /** Минимальный тариф для функции. Нет в таблице — открыто всем. Базовый поиск и прослушивание сюда не попадают никогда. */
+    private val required: Map<Feature, Tier> = mapOf(
+        Feature.MULTI_SEARCH to Tier.CORE,
+        Feature.OFFLINE_DOWNLOAD to Tier.CORE,
+        Feature.SPATIAL_AUDIO to Tier.CORE,
+        Feature.AI_TOOLS to Tier.CORE,
+        Feature.LOSSLESS to Tier.APEX
+    )
 
-    fun has(feature: Feature): Boolean = tier.atLeast(required[feature] ?: Tier.FREE)
+    /** Какой тариф нужен функции (FREE — если она открыта всем). */
+    fun requiredTier(feature: Feature): Tier = required[feature] ?: Tier.FREE
+
+    fun has(feature: Feature): Boolean = tier.atLeast(requiredTier(feature))
 }
 
 /**

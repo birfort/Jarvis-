@@ -9,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.platform.LocalContext
 import com.jarvis.app.island.LyricsRepository
+import com.jarvis.app.player.MediaHttp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -132,7 +133,7 @@ object TrackArtworkCache {
 
         // 0) обложка из метаданных самого источника поиска
         knownCovers[key(artist, title)]?.let { known ->
-            val bmp = httpBytes(known)?.let { decodeSampled(it) }
+            val bmp = MediaHttp.Artwork.loadBlocking(known)
             if (bmp != null) return Loaded(bmp, Outcome.FOUND)
         }
 
@@ -178,35 +179,10 @@ object TrackArtworkCache {
         return Loaded(null, if (errored) Outcome.ERROR else Outcome.NOT_FOUND)
     }
 
-    private fun open(url: String): HttpURLConnection {
-        val c = URL(url).openConnection() as HttpURLConnection
-        c.connectTimeout = 2000
-        c.readTimeout = 2500
-        c.setRequestProperty("User-Agent", "birfort/4.7 (com.jarvis.app)")
-        return c
-    }
+    // сеть: общий OkHttp-клиент (браузерный User-Agent, редиректы, Referer-повтор после 403)
+    private fun httpText(url: String): String? = MediaHttp.getText(url)
 
-    private fun httpText(url: String): String? {
-        val c = open(url)
-        return try {
-            if (c.responseCode !in 200..299) null else c.inputStream.bufferedReader().use { it.readText() }
-        } catch (_: Throwable) {
-            null
-        } finally {
-            c.disconnect()
-        }
-    }
-
-    private fun httpBytes(url: String): ByteArray? {
-        val c = open(url)
-        return try {
-            if (c.responseCode !in 200..299) null else c.inputStream.use { it.readBytes() }
-        } catch (_: Throwable) {
-            null
-        } finally {
-            c.disconnect()
-        }
-    }
+    private fun httpBytes(url: String): ByteArray? = MediaHttp.getImageBytes(url)
 
     /** Декодирует картинку с inSampleSize так, чтобы сторона была около 256 px. */
     private fun decodeSampled(bytes: ByteArray): Bitmap? {

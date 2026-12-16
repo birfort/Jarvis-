@@ -1,5 +1,7 @@
 package com.jarvis.app.ui.dotify
 
+import com.jarvis.app.island.Feature
+import com.jarvis.app.ui.TierGate
 import android.content.Context
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -2227,7 +2229,10 @@ private fun SoundSheet(
                         family = family,
                         modifier = Modifier.weight(if (i == 0) 1.6f else 1f),
                         activeColor = if (i == 0) Color(0xFFEFFBF5) else accent
-                    ) { update(cur().copy(space = i)) }
+                    ) {
+                        // 8D/16D — с тарифа CORE; без него открываем плашку тарифов вместо молчаливого отказа
+                        if (i == 0 || TierGate.check(Feature.SPATIAL_AUDIO)) update(cur().copy(space = i))
+                    }
                 }
             }
             ReverbBar(s.reverb, { update(cur().copy(reverb = it)) }, family)

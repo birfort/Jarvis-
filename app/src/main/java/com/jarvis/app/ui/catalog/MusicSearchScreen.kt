@@ -2,6 +2,8 @@ package com.jarvis.app.ui.catalog
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,14 +30,17 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -43,11 +48,24 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.jarvis.app.ui.al
+import com.jarvis.app.island.Entitlements
+import com.jarvis.app.island.Feature
+import com.jarvis.app.music.MusicSource
+import com.jarvis.app.ui.TierGate
 import com.jarvis.app.ui.theme.J
 
 /**
  * Экран поиска: строка + капсула источников, «Недавнее» до ввода, чипсы и выдача (Всё / Треки / Альбомы / Артисты).
+ *
+ * Что важно для ввода и фокуса:
+ *  - текст запроса живёт во ViewModel (vm.query), поэтому переключение Поиск / Библиотека / История его не сбрасывает;
+ *  - поле читает vm.query только внутри [SearchHeader]: от каждой буквы перерисовывается шапка, а не весь экран;
+ *  - клавиатуру прячет только настоящая прокрутка пальцем. Раньше её прятал любой скролл, в том числе программный
+ *    scrollToItem(0) при приходе новой выдачи, и фокус терялся прямо во время набора;
+ *  - «X» очищает запрос и оставляет фокус в поле; Search на клавиатуре прячет её, снимает фокус и запускает поиск.
+ *
+ * Тарифы: поиск по одной площадке доступен всем. Выбор второй площадки — Feature.MULTI_SEARCH (CORE+); без тарифа вместо
+ * молчаливого отказа открывается плашка CORE / APEX (TierGate).
  *
  * @param overlayBottomBars true — экран лежит под мини-плеером и навигацией (edge-to-edge): список сам оставляет под ними место.
  *                          false — хост (Scaffold.bottomBar) уже отдаёт padding.
@@ -66,37 +84,45 @@ fun MusicSearchScreen(
     val bottomPad = rememberListBottomPadding(overlayBottomBars)
 
     var showSources by remember { mutableStateOf(false) }
+    var showKeys by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
+    val searchFocus = remember { FocusRequester() }
 
-    // новая выдача или другая вкладка — к началу списка
-    LaunchedEffect(state.content?.query, state.tab) { listState.scrollToItem(0) }
-    // прокрутка прячет клавиатуру
+    // Узкие «срезы» состояния: читаются только в своих маленьких composable, а не во всём экране.
+    val tabState = remember { derivedStateOf { state.tab } }
+    val loadingState = remember { derivedStateOf { state.loading } }
+
+    // Новая выдача или другая вкладка — к началу списка. Но не при первом показе экрана: иначе, вернувшись из
+    // «Библиотеки», пользователь каждый раз оказывался бы наверху вместо сохранённой позиции.
+    val resultKey = state.content?.query to state.tab
+    var shownKey by remember { mutableStateOf(resultKey) }
+    LaunchedEffect(resultKey) {
+        if (resultKey != shownKey) {
+            shownKey = resultKey
+            listState.scrollToItem(0)
+        }
+    }
+    // Клавиатуру прячет только перетаскивание списка пальцем (а не программная прокрутка выше).
     LaunchedEffect(listState) {
-        snapshotFlow { listState.isScrollInProgress }.collect { if (it) { keyboard?.hide(); focus.clearFocus() } }
+        listState.interactionSource.interactions.collect {
+            if (it is DragInteraction.Start) {
+                keyboard?.hide()
+                focus.clearFocus()
+            }
+        }
     }
 
     Column(modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            GlassSearchField(
-                value = vm.query,
-                placeholder = "Поиск",
-                onValueChange = vm::onQueryChange,
-                onClear = vm::clearQuery,
-                onSearch = { vm.submit(); keyboard?.hide() },
-                modifier = Modifier.weight(1f)
-            )
-            Spacer(Modifier.width(10.dp))
-            SourceCapsule(sources, onClick = { keyboard?.hide(); showSources = true })
-        }
-
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            SearchTab.values().forEach { t -> FilterPill(t.label, state.tab == t) { vm.selectTab(t) } }
-        }
-        Box(Modifier.fillMaxWidth().height(3.dp)) {
-            if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = j.accent, trackColor = Color.Transparent)
-        }
+        SearchHeader(
+            vm = vm,
+            sources = sources,
+            focusRequester = searchFocus,
+            onOpenSources = { keyboard?.hide(); showSources = true }
+        )
+        SearchTabsRow(tabState, onSelect = vm::selectTab)
+        SearchProgress(loadingState, j.accent)
 
         LazyColumn(
             state = listState,
@@ -130,6 +156,11 @@ fun MusicSearchScreen(
                         item(key = "failures") {
                             Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 c.failures.forEach { CText(it, size = 12.sp, color = j.warn, maxLines = 2) }
+                                // 403 / «нужен ключ»: быстрый переход к окну ключей Spotify / VK
+                                if (c.failures.any(::failureNeedsKeys)) {
+                                    Spacer(Modifier.height(6.dp))
+                                    ApiSettingsEntry(onClick = { keyboard?.hide(); showKeys = true })
+                                }
                             }
                         }
                     }
@@ -175,7 +206,86 @@ fun MusicSearchScreen(
         }
     }
 
-    if (showSources) SourcePickerSheet(selected = sources, onChange = vm::setSources, onDismiss = { showSources = false })
+    if (showKeys) SourceSettingsSheet(onDismiss = { showKeys = false })
+
+    if (showSources) {
+        SourcePickerSheet(
+            selected = sources,
+            onChange = { next ->
+                // Одна площадка — всем. Две и больше (мультипоиск) — по тарифу.
+                if (next.size <= 1 || Entitlements.has(Feature.MULTI_SEARCH)) {
+                    vm.setSources(next)
+                } else {
+                    // закрываем шторку источников, чтобы плашка тарифов не легла поверх второй шторки
+                    showSources = false
+                    TierGate.check(Feature.MULTI_SEARCH)
+                }
+            },
+            onDismiss = { showSources = false }
+        )
+    }
+}
+
+/** Строка поиска + капсула источников. Единственное место, где читается vm.query: от набора перерисовывается только оно. */
+@Composable
+private fun SearchHeader(
+    vm: MusicSearchViewModel,
+    sources: List<MusicSource>,
+    focusRequester: FocusRequester,
+    onOpenSources: () -> Unit
+) {
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focus = LocalFocusManager.current
+    val tapSource = remember { MutableInteractionSource() }
+
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        GlassSearchField(
+            value = vm.query,
+            placeholder = "Поиск",
+            onValueChange = vm::onQueryChange,
+            // «X»: чистим запрос, но фокус остаётся в поле и клавиатура не закрывается
+            onClear = {
+                vm.clearQuery()
+                focusRequester.requestFocus()
+                keyboard?.show()
+            },
+            // Search/Done: прячем клавиатуру, снимаем фокус и сразу ищем, не дожидаясь debounce
+            onSearch = {
+                vm.submit()
+                keyboard?.hide()
+                focus.clearFocus()
+            },
+            // тап по иконке лупы и полям вокруг текста тоже открывает клавиатуру, а не только тап ровно по тексту
+            modifier = Modifier
+                .weight(1f)
+                .clickable(interactionSource = tapSource, indication = null) {
+                    focusRequester.requestFocus()
+                    keyboard?.show()
+                },
+            focusModifier = Modifier.focusRequester(focusRequester)
+        )
+        Spacer(Modifier.width(10.dp))
+        SourceCapsule(sources, onClick = onOpenSources)
+    }
+}
+
+@Composable
+private fun SearchTabsRow(tab: State<SearchTab>, onSelect: (SearchTab) -> Unit) {
+    val tabs = remember { SearchTab.values().toList() }
+    val current = tab.value
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        tabs.forEach { t -> FilterPill(t.label, current == t) { onSelect(t) } }
+    }
+}
+
+@Composable
+private fun SearchProgress(loading: State<Boolean>, accent: Color) {
+    Box(Modifier.fillMaxWidth().height(3.dp)) {
+        if (loading.value) LinearProgressIndicator(Modifier.fillMaxWidth(), color = accent, trackColor = Color.Transparent)
+    }
 }
 
 @Composable

@@ -1,6 +1,25 @@
 package com.jarvis.app.ui.catalog
 
 import androidx.compose.animation.animateContentSize
+import android.widget.Toast
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import com.jarvis.app.music.MultiSourceMusicRepository
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,6 +43,8 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,6 +63,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jarvis.app.cloud.Tier
+import com.jarvis.app.island.Entitlements
 import com.jarvis.app.music.MusicConfig
 import com.jarvis.app.music.MusicSource
 import com.jarvis.app.ui.al
@@ -57,6 +80,7 @@ fun MusicSource.shortLabel(): String = when (this) {
     MusicSource.DEEZER -> "Deezer"
     MusicSource.YANDEX -> "Yandex"
     MusicSource.VK -> "VK"
+    MusicSource.LOCAL -> "Моя"
 }
 
 /** Иконка источника, нарисованная кодом: никаких ассетов и лишних зависимостей. */
@@ -104,6 +128,13 @@ fun SourceIcon(source: MusicSource, size: Dp, modifier: Modifier = Modifier) {
                 for (i in 0..2) drawLine(Color.White, Offset(6.6f * u, (8.4f + i * 3.6f) * u), Offset(17.4f * u, (8.4f + i * 3.6f) * u), 1.9f * u, StrokeCap.Round)
             }
             MusicSource.YANDEX -> star(Color(0xFFFFD21E), 12f * u, 5.2f * u, 10)
+            MusicSource.LOCAL -> {
+                // «моя музыка»: серый диск с нотой (трек из старого хранилища, без площадки)
+                drawCircle(Color(0xFF7C8798), 12f * u, Offset(12f * u, 12f * u))
+                drawCircle(Color.White, 2.6f * u, Offset(10f * u, 16.2f * u))
+                drawLine(Color.White, Offset(12.3f * u, 16f * u), Offset(12.3f * u, 7.2f * u), 1.6f * u, StrokeCap.Round)
+                drawLine(Color.White, Offset(12.3f * u, 7.2f * u), Offset(16.4f * u, 8.6f * u), 1.6f * u, StrokeCap.Round)
+            }
             MusicSource.VK -> Unit
         }
     }
@@ -124,11 +155,16 @@ private fun DrawScope.star(color: Color, outer: Float, inner: Float, points: Int
     drawPath(p, color)
 }
 
-/** Капсула справа от строки поиска: 1 иконка или 2 иконки рядом в одной стеклянной пилюле. */
+/**
+ * Капсула справа от строки поиска: 1–3 иконки рядом в одной стеклянной пилюле. Когда выбрано больше трёх (APEX),
+ * показываются первые три и счётчик «+N»: капсула не растёт во всю ширину строки поиска.
+ */
 @Composable
 fun SourceCapsule(sources: List<MusicSource>, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val j = J()
     val shape = RoundedCornerShape(50)
+    val shown = sources.take(CAPSULE_ICONS)
+    val extra = sources.size - shown.size
     Row(
         modifier
             .animateContentSize()
@@ -140,15 +176,21 @@ fun SourceCapsule(sources: List<MusicSource>, onClick: () -> Unit, modifier: Mod
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        sources.forEach { s -> key(s) { SourceIcon(s, 26.dp) } }
+        shown.forEach { s -> key(s) { SourceIcon(s, 26.dp) } }
+        if (extra > 0) CText("+$extra", size = 15.sp, weight = FontWeight.SemiBold, color = j.accent)
     }
 }
 
-/** Логика выбора: 1..2 источника. Третий выбранный вытесняет самый старый, единственный нельзя снять. */
-internal fun toggleSource(cur: List<MusicSource>, s: MusicSource): List<MusicSource> = when {
+private const val CAPSULE_ICONS = 3
+
+/**
+ * Логика выбора. Выбранный источник снимается (единственный снять нельзя). Если лимит [max] исчерпан, самый старый
+ * выбор вытесняется новым; у APEX лимита нет (max = Int.MAX_VALUE), там вытеснения не бывает.
+ */
+internal fun toggleSource(cur: List<MusicSource>, s: MusicSource, max: Int): List<MusicSource> = when {
     s in cur -> if (cur.size > 1) cur - s else cur
-    cur.size < MusicConfig.MAX_ACTIVE -> cur + s
-    else -> listOf(cur.last(), s)
+    cur.size < max -> cur + s
+    else -> cur.drop(cur.size - max + 1) + s
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -160,6 +202,11 @@ fun SourcePickerSheet(
 ) {
     val j = J()
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val tier by Entitlements.tierFlow.collectAsState()
+    // FREE: даём «выбрать» вторую площадку по лимиту CORE: экран поиска покажет плашку тарифов вместо молчаливого отказа
+    val max = MusicConfig.maxActiveFor(if (tier == Tier.FREE) Tier.CORE else tier)
+    val all = MusicSource.searchables
+    var showKeys by remember { mutableStateOf(false) }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = state,
@@ -171,10 +218,30 @@ fun SourcePickerSheet(
             Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp).padding(bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            CText("Источники", size = 20.sp, weight = FontWeight.Bold)
-            CText("Выбери один или два: выдача объединится", size = 12.sp, color = j.muted)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CText("Источники", size = 20.sp, weight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                if (tier == Tier.APEX) {
+                    val allOn = selected.size >= all.size
+                    CText(
+                        if (allOn) "Только одна" else "Выбрать все",
+                        size = 14.sp, color = j.accent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onChange(if (allOn) listOf(selected.first()) else all) }
+                            .padding(8.dp)
+                    )
+                }
+            }
+            CText(
+                when (tier) {
+                    Tier.FREE -> "Одна площадка. Несколько сразу — с тарифа CORE"
+                    Tier.CORE -> "Выбери до трёх: выдача объединится. Без лимита — на APEX"
+                    Tier.APEX -> "Любое число площадок сразу: выдача объединится"
+                },
+                size = 12.sp, color = j.muted, maxLines = 2
+            )
             Spacer(Modifier.height(6.dp))
-            MusicSource.values().forEach { s ->
+            all.forEach { s ->
                 val on = s in selected
                 val shape = RoundedCornerShape(18.dp)
                 Row(
@@ -183,7 +250,7 @@ fun SourcePickerSheet(
                         .clip(shape)
                         .background(if (on) j.accent.al(0.12f) else Color.White.copy(alpha = 0.04f))
                         .border(1.dp, if (on) j.accent.al(0.55f) else Color.White.copy(alpha = 0.08f), shape)
-                        .clickable { onChange(toggleSource(selected, s)) }
+                        .clickable { onChange(toggleSource(selected, s, max)) }
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -193,6 +260,170 @@ fun SourcePickerSheet(
                     if (on) Icon(Icons.Rounded.Check, contentDescription = "Выбрано", tint = j.accent, modifier = Modifier.size(24.dp))
                 }
             }
+            Spacer(Modifier.height(6.dp))
+            ApiSettingsEntry(onClick = { showKeys = true })
+            if (showKeys) SourceSettingsSheet(onDismiss = { showKeys = false })
         }
     }
+}
+
+/** Пункт «Настройка источников (API)»: открывает окно ключей. Используется в шторке источников и под сообщением об ошибке 403. */
+@Composable
+fun ApiSettingsEntry(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val j = J()
+    val shape = RoundedCornerShape(18.dp)
+    Row(
+        modifier
+            .fillMaxWidth()
+            .glass(shape, dark = true, tint = j.accent.al(0.05f), strength = 0.4f)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(Icons.Rounded.Settings, contentDescription = null, tint = j.accent, modifier = Modifier.size(26.dp))
+        Spacer(Modifier.size(16.dp))
+        Column(Modifier.weight(1f)) {
+            CText("Настройка источников (API)", size = 16.sp, weight = FontWeight.SemiBold)
+            CText("Ключи Spotify и токен VK", size = 12.sp, color = j.muted)
+        }
+    }
+}
+
+/** Подсказка «нужен ключ» по тексту ошибки источника: 403, Client ID / Secret, токен. */
+fun failureNeedsKeys(message: String): Boolean {
+    val m = message.lowercase()
+    return "403" in m || "client id" in m || "токен" in m || "настройках" in m
+}
+
+/**
+ * Окно ключей в общем стеклянном стиле: Spotify Client ID / Secret (developer.spotify.com), токен VK и необязательный
+ * токен Яндекса. Значения хранятся в зашифрованном хранилище (MusicConfig); после сохранения токены каталогов и кэш
+ * выдачи сбрасываются, так что новый поиск идёт уже с ключами.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SourceSettingsSheet(onDismiss: () -> Unit) {
+    val j = J()
+    val ctx = LocalContext.current
+    val repo = remember { MultiSourceMusicRepository.get(ctx.applicationContext) }
+    val config = repo.config
+    val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val uri = LocalUriHandler.current
+
+    var spId by remember { mutableStateOf(config.spotifyClientId) }
+    var spSecret by remember { mutableStateOf(config.spotifyClientSecret) }
+    var vk by remember { mutableStateOf(config.vkToken) }
+    var ya by remember { mutableStateOf(config.yandexToken) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = state,
+        containerColor = Color(0xFF0B0E10).copy(alpha = 0.97f),
+        scrimColor = Color.Black.copy(alpha = 0.55f),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    ) {
+        Column(
+            Modifier.fillMaxWidth().imePadding().navigationBarsPadding()
+                .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            CText("Настройка источников (API)", size = 20.sp, weight = FontWeight.Bold)
+            CText(
+                "SoundCloud, YouTube и Deezer работают без ключей. Spotify и VK без них часто отвечают ошибкой 403.",
+                size = 12.sp, color = j.muted, maxLines = 3
+            )
+
+            KeySection("Spotify", icon = { SourceIcon(MusicSource.SPOTIFY, 24.dp) }, filled = spId.isNotBlank() && spSecret.isNotBlank()) {
+                KeyField("Client ID", spId, { spId = it })
+                KeyField("Client Secret", spSecret, { spSecret = it }, secret = true)
+                LinkChip("Получить ключи: developer.spotify.com") { runCatching { uri.openUri("https://developer.spotify.com/dashboard") } }
+            }
+            KeySection("VK Музыка", icon = { SourceIcon(MusicSource.VK, 24.dp) }, filled = vk.isNotBlank()) {
+                KeyField("Токен пользователя (access_token)", vk, { vk = it }, secret = true)
+                CText("Нужен токен пользователя с доступом к аудио: поиск по VK без него не работает.", size = 12.sp, color = j.muted, maxLines = 3)
+            }
+            KeySection("Яндекс Музыка (по желанию)", icon = { SourceIcon(MusicSource.YANDEX, 24.dp) }, filled = ya.isNotBlank()) {
+                KeyField("OAuth-токен", ya, { ya = it }, secret = true)
+            }
+
+            val shape = RoundedCornerShape(50)
+            Box(
+                Modifier.fillMaxWidth().height(52.dp)
+                    .clip(shape).background(j.accent.al(0.9f))
+                    .clickable {
+                        config.spotifyClientId = spId
+                        config.spotifyClientSecret = spSecret
+                        config.vkToken = vk
+                        config.yandexToken = ya
+                        repo.clearSearchCache()
+                        Toast.makeText(ctx, "Ключи сохранены", Toast.LENGTH_SHORT).show()
+                        onDismiss()
+                    },
+                contentAlignment = Alignment.Center
+            ) { CText("Сохранить", size = 17.sp, weight = FontWeight.Bold, color = Color(0xFF0B0E10)) }
+        }
+    }
+}
+
+@Composable
+private fun KeySection(title: String, icon: @Composable () -> Unit, filled: Boolean, content: @Composable () -> Unit) {
+    val j = J()
+    val shape = RoundedCornerShape(20.dp)
+    Column(
+        Modifier.fillMaxWidth()
+            .glass(shape, dark = true, tint = j.accent.al(0.04f), strength = 0.35f)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            icon()
+            Spacer(Modifier.size(10.dp))
+            CText(title, size = 16.sp, weight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            CText(if (filled) "задан" else "не задан", size = 12.sp, color = if (filled) j.accent else j.muted)
+        }
+        content()
+    }
+}
+
+@Composable
+private fun KeyField(label: String, value: String, onChange: (String) -> Unit, secret: Boolean = false) {
+    val j = J()
+    val clipboard = LocalClipboardManager.current
+    var visible by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(14.dp)
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        CText(label, size = 12.sp, color = j.muted)
+        Row(
+            Modifier.fillMaxWidth().clip(shape).background(Color.White.copy(alpha = 0.06f))
+                .border(1.dp, Color.White.copy(alpha = 0.10f), shape)
+                .padding(start = 14.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            BasicTextField(
+                value = value,
+                onValueChange = { onChange(it.replace("\n", "").replace(" ", "")) },
+                singleLine = true,
+                textStyle = TextStyle(color = j.text, fontSize = 15.sp),
+                cursorBrush = SolidColor(j.accent),
+                visualTransformation = if (secret && !visible) PasswordVisualTransformation() else VisualTransformation.None,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                modifier = Modifier.weight(1f).padding(vertical = 14.dp)
+            )
+            if (secret) {
+                CText(if (visible) "скрыть" else "показать", size = 12.sp, color = j.muted,
+                    modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { visible = !visible }.padding(8.dp))
+            }
+            CText("вставить", size = 12.sp, color = j.accent,
+                modifier = Modifier.clip(RoundedCornerShape(10.dp))
+                    .clickable { clipboard.getText()?.text?.let { onChange(it.trim().replace("\n", "").replace(" ", "")) } }
+                    .padding(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun LinkChip(text: String, onClick: () -> Unit) {
+    val j = J()
+    CText(text, size = 13.sp, color = j.accent,
+        modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick).padding(vertical = 6.dp))
 }

@@ -10,73 +10,152 @@ import kotlin.math.abs
 
 /**
  * Подбор полного потока по «Артист - Название» для источников, которые отдают только метаданные
- * (Spotify, Deezer, Яндекс, VK), а также запасной путь для трека без источника.
+ * (Spotify, Deezer, Яндекс, VK), а также запасной путь для трека без источника и резервный поиск после сбоя.
  *
  * Порядок: YouTube Music (песни) → SoundCloud (треки) → обычный YouTube (видео, с жёсткими рамками по длительности).
- * Кандидат принимается только если его длительность отличается от ожидаемой не более чем на ±5 секунд
+ * Строгий режим ([match]): кандидат принимается только если его длительность отличается от ожидаемой не более чем на ±5 секунд
  * (это отсекает превью, лайвы, ремиксы и версии с интро) и название/артист достаточно похожи.
+ * Мягкий режим ([matchLoose]) нужен, когда строгий ничего не дал или основной источник упал: длительность не проверяется
+ * (достаточно, чтобы она была не короче 45 секунд), порог похожести ниже, запросов несколько, исключённые адреса пропускаются.
+ *
+ * В каждом шаге пробуются до трёх лучших кандидатов, а не только лучший: у одного видео поток может оказаться недоступным
+ * (возрастное ограничение, региональный запрет), и раньше именно из-за этого трек «не находился».
  */
 object StreamMatcher {
     const val DURATION_TOLERANCE_MS = 5_000L
     private const val MIN_VIDEO_SECONDS = 45L
     private const val MAX_VIDEO_SECONDS = 15 * 60L
+    private const val CANDIDATES_PER_STEP = 3
+    private const val LOOSE_MIN_SCORE = 40
 
     private val modifiers = Regex(
         "(?i)\\b(live|cover|karaoke|instrumental|nightcore|slowed|sped up|8d|16d|reverb|reaction|mashup|remix|acoustic)\\b"
     )
 
-    private class Step(val service: () -> StreamingService, val filter: String, val strict: Boolean)
+    /** Кандидат из поисковой выдачи любого сервиса. */
+    private class Cand(val url: String, val name: String, val uploader: String, val seconds: Long)
+
+    private enum class Kind { YT_MUSIC, SOUNDCLOUD, YT_VIDEO }
+
+    private class Step(val kind: Kind, val strict: Boolean)
 
     private val steps = listOf(
-        Step({ NewPipeClient.youtube }, "music_songs", false),
-        Step({ NewPipeClient.soundcloud }, "tracks", false),
-        Step({ NewPipeClient.youtube }, "videos", true)
+        Step(Kind.YT_MUSIC, false),
+        Step(Kind.SOUNDCLOUD, false),
+        Step(Kind.YT_VIDEO, true)
     )
 
     /** null — подходящего потока нет. IOException — нет связи (и ничего не найдено). */
     @Throws(IOException::class)
-    fun match(artist: String, title: String, durationMs: Long): ResolvedStream? {
+    fun match(artist: String, title: String, durationMs: Long): ResolvedStream? =
+        run(artist, title, durationMs, listOf(queryOf(artist, title, " - ")), loose = false, avoid = emptySet())
+
+    /**
+     * Мягкий резервный поиск (см. описание объекта). [avoid] — адреса страниц, которые только что отказали и повторно
+     * выбираться не должны.
+     */
+    @Throws(IOException::class)
+    fun matchLoose(artist: String, title: String, durationMs: Long, avoid: Set<String> = emptySet()): ResolvedStream? {
+        val cleanTitle = title
+            .replace(Regex("\\((feat|ft|with)\\.?[^)]*\\)", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("\\s+-\\s+(remaster(ed)?|single|radio edit|album version).*$", RegexOption.IGNORE_CASE), " ")
+            .trim()
+            .ifBlank { title }
+        val queries = LinkedHashSet<String>().apply {
+            add(queryOf(artist, title, " - "))
+            add(queryOf(artist, cleanTitle, " "))
+            add(queryOf(artist, cleanTitle, " ") + " audio")
+        }.filter { it.isNotBlank() }
+        return run(artist, title, durationMs, queries, loose = true, avoid = avoid)
+    }
+
+    private fun queryOf(artist: String, title: String, glue: String): String =
+        listOf(StreamResolver.firstArtist(artist), title).filter { it.isNotBlank() }.joinToString(glue)
+
+    private fun run(
+        artist: String,
+        title: String,
+        durationMs: Long,
+        queries: List<String>,
+        loose: Boolean,
+        avoid: Set<String>
+    ): ResolvedStream? {
         if (title.isBlank()) return null
         NewPipeClient.ensureInit()
-        val query = listOf(StreamResolver.firstArtist(artist), title).filter { it.isNotBlank() }.joinToString(" - ")
         var network: IOException? = null
-        for (step in steps) {
-            val service = step.service()
-            val items = try {
-                NewPipeClient.search(service, query, step.filter).filterIsInstance<StreamInfoItem>()
-            } catch (e: IOException) {
-                network = e
-                continue
-            }
-            val best = pick(artist, title, durationMs, items, step.strict) ?: continue
-            try {
-                NewPipeClient.audio(service, best.url)?.let { return it }
-            } catch (e: IOException) {
-                network = e
-            } catch (_: Exception) {
-                // сбой разбора страницы одного кандидата: пробуем следующий источник
+        // в мягком режиме длительность не сверяем: версия на другой площадке может отличаться на десятки секунд
+        val wantMs = if (loose) 0L else durationMs
+        // потолок по времени и числу разборов страниц: запас прочности не должен превращаться в минуту ожидания
+        val deadline = System.currentTimeMillis() + if (loose) 30_000L else 20_000L
+        val maxExtractions = if (loose) 6 else 4
+        var extractions = 0
+        outer@ for (query in queries) {
+            for (step in steps) {
+                if (System.currentTimeMillis() > deadline) break@outer
+                val items = try {
+                    search(step.kind, query)
+                } catch (e: IOException) {
+                    network = e
+                    continue
+                }
+                for (cand in rank(artist, title, wantMs, items, step.strict, loose, avoid)) {
+                    if (extractions++ >= maxExtractions || System.currentTimeMillis() > deadline) break@outer
+                    try {
+                        val service = if (step.kind == Kind.SOUNDCLOUD) NewPipeClient.soundcloud else NewPipeClient.youtube
+                        NewPipeClient.audio(service, cand.url)?.let { return it }
+                    } catch (e: IOException) {
+                        network = e
+                    } catch (_: Exception) {
+                        // сбой разбора страницы одного кандидата: пробуем следующего
+                    }
+                }
             }
         }
         if (network != null) throw network
         return null
     }
 
-    private fun pick(artist: String, title: String, durationMs: Long, items: List<StreamInfoItem>, strict: Boolean): StreamInfoItem? {
-        val wantsModifier = modifiers.containsMatchIn(title)
-        var best: StreamInfoItem? = null
-        var bestScore = -1
-        for (item in items) {
-            val seconds = item.duration
-            if (durationMs > 0L && seconds > 0L && abs(seconds * 1000L - durationMs) > DURATION_TOLERANCE_MS) continue
-            if (strict && seconds > 0L && (seconds < MIN_VIDEO_SECONDS || seconds > MAX_VIDEO_SECONDS)) continue
-            var score = StreamResolver.score(artist, title, item.uploaderName.orEmpty(), item.name.orEmpty())
-            if (!wantsModifier && modifiers.containsMatchIn(item.name.orEmpty())) score -= 40
-            if (score > bestScore) {
-                bestScore = score
-                best = item
+    private fun search(kind: Kind, query: String): List<Cand> = when (kind) {
+        Kind.SOUNDCLOUD -> {
+            // свой клиент с автоматическим client_id; если он не ответил — прежний путь через NewPipeExtractor
+            val own = try {
+                SoundCloudClient.searchTracks(query, 10).map { Cand(it.url, it.title, it.artist, it.durationMs / 1000L) }
+            } catch (_: IOException) {
+                emptyList()
             }
+            own.ifEmpty { viaNewPipe(NewPipeClient.soundcloud, query, "tracks") }
         }
-        return if (best != null && StreamResolver.accept(bestScore)) best else null
+        Kind.YT_MUSIC -> viaNewPipe(NewPipeClient.youtube, query, "music_songs")
+        Kind.YT_VIDEO -> viaNewPipe(NewPipeClient.youtube, query, "videos")
+    }
+
+    private fun viaNewPipe(service: StreamingService, query: String, filter: String): List<Cand> =
+        NewPipeClient.search(service, query, filter).filterIsInstance<StreamInfoItem>()
+            .map { Cand(it.url, it.name.orEmpty(), it.uploaderName.orEmpty(), it.duration) }
+
+    /** До [CANDIDATES_PER_STEP] лучших кандидатов по убыванию оценки. */
+    private fun rank(
+        artist: String,
+        title: String,
+        durationMs: Long,
+        items: List<Cand>,
+        strict: Boolean,
+        loose: Boolean,
+        avoid: Set<String>
+    ): List<Cand> {
+        val wantsModifier = modifiers.containsMatchIn(title)
+        val minScore = if (loose) LOOSE_MIN_SCORE else StreamResolver.MIN_SCORE_PUBLIC
+        val scored = ArrayList<Pair<Int, Cand>>()
+        for (item in items) {
+            if (item.url in avoid) continue
+            val seconds = item.seconds
+            if (durationMs > 0L && seconds > 0L && abs(seconds * 1000L - durationMs) > DURATION_TOLERANCE_MS) continue
+            if ((strict || loose) && seconds > 0L && (seconds < MIN_VIDEO_SECONDS || seconds > MAX_VIDEO_SECONDS)) continue
+            var score = StreamResolver.score(artist, title, item.uploader, item.name)
+            if (!wantsModifier && modifiers.containsMatchIn(item.name)) score -= 40
+            if (score >= minScore) scored.add(score to item)
+        }
+        return scored.sortedByDescending { it.first }.take(CANDIDATES_PER_STEP).map { it.second }
     }
 }
 
@@ -92,6 +171,8 @@ object MusicStreamResolver {
 
     fun init(context: Context) {
         if (dao == null) dao = MusicDb.get(context).music()
+        // client_id SoundCloud переживает перезапуск приложения: поиск и потоки стартуют без обращения к главной странице
+        SoundCloudClient.attach(context)
     }
 
     /** Живая ссылка из Room или null. Без сети и без поиска: именно так прослушанные треки стартуют мгновенно. */

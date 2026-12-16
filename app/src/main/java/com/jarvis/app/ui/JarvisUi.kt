@@ -125,6 +125,20 @@ import com.jarvis.app.ui.theme.JarvisTheme
 import com.jarvis.app.vm.JarvisViewModel
 import com.jarvis.app.vm.UiState
 import kotlinx.coroutines.delay
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import com.jarvis.app.cloud.Cloud
+import com.jarvis.app.cloud.Tier
+import com.jarvis.app.island.Entitlements
+import com.jarvis.app.island.Feature
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 val LocalThemeController = compositionLocalOf<ThemeController?> { null }
 
@@ -253,11 +267,25 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
     val libR by theme.player.swipe(GestureSurface.LIBRARY, false).flow.collectAsState()
 
     // Единая точка тарифа: облако (Profile.tier) -> Entitlements -> UI. Больше нигде тариф не вычисляется.
-    val cloudState by com.jarvis.app.cloud.Cloud.state.collectAsState()
-    val tier by com.jarvis.app.island.Entitlements.tierFlow.collectAsState()
-    val meTier = cloudState.me?.currentTier(System.currentTimeMillis())
-    LaunchedEffect(meTier) {
-        if (meTier != null) com.jarvis.app.island.Entitlements.setTier(meTier)
+    // Подписываемся только на профиль (а не на весь CloudState), чтобы оболочка не перерисовывалась от каждого чиха облака.
+    val meFlow = remember { Cloud.state.map { it.me }.distinctUntilChanged() }
+    val me by meFlow.collectAsState(initial = Cloud.state.value.me)
+    val tier by Entitlements.tierFlow.collectAsState()
+    var hadMe by remember { mutableStateOf(false) }
+    LaunchedEffect(me) {
+        val p = me
+        if (p != null) {
+            hadMe = true
+            // пересчитываем раз в минуту: подписка могла истечь, пока приложение открыто
+            while (true) {
+                Entitlements.setTier(p.currentTier(System.currentTimeMillis()))
+                delay(60_000L)
+            }
+        } else if (hadMe) {
+            // вышли из аккаунта: платный тариф не должен «залипать» до перезапуска
+            hadMe = false
+            Entitlements.setTier(Tier.FREE)
+        }
     }
     LaunchedEffect(tier) { theme.enforceTier(tier) }
     var lastRecordedKey by remember { mutableStateOf("") }
@@ -309,11 +337,11 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
                         )
                         GlassDock(dock, theme) { i ->
                             when (i) {
-                                0 -> vm.selectTab(Tab.HOME)
-                                1 -> { DockNav.cloudSection = "music"; vm.selectTab(Tab.CLOUD) }
-                            2 -> vm.selectTab(Tab.CHAT)
-                            3 -> { DockNav.cloudSection = "market"; vm.selectTab(Tab.CLOUD) }
-                            else -> { DockNav.cloudSection = "profile"; vm.selectTab(Tab.CLOUD) }
+                                DOCK_CORE -> vm.selectTab(Tab.HOME)
+                                DOCK_STUDIO -> vm.selectTab(Tab.CHAT)
+                                DOCK_MARKET -> { DockNav.cloudSection = "market"; vm.selectTab(Tab.CLOUD) }
+                                DOCK_PROFILE -> { DockNav.cloudSection = "profile"; vm.selectTab(Tab.CLOUD) }
+                                else -> { DockNav.cloudSection = "music"; vm.selectTab(Tab.CLOUD) }
                             }
                         }
                     }
@@ -345,10 +373,10 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
                     ) { key ->
                         val m = Modifier.fillMaxSize()
                         when {
-                            key == 10 -> ChatScreen(state, vm, m)
-                            key == 20 -> CloudScreen(m, "market", theme, onOpenPlayer = openPlayer, bridge = mediaBridge)
-                            key == 30 -> CloudScreen(m, "profile", theme, onOpenPlayer = openPlayer, bridge = mediaBridge)
-                        key == 40 -> MusicCatalogHub(m, theme, onOpenPlayer = openPlayer)
+                            key == DOCK_STUDIO * 10 -> ChatScreen(state, vm, m)
+                            key == DOCK_MARKET * 10 -> CloudScreen(m, "market", theme, onOpenPlayer = openPlayer, bridge = mediaBridge)
+                            key == DOCK_PROFILE * 10 -> CloudScreen(m, "profile", theme, onOpenPlayer = openPlayer, bridge = mediaBridge)
+                            key == DOCK_PLAYER * 10 -> MusicCatalogHub(m, theme, onOpenPlayer = openPlayer)
                             else -> when (Tab.values()[key]) {
                                 Tab.TASKS -> TasksScreen(state, vm, m, theme)
                                 Tab.SYSTEM -> SystemScreen(state, vm, m, theme)
@@ -387,6 +415,13 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
             SiteHub.html?.let { h -> SitePreview(h) { SiteHub.html = null } }
             UpdateHost()
 
+            // Плашка «функция доступна с тарифа CORE / APEX»: открывается из любого экрана через TierGate.
+            TierUpsellHost(
+                tier = tier,
+                accent = accent,
+                onOpenProfile = { DockNav.cloudSection = "profile"; vm.selectTab(Tab.CLOUD) }
+            )
+
             // Полноэкранный редактор профиля: поверх вкладок, мини-плеера и нижней панели навигации.
             // BackHandler внутри EditProfileScreen перехватывает системный жест/кнопку «назад».
             if (ProfileEditNav.open) {
@@ -401,104 +436,134 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
 }
 
 
+// ───────────────────────── Плеер: каталог (Поиск / Библиотека / История) ─────────────────────────
+
+private val MUSIC_SECTIONS = listOf("Поиск", "Библиотека", "История")
+
 @Composable
 private fun MusicCatalogHub(
     modifier: Modifier,
     theme: ThemeController,
     onOpenPlayer: () -> Unit,
 ) {
-    var section by remember { mutableIntStateOf(0) }
+    // Раздел хранится в DockNav, а не в remember: при уходе на другую вкладку дока экран выходит из композиции,
+    // и локальное состояние терялось бы.
+    val section = DockNav.musicSection
     val preset by theme.currentPreset.collectAsState()
     val accent = preset.accent
-    val tabs = listOf("Поиск", "Библиотека", "История")
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focus = LocalFocusManager.current
+    // У каждого раздела своя сохранённая «память» (позиция списка и т.п.): переключение табов её не сбрасывает.
+    // Сам текст запроса живёт во ViewModel поиска, поэтому он тоже переживает переключение.
+    val holder = rememberSaveableStateHolder()
+
+    // Ушли с «Поиска» — прячем клавиатуру и снимаем фокус, иначе она зависнет над библиотекой.
+    LaunchedEffect(section) {
+        if (section != 0) {
+            keyboard?.hide()
+            focus.clearFocus()
+        }
+    }
 
     Column(modifier = modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            tabs.forEachIndexed { idx, label ->
-                val sel = section == idx
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(if (sel) accent else Color.White.copy(alpha = 0.08f))
-                        .border(1.dp, if (sel) accent else Color.White.copy(alpha = 0.12f), RoundedCornerShape(50))
-                        .clickable { section = idx }
-                        .padding(horizontal = 14.dp, vertical = 7.dp)
-                ) {
-                    Text(
-                        text = label,
-                        color = if (sel) Color(0xFF04140D) else Color.White.copy(alpha = 0.85f),
-                        fontSize = 13.sp,
-                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
+            Row(
+                modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                MUSIC_SECTIONS.forEachIndexed { idx, label ->
+                    val sel = section == idx
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (sel) accent else Color.White.copy(alpha = 0.08f))
+                            .border(1.dp, if (sel) accent else Color.White.copy(alpha = 0.12f), RoundedCornerShape(50))
+                            .clickable(role = Role.Tab) { DockNav.musicSection = idx }
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (sel) Color(0xFF04140D) else Color.White.copy(alpha = 0.85f),
+                            fontSize = 13.sp,
+                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                 }
             }
-            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.width(8.dp))
+            // Круглая кнопка-иконка вместо обрезавшейся «Пле»: открывает полноэкранный плеер.
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(50))
+                    .size(40.dp)
+                    .clip(CircleShape)
                     .background(accent.copy(alpha = 0.16f))
-                    .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(50))
-                    .clickable { onOpenPlayer() }
-                    .padding(horizontal = 11.dp, vertical = 7.dp)
+                    .border(1.dp, accent.copy(alpha = 0.45f), CircleShape)
+                    .clickable(role = Role.Button, onClickLabel = "Открыть плеер") { onOpenPlayer() },
+                contentAlignment = Alignment.Center,
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.GraphicEq,
-                        contentDescription = "Открыть плеер",
-                        tint = accent,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = "Плеер",
-                        color = accent,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Rounded.GraphicEq,
+                    contentDescription = "Открыть плеер",
+                    tint = accent,
+                    modifier = Modifier.size(22.dp),
+                )
             }
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            when (section) {
-                0 -> MusicSearchScreen(modifier = Modifier.fillMaxSize(), overlayBottomBars = true)
-                1 -> LibraryScreen(modifier = Modifier.fillMaxSize(), overlayBottomBars = true)
-                else -> HistoryScreen(modifier = Modifier.fillMaxSize(), overlayBottomBars = true)
+            holder.SaveableStateProvider(section) {
+                when (section) {
+                    0 -> MusicSearchScreen(modifier = Modifier.fillMaxSize(), overlayBottomBars = true)
+                    1 -> LibraryScreen(modifier = Modifier.fillMaxSize(), overlayBottomBars = true)
+                    else -> HistoryScreen(modifier = Modifier.fillMaxSize(), overlayBottomBars = true)
+                }
             }
         }
     }
 }
 
+// ───────────────────────── Нижняя панель ─────────────────────────
+
 object DockNav {
     var cloudSection by mutableStateOf("profile")
+
+    /** Раздел вкладки «Плеер»: 0 — Поиск, 1 — Библиотека, 2 — История. */
+    var musicSection by mutableIntStateOf(0)
 }
 
+// Порядок кнопок дока. Первые четыре — исторические места, «Плеер» всегда последний (5-й).
+private const val DOCK_CORE = 0
+private const val DOCK_STUDIO = 1
+private const val DOCK_MARKET = 2
+private const val DOCK_PROFILE = 3
+private const val DOCK_PLAYER = 4
+
+private val DOCK_LABELS = listOf("Ядро", "Студия", "Маркет", "Профиль", "Плеер")
+
+/** Какая кнопка дока подсвечена для текущей вкладки. Для «Плеера» (Tab.CLOUD + раздел music) — 5-я, индекс 4. */
 private fun dockIndex(tab: Tab): Int = when (tab) {
-    Tab.CHAT -> 2
+    Tab.CHAT -> DOCK_STUDIO
     Tab.CLOUD -> when (DockNav.cloudSection) {
-        "music" -> 1
-        "market" -> 3
-        else -> 4
+        "music" -> DOCK_PLAYER
+        "market" -> DOCK_MARKET
+        else -> DOCK_PROFILE
     }
-    else -> 0
+    else -> DOCK_CORE
 }
 
 @Composable
 private fun GlassDock(selected: Int, theme: ThemeController, onSelect: (Int) -> Unit) {
-    val labels = listOf("Ядро", "Плеер", "Студия", "Маркет", "Профиль")
-    val icons = listOf(Icons.Filled.Hub, Icons.Rounded.ManageSearch, Icons.Filled.AutoAwesome, Icons.Filled.Storefront, Icons.Filled.Person)
+    val icons = remember {
+        listOf(Icons.Filled.Hub, Icons.Filled.AutoAwesome, Icons.Filled.Storefront, Icons.Filled.Person, Icons.Rounded.ManageSearch)
+    }
     val preset by theme.currentPreset.collectAsState()
     val accent = preset.accent
     val shape = RoundedCornerShape(28.dp)
@@ -510,14 +575,14 @@ private fun GlassDock(selected: Int, theme: ThemeController, onSelect: (Int) -> 
                 .clip(shape)
                 .background(Color(0xFF0B0E10).copy(alpha = 0.82f))
                 .border(1.dp, Color.White.copy(alpha = 0.12f), shape)
-                .animateContentSize(spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow))
-                .padding(6.dp),
+                .padding(5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            labels.forEachIndexed { i, label ->
+            DOCK_LABELS.forEachIndexed { i, label ->
                 if (i > 0) Box(Modifier.width(1.dp).height(28.dp).background(Color.White.copy(alpha = 0.08f)))
                 val sel = i == selected
-                val w by animateFloatAsState(if (sel) 1.35f else 1f, spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMediumLow), label = "slotW")
+                // у пяти кнопок активная расширяется чуть меньше, чем у четырёх, иначе соседние подписи упираются в край
+                val w by animateFloatAsState(if (sel) 1.25f else 1f, spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMediumLow), label = "slotW")
                 val hl by animateFloatAsState(if (sel) 1f else 0f, spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMedium), label = "slotHl")
                 val hlC = hl.coerceIn(0f, 1f)
                 val tint = lerp(Color.White.copy(alpha = 0.55f), accent, hlC)
@@ -525,18 +590,159 @@ private fun GlassDock(selected: Int, theme: ThemeController, onSelect: (Int) -> 
                     Modifier
                         .weight(w)
                         .fillMaxHeight()
-                        .clip(RoundedCornerShape(22.dp))
+                        .clip(RoundedCornerShape(20.dp))
                         .background(accent.copy(alpha = 0.16f * hlC))
-                        .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) { onSelect(i) },
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            role = Role.Tab,
+                        ) { onSelect(i) }
+                        .padding(horizontal = 2.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                        Icon(icons[i], contentDescription = label, tint = tint, modifier = Modifier.size(24.dp))
-                        Text(label, color = tint, fontSize = 10.sp, softWrap = false, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1)
+                        Icon(icons[i], contentDescription = label, tint = tint, modifier = Modifier.size(22.dp))
+                        Text(
+                            label,
+                            color = tint,
+                            fontSize = 10.sp,
+                            lineHeight = 12.sp,
+                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Clip,
+                            textAlign = TextAlign.Center,
+                        )
                     }
                 }
             }
         }
+    }
+}
+
+// ───────────────────────── Тарифы: проверка доступа и плашка CORE / APEX ─────────────────────────
+
+/**
+ * Единая точка проверки премиум-функций. Из любого экрана:
+ *
+ *     if (TierGate.check(Feature.OFFLINE_DOWNLOAD)) startDownload()
+ *     // или
+ *     TierGate.require(Feature.SPATIAL_AUDIO) { applySpace(i) }
+ *
+ * Тариф доступен — функция выполняется. Не хватает тарифа — вместо молчаливого игнорирования
+ * открывается плашка с описанием CORE / APEX и переходом в профиль.
+ */
+object TierGate {
+    var pending by mutableStateOf<Feature?>(null)
+        private set
+
+    /** true — доступ есть. Иначе показывает плашку тарифов и возвращает false. */
+    fun check(feature: Feature): Boolean {
+        if (Entitlements.has(feature)) return true
+        pending = feature
+        return false
+    }
+
+    inline fun require(feature: Feature, action: () -> Unit) {
+        if (check(feature)) action()
+    }
+
+    fun dismiss() {
+        pending = null
+    }
+}
+
+private val GATE_FEATURES = listOf(
+    Feature.MULTI_SEARCH, Feature.OFFLINE_DOWNLOAD, Feature.LOSSLESS, Feature.SPATIAL_AUDIO, Feature.AI_TOOLS
+)
+
+private fun Feature.gateTitle(): String = when (this) {
+    Feature.MULTI_SEARCH -> "Мультипоиск по нескольким площадкам"
+    Feature.OFFLINE_DOWNLOAD -> "Скачивание и офлайн-кэш треков"
+    Feature.LOSSLESS -> "Lossless-качество"
+    Feature.SPATIAL_AUDIO -> "Пространственный звук 8D/16D"
+    Feature.AI_TOOLS -> "Расширенные AI-функции"
+    else -> "Эта функция"
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TierUpsellHost(tier: Tier, accent: Color, onOpenProfile: () -> Unit) {
+    val feature = TierGate.pending ?: return
+    val need = Entitlements.requiredTier(feature)
+    // тариф подтянулся (например, облако дозагрузилось), пока плашка открыта — она больше не нужна
+    LaunchedEffect(tier, feature) { if (Entitlements.has(feature)) TierGate.dismiss() }
+
+    ModalBottomSheet(
+        onDismissRequest = { TierGate.dismiss() },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = Color(0xFF0B0E10).copy(alpha = 0.97f),
+        scrimColor = Color.Black.copy(alpha = 0.55f),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(feature.gateTitle(), color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text(
+                "Доступно с тарифа ${need.label}. Сейчас у тебя ${tier.label}.",
+                color = Color.White.copy(alpha = 0.7f),
+                fontSize = 14.sp
+            )
+            Spacer(Modifier.height(2.dp))
+            listOf(Tier.CORE, Tier.APEX).forEach { plan -> PlanCard(plan, tier, need, accent) }
+            Spacer(Modifier.height(2.dp))
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(accent)
+                    .clickable(role = Role.Button) { TierGate.dismiss(); onOpenProfile() }
+                    .padding(vertical = 14.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("Открыть профиль и тариф", color = Color(0xFF04140D), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable(role = Role.Button) { TierGate.dismiss() }
+                    .padding(vertical = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("Позже", color = Color.White.copy(alpha = 0.7f), fontSize = 14.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlanCard(plan: Tier, current: Tier, target: Tier, accent: Color) {
+    val shape = RoundedCornerShape(18.dp)
+    val isTarget = plan == target
+    val l = plan.limits
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(if (isTarget) accent.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.04f))
+            .border(1.dp, if (isTarget) accent.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.10f), shape)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(plan.label, color = if (isTarget) accent else Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            if (current == plan) Text("Сейчас", color = Color.White.copy(alpha = 0.55f), fontSize = 12.sp)
+        }
+        if (plan == Tier.APEX) Text("• Всё из CORE", color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp)
+        // функции, которые открывает именно этот тариф (берём из Entitlements, а не дублируем руками)
+        GATE_FEATURES.filter { Entitlements.requiredTier(it) == plan }.forEach {
+            Text("• ${it.gateTitle()}", color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp)
+        }
+        Text("• AI-запросов в день: ${l.aiRequestsPerDay}", color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp)
+        Text("• Текстов песен в день: ${l.lyricsPerDay}", color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp)
     }
 }
 

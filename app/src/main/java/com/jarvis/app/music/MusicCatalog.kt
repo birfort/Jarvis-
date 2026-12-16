@@ -1,6 +1,11 @@
 package com.jarvis.app.music
 
 import android.content.Context
+import android.content.SharedPreferences
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
+import com.jarvis.app.cloud.Tier
+import com.jarvis.app.island.Entitlements
 import com.jarvis.app.player.MediaHttp
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,7 +26,7 @@ interface MusicCatalog {
 }
 
 /**
- * Настройки источников. Выбранные источники (1 или 2) и необязательные ключи: часть каталогов закрыта без авторизации.
+ * Настройки источников. Выбранные источники (сколько — зависит от тарифа) и необязательные ключи: часть каталогов закрыта без авторизации.
  *  - Spotify: анонимный токен веб-плеера может не выдаваться (Spotify закрывает его); запасной путь — свои Client ID / Secret
  *    с developer.spotify.com (client credentials).
  *  - Яндекс: токен OAuth нужен не всегда (зависит от региона и нагрузки).
@@ -33,33 +38,101 @@ class MusicConfig(context: Context) {
     private val _sources = MutableStateFlow(loadSources())
     val activeSources: StateFlow<List<MusicSource>> = _sources.asStateFlow()
 
-    var spotifyClientId: String
-        get() = prefs.getString("spotify_id", "").orEmpty()
-        set(v) { prefs.edit().putString("spotify_id", v.trim()).apply() }
-    var spotifyClientSecret: String
-        get() = prefs.getString("spotify_secret", "").orEmpty()
-        set(v) { prefs.edit().putString("spotify_secret", v.trim()).apply() }
-    var yandexToken: String
-        get() = prefs.getString("yandex_token", "").orEmpty()
-        set(v) { prefs.edit().putString("yandex_token", v.trim()).apply() }
-    var vkToken: String
-        get() = prefs.getString("vk_token", "").orEmpty()
-        set(v) { prefs.edit().putString("vk_token", v.trim()).apply() }
+    /**
+     * Ключи (Spotify Client ID / Secret, токены Яндекса и VK) лежат в зашифрованном хранилище (как ключ ИИ в SecureStore).
+     * Если шифрование на устройстве недоступно, остаётся обычное: источники продолжают работать, ключи не теряются.
+     * Старые значения из открытых настроек переносятся при первом запуске и удаляются оттуда.
+     */
+    private val secure: SharedPreferences = try {
+        val key = MasterKey.Builder(context.applicationContext).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
+        EncryptedSharedPreferences.create(
+            context.applicationContext, "jarvis_music_keys", key,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+        )
+    } catch (_: Exception) {
+        prefs
+    }
 
-    /** Один или два источника, без повторов. Пустой список заменяется на YouTube. */
+    init {
+        if (secure !== prefs) {
+            val ed = secure.edit()
+            val old = prefs.edit()
+            for (k in KEY_NAMES) {
+                val v = prefs.getString(k, null)
+                if (!v.isNullOrEmpty()) {
+                    if (secure.getString(k, null).isNullOrEmpty()) ed.putString(k, v)
+                    old.remove(k)
+                }
+            }
+            ed.apply()
+            old.apply()
+        }
+    }
+
+    private val _keysVersion = MutableStateFlow(0)
+
+    /** Растёт при каждом сохранении ключей: каталоги по нему сбрасывают кэшированные токены. */
+    val keysVersion: StateFlow<Int> = _keysVersion.asStateFlow()
+
+    private fun get(k: String) = secure.getString(k, "").orEmpty()
+
+    private fun put(k: String, v: String) {
+        secure.edit().putString(k, v.trim()).apply()
+        _keysVersion.value = _keysVersion.value + 1
+    }
+
+    var spotifyClientId: String
+        get() = get("spotify_id")
+        set(v) = put("spotify_id", v)
+    var spotifyClientSecret: String
+        get() = get("spotify_secret")
+        set(v) = put("spotify_secret", v)
+    var yandexToken: String
+        get() = get("yandex_token")
+        set(v) = put("yandex_token", v)
+    var vkToken: String
+        get() = get("vk_token")
+        set(v) = put("vk_token", v)
+
+    val hasSpotifyKeys: Boolean get() = spotifyClientId.isNotEmpty() && spotifyClientSecret.isNotEmpty()
+
+    /**
+     * Выбранные источники без повторов, не больше лимита текущего тарифа ([maxActiveFor]).
+     * Пустой список заменяется на YouTube.
+     */
     fun setActiveSources(list: List<MusicSource>) {
-        val clean = list.distinct().take(MAX_ACTIVE).ifEmpty { listOf(MusicSource.YOUTUBE) }
+        val clean = list.filter { it.searchable }.distinct().take(maxActiveFor(Entitlements.tier))
+            .ifEmpty { listOf(MusicSource.YOUTUBE) }
         prefs.edit().putString("sources", clean.joinToString(",") { it.name }).apply()
         _sources.value = clean
     }
 
+    /**
+     * Сохранённый выбор читается БЕЗ усечения по тарифу: при запуске тариф ещё не пришёл из облака (там FREE),
+     * и усечение стёрло бы выбор CORE/APEX. Лимит применяется на лету: см. [limited].
+     */
     private fun loadSources(): List<MusicSource> =
         prefs.getString("sources", null).orEmpty().split(',')
-            .mapNotNull { n -> MusicSource.values().firstOrNull { it.name == n.trim() } }
-            .distinct().take(MAX_ACTIVE).ifEmpty { listOf(MusicSource.YOUTUBE) }
+            .mapNotNull { n -> MusicSource.searchables.firstOrNull { it.name == n.trim() } }
+            .distinct().ifEmpty { listOf(MusicSource.YOUTUBE) }
 
     companion object {
-        const val MAX_ACTIVE = 2
+        private val KEY_NAMES = listOf("spotify_id", "spotify_secret", "yandex_token", "vk_token")
+
+        /**
+         * Сколько площадок можно опрашивать одновременно:
+         * FREE — одна, CORE — до трёх, APEX — без ограничений (все доступные).
+         */
+        fun maxActiveFor(tier: Tier): Int = when (tier) {
+            Tier.FREE -> 1
+            Tier.CORE -> 3
+            Tier.APEX -> Int.MAX_VALUE
+        }
+
+        /** Список, урезанный до лимита тарифа (порядок выбора сохраняется), минимум один источник. */
+        fun limited(list: List<MusicSource>, tier: Tier): List<MusicSource> =
+            list.filter { it.searchable }.distinct().take(maxActiveFor(tier)).ifEmpty { listOf(MusicSource.YOUTUBE) }
     }
 }
 

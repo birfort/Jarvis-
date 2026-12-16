@@ -22,8 +22,11 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -31,6 +34,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,16 +44,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jarvis.app.island.Feature
 import com.jarvis.app.music.MusicAlbum
 import com.jarvis.app.music.MusicArtist
 import com.jarvis.app.music.MusicTrack
 import com.jarvis.app.music.TopHit
+import com.jarvis.app.player.OfflineDownloads
+import com.jarvis.app.player.OfflineState
+import com.jarvis.app.ui.TierGate
 import com.jarvis.app.ui.al
 import com.jarvis.app.ui.glass
 import com.jarvis.app.ui.theme.J
@@ -65,6 +76,31 @@ interface TrackActions {
     /** Если не null — в меню ⋮ появляется пункт удаления (из истории и т.п.). */
     val removeLabel: String? get() = null
     fun remove(track: MusicTrack) {}
+
+    /**
+     * Скачать трек в офлайн-кэш / отменить загрузку / удалить скачанное — смотря по текущему состоянию.
+     * Доступ по тарифу проверяет UI ([requestDownload]) до вызова.
+     */
+    fun toggleDownload(track: MusicTrack, state: OfflineState) {}
+}
+
+/**
+ * Единая точка кнопки «Скачать»: сначала тариф (TierGate.check(Feature.OFFLINE_DOWNLOAD) — без CORE откроется плашка
+ * тарифов, ничего не скачивается), потом само действие. Удаление уже скачанного и отмена идущей загрузки тариф не требуют:
+ * пользователь должен мочь освободить место и после окончания подписки.
+ */
+internal fun requestDownload(track: MusicTrack, state: OfflineState, actions: TrackActions) {
+    if (state is OfflineState.None && !TierGate.check(Feature.OFFLINE_DOWNLOAD)) return
+    actions.toggleDownload(track, state)
+}
+
+/** Состояние офлайн-загрузки трека. Подписка точечная: от прогресса одного трека перерисовывается только его строка. */
+@Composable
+internal fun rememberOfflineState(trackId: String): OfflineState {
+    val ctx = LocalContext.current.applicationContext
+    val flow = remember(trackId) { OfflineDownloads.stateFlow(ctx, trackId) }
+    val state by flow.collectAsState(initial = OfflineState.None)
+    return state
 }
 
 // ───────────────────────── мелкие элементы ─────────────────────────
@@ -130,7 +166,7 @@ fun GlassSearchField(
                 textStyle = TextStyle(color = j.text, fontSize = 17.sp, fontFamily = LocalCatalogFont.current),
                 cursorBrush = SolidColor(j.accent),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { onSearch() }),
+                keyboardActions = KeyboardActions(onSearch = { onSearch() }, onDone = { onSearch() }),
                 modifier = Modifier.fillMaxWidth().then(focusModifier)
             )
         }
@@ -171,6 +207,8 @@ fun EmptyState(title: String, subtitle: String, modifier: Modifier = Modifier) {
 fun TrackMenuButton(track: MusicTrack, inLibrary: Boolean, actions: TrackActions) {
     val j = J()
     var open by remember { mutableStateOf(false) }
+    // состояние читаем только пока меню открыто: закрытая кнопка ⋮ не подписывается на прогресс загрузки
+    val offline = if (open) rememberOfflineState(track.id) else OfflineState.None
     Box {
         IconButton(onClick = { open = true }, modifier = Modifier.size(40.dp)) {
             Icon(Icons.Rounded.MoreVert, "Меню", tint = j.text.al(0.85f))
@@ -190,7 +228,53 @@ fun TrackMenuButton(track: MusicTrack, inLibrary: Boolean, actions: TrackActions
             item(if (inLibrary) "Убрать из библиотеки" else "Добавить в библиотеку") { actions.toggleLibrary(track, inLibrary) }
             item("В очередь") { actions.enqueue(track) }
             item("Играть следующим") { actions.playNext(track) }
+            item(
+                when (offline) {
+                    is OfflineState.None -> "Скачать для офлайна"
+                    is OfflineState.Downloading -> "Отменить загрузку"
+                    is OfflineState.Done -> "Удалить из офлайна"
+                }
+            ) { requestDownload(track, offline, actions) }
             actions.removeLabel?.let { label -> item(label) { actions.remove(track) } }
+        }
+    }
+}
+
+// ───────────────────────── индикатор офлайна ─────────────────────────
+
+/**
+ * Аккуратный индикатор/кнопка скачивания в офлайн-кэш:
+ *  - стрелка вниз — не скачан (тап: тариф CORE+, иначе плашка тарифов);
+ *  - кольцо прогресса — качается (тап отменяет);
+ *  - галочка в акцентном цвете — лежит на устройстве (тап удаляет из офлайна).
+ */
+@Composable
+fun DownloadIndicator(track: MusicTrack, actions: TrackActions, modifier: Modifier = Modifier) {
+    val j = J()
+    val state = rememberOfflineState(track.id)
+    val desc = when (state) {
+        is OfflineState.None -> "Скачать для офлайна"
+        is OfflineState.Downloading -> "Отменить загрузку"
+        is OfflineState.Done -> "Скачано. Нажми, чтобы удалить из офлайна"
+    }
+    IconButton(
+        onClick = { requestDownload(track, state, actions) },
+        modifier = modifier.size(36.dp).semantics { contentDescription = desc }
+    ) {
+        when (state) {
+            is OfflineState.None ->
+                Icon(Icons.Rounded.Download, null, tint = j.text.al(0.55f), modifier = Modifier.size(20.dp))
+            is OfflineState.Downloading ->
+                if (state.progress in 0f..1f) {
+                    CircularProgressIndicator(
+                        progress = { state.progress.coerceAtLeast(0.04f) },
+                        modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = j.accent, trackColor = j.accent.al(0.18f)
+                    )
+                } else {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = j.accent)
+                }
+            is OfflineState.Done ->
+                Icon(Icons.Rounded.DownloadDone, null, tint = j.accent, modifier = Modifier.size(21.dp))
         }
     }
 }
@@ -215,6 +299,7 @@ fun TrackRow(track: MusicTrack, inLibrary: Boolean, actions: TrackActions, modif
         }
         Spacer(Modifier.width(8.dp))
         DurationPill(track)
+        DownloadIndicator(track, actions)
         TrackMenuButton(track, inLibrary, actions)
     }
 }

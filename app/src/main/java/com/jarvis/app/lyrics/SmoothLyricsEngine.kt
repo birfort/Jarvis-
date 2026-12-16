@@ -2,15 +2,20 @@ package com.jarvis.app.lyrics
 
 import android.os.SystemClock
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import com.jarvis.app.island.LyricWord
 import kotlin.math.abs
 
+@Immutable
 data class SyncedLyricLine(
     val startTimeMs: Long,
     val endTimeMs: Long,
@@ -77,13 +82,13 @@ fun findActiveLyricIndex(
 ): Int {
     if (lines.isEmpty()) return -1
     val target = smoothPositionMs + lookaheadMs
+    // строки отсортированы по startTimeMs: бинарный поиск вместо прохода по всему списку на каждый кадр
+    var lo = 0
+    var hi = lines.size - 1
     var found = -1
-    for (i in lines.indices) {
-        if (target >= lines[i].startTimeMs) {
-            found = i
-        } else {
-            break
-        }
+    while (lo <= hi) {
+        val mid = (lo + hi) ushr 1
+        if (target >= lines[mid].startTimeMs) { found = mid; lo = mid + 1 } else hi = mid - 1
     }
     return found
 }
@@ -107,7 +112,20 @@ fun rememberSmoothPlaybackPosition(
     isPlaying: Boolean,
     playbackSpeed: Float = 1.0f,
     offsetMs: Long = 0L
-): Long {
+): Long = rememberSmoothPlaybackPositionState(trackKey, reportedPositionMs, isPlaying, playbackSpeed, offsetMs).value
+
+/**
+ * То же, но возвращает State: читать его в graphicsLayer/draw/derivedStateOf, и тогда по-кадровый таймер не
+ * рекомпозирует вызывающий экран (версия, возвращающая Long, перерисовывает его на каждом кадре).
+ */
+@Composable
+fun rememberSmoothPlaybackPositionState(
+    trackKey: String,
+    reportedPositionMs: Long,
+    isPlaying: Boolean,
+    playbackSpeed: Float = 1.0f,
+    offsetMs: Long = 0L
+): State<Long> {
     var anchorPositionMs by remember(trackKey) { mutableLongStateOf(reportedPositionMs) }
     var anchorRealtimeMs by remember(trackKey) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     var smoothPositionMs by remember(trackKey) { mutableLongStateOf(reportedPositionMs) }
@@ -147,5 +165,6 @@ fun rememberSmoothPlaybackPosition(
         }
     }
 
-    return (smoothPositionMs + offsetMs).coerceAtLeast(0L)
+    val offset = rememberUpdatedState(offsetMs)
+    return remember(trackKey) { derivedStateOf { (smoothPositionMs + offset.value).coerceAtLeast(0L) } }
 }

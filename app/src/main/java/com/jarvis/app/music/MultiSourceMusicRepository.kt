@@ -2,6 +2,7 @@ package com.jarvis.app.music
 
 import android.content.Context
 import android.util.LruCache
+import com.jarvis.app.island.Entitlements
 import com.jarvis.app.player.StreamResolver
 import com.jarvis.app.ui.dotify.TrackArtworkCache
 import com.jarvis.app.v101.JarvisTrack
@@ -13,9 +14,12 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -24,9 +28,12 @@ import kotlin.math.abs
 /**
  * Единый поисковый движок музыки + библиотека, история и кэш ссылок (Room).
  *
- * Поиск: один источник или два сразу (Dual Search). Два источника опрашиваются параллельно (coroutineScope + async),
- * ленты объединяются по кругу (A1, B1, A2, B2...), полные дубликаты убираются, а у каждого трека остаётся его исходный
- * [MusicTrack.source]. Сбой одного источника не рушит выдачу второго: причина попадает в [SearchResultBundle.failures].
+ * Поиск: от одного источника до всех сразу — сколько, решает тариф (FREE — 1, CORE — до 3, APEX — без лимита, см.
+ * [MusicConfig.maxActiveFor]). Источники опрашиваются параллельно (coroutineScope + async), ленты объединяются по кругу
+ * (A1, B1, C1, A2, B2...), полные дубликаты убираются, а у каждого трека остаётся его исходный [MusicTrack.source].
+ * Сбой одного источника не рушит выдачу остальных: причина попадает в [SearchResultBundle.failures].
+ *
+ * Библиотека и история живут в Room и синхронизируются со старым хранилищем профиля (см. [LibrarySync]).
  *
  * Все обращения к Room выполняются на Dispatchers.IO, UI подписывается на Flow и не блокируется.
  */
@@ -42,10 +49,21 @@ class MultiSourceMusicRepository private constructor(context: Context) {
         youTubeCatalog(), soundCloudCatalog(), SpotifyCatalog(config), DeezerCatalog(), YandexCatalog(config), VkCatalog(config)
     ).associateBy { it.source }
 
-    /** Выбранные источники (1 или 2). */
-    val activeSources: StateFlow<List<MusicSource>> get() = config.activeSources
+    init {
+        // перенос лайков и истории из старого хранилища в Room + двусторонняя синхронизация (идемпотентно)
+        LibrarySync.start(app)
+    }
+
+    /** Выбранные источники, урезанные до лимита текущего тарифа: подписка истекла — лишние площадки перестают опрашиваться. */
+    val activeSources: StateFlow<List<MusicSource>> = combine(config.activeSources, Entitlements.tierFlow) { list, tier ->
+        MusicConfig.limited(list, tier)
+    }.distinctUntilChanged()
+        .stateIn(scope, SharingStarted.Eagerly, MusicConfig.limited(config.activeSources.value, Entitlements.tier))
 
     fun setActiveSources(list: List<MusicSource>) = config.setActiveSources(list)
+
+    /** После смены ключей: прежние выдачи (в т.ч. частичные) больше не актуальны. */
+    fun clearSearchCache() = searchCache.evictAll()
 
     // ── поиск ──
 
@@ -56,7 +74,7 @@ class MultiSourceMusicRepository private constructor(context: Context) {
 
     /**
      * Поиск для вкладок «Всё / Треки / Альбомы / Артисты». [sources] по умолчанию — выбранные в настройках;
-     * больше двух не опрашивается. [limit] — на тип сущности и на источник.
+     * число площадок ограничено тарифом (у APEX лимита нет). [limit] — на тип сущности и на источник.
      */
     suspend fun search(
         query: String,
@@ -64,7 +82,7 @@ class MultiSourceMusicRepository private constructor(context: Context) {
         limit: Int = DEFAULT_LIMIT
     ): SearchResultBundle {
         val q = query.trim()
-        val srcs = sources.distinct().take(MusicConfig.MAX_ACTIVE).ifEmpty { listOf(MusicSource.YOUTUBE) }
+        val srcs = MusicConfig.limited(sources, Entitlements.tier)
         if (q.isEmpty()) return SearchResultBundle.empty(q, srcs)
 
         val cacheKey = q.lowercase() + "|" + srcs.joinToString(",") { it.name } + "|" + limit
@@ -198,18 +216,62 @@ class MultiSourceMusicRepository private constructor(context: Context) {
     fun isInLibrary(trackId: String): Flow<Boolean> =
         dao.inLibraryFlow(trackId).map { it == true }.distinctUntilChanged()
 
+    /** В библиотеку: Room + старое хранилище лайков (сердечко в плеере и острове загорается сразу). */
     suspend fun addToLibrary(track: MusicTrack) = withContext(Dispatchers.IO) {
         dao.addToLibrary(track.toEntity(), System.currentTimeMillis())
+        LibrarySync.mirrorLike(app, track.artist, track.title, true)
     }
 
+    /** Из библиотеки: снимаем и в Room (все копии трека с тем же «артист|название»), и в старом хранилище. */
     suspend fun removeFromLibrary(trackId: String) = withContext(Dispatchers.IO) {
+        val row = dao.byId(trackId)
         dao.setInLibrary(trackId, false, 0L)
+        if (row != null) {
+            dao.setInLibraryByKey(row.likeKey.ifEmpty { likeKeyOf(row.artist, row.title) }, false, 0L)
+            LibrarySync.mirrorLike(app, row.artist, row.title, false)
+        }
         Unit
     }
 
-    suspend fun clearHistory() = withContext(Dispatchers.IO) { dao.clearHistory(); Unit }
+    /** «Не нравится» (по умолчанию выключено): Room + старый флаг «dis». */
+    suspend fun setDisliked(track: MusicTrack, disliked: Boolean) = withContext(Dispatchers.IO) {
+        dao.dislikeByKey(track.artist, track.title, disliked)
+        LibrarySync.mirrorDislike(app, track.artist, track.title, disliked)
+    }
 
-    suspend fun removeFromHistory(trackId: String) = withContext(Dispatchers.IO) { dao.removeFromHistory(trackId); Unit }
+    suspend fun clearHistory() = withContext(Dispatchers.IO) {
+        dao.clearHistory()
+        LibrarySync.mirrorHistoryCleared(app)
+        Unit
+    }
+
+    suspend fun removeFromHistory(trackId: String) = withContext(Dispatchers.IO) {
+        val row = dao.byId(trackId)
+        dao.removeFromHistory(trackId)
+        if (row != null) {
+            dao.removeFromHistoryByKey(row.likeKey.ifEmpty { likeKeyOf(row.artist, row.title) })
+            LibrarySync.mirrorHistoryRemoved(app, row.title, row.artist)
+        }
+        Unit
+    }
+
+    // ── офлайн ──
+
+    /** id треков, целиком скачанных в офлайн-кэш. */
+    val downloadedIds: Flow<Set<String>> = dao.downloadedIdsFlow().map { it.toHashSet() as Set<String> }.distinctUntilChanged()
+
+    /** Отметка в Room: трек полностью лежит в офлайн-кэше (at > 0) или загрузка снята (at = 0). */
+    suspend fun markDownloaded(track: MusicTrack, at: Long) = withContext(Dispatchers.IO) {
+        dao.upsertMeta(track.toEntity())
+        dao.setDownloaded(track.id, at)
+        Unit
+    }
+
+    /** Все скачанные треки (для сверки с диском). */
+    suspend fun downloadedTracks(): List<MusicTrack> = withContext(Dispatchers.IO) { dao.downloadedNow().map { it.toMusicTrack() } }
+
+    /** Трек из строки Room по id (для UI и менеджера загрузок). */
+    suspend fun trackById(id: String): MusicTrack? = withContext(Dispatchers.IO) { dao.byId(id)?.toMusicTrack() }
 
     /** Сохраняет метаданные выдачи (обложки, длительность) заранее, чтобы библиотека и история открывались без сети. */
     fun remember(tracks: List<MusicTrack>) {
@@ -225,7 +287,11 @@ class MultiSourceMusicRepository private constructor(context: Context) {
      * Возвращает новый счётчик прослушиваний.
      */
     suspend fun recordPlayStart(track: JarvisTrack): Int = withContext(Dispatchers.IO) {
-        dao.registerPlayStart(entityOf(track), System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        val count = dao.registerPlayStart(entityOf(track), now)
+        // старая шторка «Библиотека и история» читает TrackHistory: зеркалим прослушивание и туда
+        LibrarySync.mirrorHistoryPlay(app, track.title, track.artist, now)
+        count
     }
 
     /** Без ожидания результата: для вызова из главного потока плеера. */
@@ -235,13 +301,16 @@ class MultiSourceMusicRepository private constructor(context: Context) {
 
     private fun entityOf(t: JarvisTrack): TrackEntity {
         val parsed = t.streamUri?.let(::parseTrackUri)
+        // трек без площадки (по запросу агента, из старой шторки): LOCAL с тем же id, что у старых лайков и истории
+        if (parsed == null) return localEntity(t.artist, t.title).copy(durationMs = t.durationMs)
         return TrackEntity(
             id = t.id,
-            source = parsed?.first ?: "OTHER",
-            externalId = parsed?.second ?: t.id,
+            source = parsed.first,
+            externalId = parsed.second,
             title = t.title,
             artist = t.artist,
-            durationMs = if (parsed != null && parsed.third > 0L) parsed.third else t.durationMs
+            durationMs = if (parsed.third > 0L) parsed.third else t.durationMs,
+            likeKey = likeKeyOf(t.artist, t.title)
         )
     }
 
@@ -253,6 +322,8 @@ class MultiSourceMusicRepository private constructor(context: Context) {
                 dao.dropExpiredLinks(now)
                 dao.purgeUnused(now)
             }
+            // отметка «скачан» без файла на диске (кэш почистили) не должна врать
+            runCatching { com.jarvis.app.player.OfflineDownloads.verify(app) }
         }
     }
 

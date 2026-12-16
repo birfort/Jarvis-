@@ -27,6 +27,7 @@ import com.jarvis.app.cloud.CloudBridge
 import com.jarvis.app.music.MultiSourceMusicRepository
 import com.jarvis.app.ui.dotify.FameCipherEngine
 import com.jarvis.app.ui.dotify.TasteStatsTracker
+import com.jarvis.app.ui.dotify.TrackArtworkCache
 import com.jarvis.app.v101.JarvisBuiltInPlayer
 import com.jarvis.app.v101.JarvisRenderersFactory
 import com.jarvis.app.v101.JarvisTrack
@@ -67,6 +68,7 @@ import com.jarvis.app.v101.AudioFxEngine as PlayerFx
 object JarvisAudioPlayer {
 
     private const val XP_AFTER_MS = 15_000L
+    private val DEAD_LINK_CODES = setOf(401, 403, 404, 410, 429)
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -131,10 +133,12 @@ object JarvisAudioPlayer {
     private var trackCountedFor: String? = null
     private var previewToastFor: String? = null
     private var failures = 0
-    private var expiredRetryFor: String? = null
+    // Стадия восстановления для элемента очереди: 0 — ещё не пробовали, 1 — ссылка обновлена, 2 — включён резервный источник.
+    // Сбрасывается, когда трек реально заиграл (см. тикер).
+    private val recoveryStage = HashMap<String, Int>()
 
     // «Реальный старт»: номер перехода на элемент очереди и номер, для которого старт уже засчитан.
-    // Пауза, возобновление, перемотка и повторный запрос retryExpiredLink() номер не меняют, поэтому не засчитываются.
+    // Пауза, возобновление, перемотка и повторный запрос recoverCurrent() номер не меняют, поэтому не засчитываются.
     private var transitionSeq = 0
     private var startedSeq = 0
     private var countedOwner: Any? = null
@@ -162,9 +166,17 @@ object JarvisAudioPlayer {
         // OkHttp (UA, редиректы) + SimpleCache 250 МБ + ленивое разрешение потока: вся цепочка описана в AudioCache
         val dataSources = AudioCache.dataSourceFactory(app)
         // «Не нашёл поток» повторять бессмысленно: сразу сообщаем об ошибке, а не через несколько секунд ретраев
+        // Ссылка протухла (401/403/404/410/429): ретраи ExoPlayer с той же ссылкой бесполезны и только тянут время,
+        // поэтому отдаём ошибку сразу: её подхватит handleError и обновит ссылку / переключится на резервный источник.
         val noRetryOnMissing = object : DefaultLoadErrorHandlingPolicy() {
-            override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
-                if (loadErrorInfo.exception is NoStreamException) C.TIME_UNSET else super.getRetryDelayMsFor(loadErrorInfo)
+            override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+                val ex = loadErrorInfo.exception
+                if (ex is NoStreamException) return C.TIME_UNSET
+                if (ex is HttpDataSource.InvalidResponseCodeException && ex.responseCode in DEAD_LINK_CODES) return C.TIME_UNSET
+                return super.getRetryDelayMsFor(loadErrorInfo)
+            }
+
+            override fun getMinimumLoadableRetryCount(dataType: Int): Int = 2
         }
         // буфер поменьше, чем по умолчанию (50 с): меньше памяти, а с дисковым кэшем перемотка всё равно быстрая
         val loadControl = DefaultLoadControl.Builder()
@@ -213,6 +225,7 @@ object JarvisAudioPlayer {
     /** Играет трек из очереди; если его там нет — добавляет сразу после текущего. */
     fun playTrack(track: JarvisTrack, ctx: Context? = null) = withPlayer(ctx) { e ->
         val idx = _queue.value.indexOfFirst { it.id == track.id }.let { if (it >= 0) it else addToQueue(e, track) }
+        warmArtwork(_queue.value, idx)
         startPlayback(e, idx)
     }
 
@@ -221,6 +234,7 @@ object JarvisAudioPlayer {
         if (tracks.isEmpty()) return@withPlayer
         val start = startIndex.coerceIn(0, tracks.lastIndex)
         _queue.value = tracks
+        warmArtwork(tracks, start)
         e.setMediaItems(tracks.map(::toMediaItem), start, 0L)
         startPlayback(e, start)
     }
@@ -230,6 +244,7 @@ object JarvisAudioPlayer {
      * Пока ничего не запускали, очередь содержит демо-треки: тогда заменяем её одним этим треком, без старта.
      */
     fun enqueue(track: JarvisTrack, playNext: Boolean = false, ctx: Context? = null) = withPlayer(ctx) { e ->
+        warmArtwork(listOf(track), 0)
         if (!_hasStarted.value) {
             _queue.value = listOf(track)
             _index.value = 0
@@ -395,15 +410,33 @@ object JarvisAudioPlayer {
 
     private fun toMediaItem(t: JarvisTrack): MediaItem {
         val uri = t.streamUri ?: StreamResolver.metaUri(t.id, t.artist, t.title)
-        val meta = MediaMetadata.Builder()
+        val metaBuilder = MediaMetadata.Builder()
             .setTitle(t.title)
             .setDisplayTitle(t.title)
             .setArtist(t.artist)
-            .build()
+        // Обложка едет в MediaItem всегда: URL каталога, а если его нет — псевдо-адрес, который ArtworkBitmapLoader
+        // превратит в картинку через iTunes/Deezer. Раньше artworkUri не задавался вовсе, и шторка/остров показывали ноту.
+        val art = t.artworkUrl?.takeIf { it.isNotBlank() }
+        val artUri = when {
+            art != null -> Uri.parse(MediaHttp.normalizeUrl(art))
+            t.title.isNotBlank() -> ArtworkUris.fallback(t.artist, t.title)
+            else -> null
+        }
+        if (artUri != null) metaBuilder.setArtworkUri(artUri)
+        val meta = metaBuilder.build()
         val item = MediaItem.Builder().setMediaId(t.id).setUri(uri).setMediaMetadata(meta)
         // ключ дискового кэша не зависит от подписанной ссылки: прослушанный трек стартует из кэша без поиска потока
         if (StreamResolver.isResolveUri(uri)) item.setCustomCacheKey(StreamResolver.cacheKeyOf(uri))
         return item.build()
+    }
+
+    /**
+     * Регистрирует обложки очереди (их потом находят списки «Далее» / очередь / история) и заранее качает обложки
+     * текущего и двух следующих треков: к моменту клика в мини-плеере и в большом плеере она уже в памяти.
+     */
+    private fun warmArtwork(tracks: List<JarvisTrack>, from: Int) {
+        for (t in tracks) TrackArtworkCache.registerCover(t.artist, t.title, t.artworkUrl)
+        for (i in from..(from + 2)) tracks.getOrNull(i)?.artworkUrl?.let { MediaHttp.Artwork.prefetch(it) }
     }
 
     /** Добавляет трек в очередь (и в плейлист ExoPlayer, если он уже загружен) и возвращает его индекс. */
@@ -469,6 +502,7 @@ object JarvisAudioPlayer {
                     val pos = e.currentPosition.coerceAtLeast(0L)
                     _positionMs.value = pos
                     val track = currentTrack.value
+                    if (pos >= 5_000L && recoveryStage.isNotEmpty()) recoveryStage.remove(track.id)
                     if (pos >= XP_AFTER_MS && trackCountedFor != track.id) {
                         trackCountedFor = track.id
                         countedListener?.invoke(track)
@@ -503,28 +537,66 @@ object JarvisAudioPlayer {
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "Нет связи с сетью, трек не загрузился"
             PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
             PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED -> "Это не аудиофайл или формат не поддерживается"
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "Источник отклонил запрос (HTTP ${httpCodeOf(error)})"
             else -> "Не удалось воспроизвести трек (${error.errorCodeName})"
         }
     }
 
-    /** Подписанная ссылка истекла (403 / 404 / 410) посреди трека: забываем её и продолжаем с того же места, один раз на трек. */
-    private fun retryExpiredLink(e: ExoPlayer, error: PlaybackException): Boolean {
-        val item = e.currentMediaItem ?: return false
-        if (expiredRetryFor == item.mediaId) return false
-        var code = -1
+    private fun httpCodeOf(error: PlaybackException): Int {
         var c: Throwable? = error
         while (c != null) {
-            if (c is HttpDataSource.InvalidResponseCodeException) {
-                code = c.responseCode
-                break
-            }
+            if (c is HttpDataSource.InvalidResponseCodeException) return c.responseCode
             c = c.cause
         }
-        if (code != 403 && code != 404 && code != 410) return false
+        return -1
+    }
+
+    private fun isNoStream(error: PlaybackException): Boolean {
+        var c: Throwable? = error
+        while (c != null) {
+            if (c is NoStreamException) return true
+            c = c.cause
+        }
+        return false
+    }
+
+    /** Ошибки, после которых имеет смысл взять свежую ссылку или другой источник (а не сразу пропускать трек). */
+    private fun isRecoverable(error: PlaybackException, code: Int): Boolean {
+        if (code in DEAD_LINK_CODES || code in 500..599) return true
+        if (isNoStream(error)) return true
+        return when (error.errorCode) {
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED -> true
+            else -> false
+        }
+    }
+
+    /**
+     * Восстановление текущего трека вместо пропуска. Две попытки, потом уже пропуск:
+     *  1) обновить ссылку принудительно (мимо кэшей памяти и Room) — лечит протухшую ссылку, 403/410, таймаут;
+     *  2) основной источник мёртв — найти трек заново по «Артист — Название» через резервные источники (YouTube / SoundCloud).
+     * Позиция сохраняется: упавший посреди трека поток продолжается с того же места.
+     */
+    private fun recoverCurrent(e: ExoPlayer, error: PlaybackException): Boolean {
+        val item = e.currentMediaItem ?: return false
         val uri = item.localConfiguration?.uri ?: return false
-        if (!StreamResolver.isResolveUri(uri)) return false
-        expiredRetryFor = item.mediaId
-        StreamResolver.invalidate(uri)
+        if (!StreamResolver.isResolveUri(uri)) return false // локальные файлы и прямые ссылки восстанавливать нечем
+        if (!isRecoverable(error, httpCodeOf(error))) return false
+        val id = item.mediaId
+        val stage = recoveryStage[id] ?: 0
+        when (stage) {
+            0 -> StreamResolver.forceRefresh(uri)
+            1 -> StreamResolver.forceFallback(uri)
+            else -> return false
+        }
+        recoveryStage[id] = stage + 1
+        val idx = e.currentMediaItemIndex
+        val pos = e.currentPosition.coerceAtLeast(0L)
+        e.seekTo(idx, pos)
         e.prepare()
         e.play()
         syncPlaying()
@@ -533,7 +605,8 @@ object JarvisAudioPlayer {
 
     private fun handleError(error: PlaybackException) {
         val e = player ?: return
-        if (retryExpiredLink(e, error)) return
+        if (recoverCurrent(e, error)) return
+        e.currentMediaItem?.mediaId?.let { recoveryStage.remove(it) }
         toast(describe(error))
         failures++
         val n = _queue.value.size
@@ -564,13 +637,14 @@ object JarvisAudioPlayer {
             _durationMs.value = t.durationMs
             _hasStarted.value = true
             _sourceNote.value = resolved[t.id]?.let(::noteOf).orEmpty()
+            // обложки следующих треков качаем заранее: переход вперёд не должен показывать ноту
+            warmArtwork(_queue.value, idx)
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             syncPlaying()
             if (playbackState == Player.STATE_READY) {
                 failures = 0
-                expiredRetryFor = null
                 publishDuration()
             }
         }
