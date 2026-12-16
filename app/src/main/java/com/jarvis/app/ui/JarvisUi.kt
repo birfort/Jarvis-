@@ -304,9 +304,10 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
                         GlassDock(dock, theme) { i ->
                             when (i) {
                                 0 -> vm.selectTab(Tab.HOME)
-                                1 -> vm.selectTab(Tab.CHAT)
-                                2 -> { DockNav.cloudSection = "market"; vm.selectTab(Tab.CLOUD) }
-                                else -> { DockNav.cloudSection = "profile"; vm.selectTab(Tab.CLOUD) }
+                                1 -> { DockNav.cloudSection = "music"; vm.selectTab(Tab.CLOUD) }
+                            2 -> vm.selectTab(Tab.CHAT)
+                            3 -> { DockNav.cloudSection = "market"; vm.selectTab(Tab.CLOUD) }
+                            else -> { DockNav.cloudSection = "profile"; vm.selectTab(Tab.CLOUD) }
                             }
                         }
                     }
@@ -341,6 +342,7 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
                             key == 10 -> ChatScreen(state, vm, m)
                             key == 20 -> CloudScreen(m, "market", theme, onOpenPlayer = openPlayer, bridge = mediaBridge)
                             key == 30 -> CloudScreen(m, "profile", theme, onOpenPlayer = openPlayer, bridge = mediaBridge)
+                        key == 40 -> MusicCatalogHub(m, theme, onOpenPlayer = openPlayer)
                             else -> when (Tab.values()[key]) {
                                 Tab.TASKS -> TasksScreen(state, vm, m, theme)
                                 Tab.SYSTEM -> SystemScreen(state, vm, m, theme)
@@ -392,20 +394,105 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
     }
 }
 
+
+@Composable
+private fun MusicCatalogHub(
+    modifier: Modifier,
+    theme: ThemeController,
+    onOpenPlayer: () -> Unit,
+) {
+    var section by remember { mutableIntStateOf(0) }
+    val preset by theme.currentPreset.collectAsState()
+    val accent = preset.accent
+    val tabs = listOf("Поиск", "Библиотека", "История")
+
+    Column(modifier = modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            tabs.forEachIndexed { idx, label ->
+                val sel = section == idx
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(if (sel) accent else Color.White.copy(alpha = 0.08f))
+                        .border(1.dp, if (sel) accent else Color.White.copy(alpha = 0.12f), RoundedCornerShape(50))
+                        .clickable { section = idx }
+                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                ) {
+                    Text(
+                        text = label,
+                        color = if (sel) Color(0xFF04140D) else Color.White.copy(alpha = 0.85f),
+                        fontSize = 13.sp,
+                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(accent.copy(alpha = 0.16f))
+                    .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(50))
+                    .clickable { onOpenPlayer() }
+                    .padding(horizontal = 11.dp, vertical = 7.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.GraphicEq,
+                        contentDescription = "Открыть плеер",
+                        tint = accent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "Плеер",
+                        color = accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            when (section) {
+                0 -> MusicSearchScreen(modifier = Modifier.fillMaxSize(), overlayBottomBars = true)
+                1 -> LibraryScreen(modifier = Modifier.fillMaxSize(), overlayBottomBars = true)
+                else -> HistoryScreen(modifier = Modifier.fillMaxSize(), overlayBottomBars = true)
+            }
+        }
+    }
+}
+
 object DockNav {
     var cloudSection by mutableStateOf("profile")
 }
 
 private fun dockIndex(tab: Tab): Int = when (tab) {
-    Tab.CHAT -> 1
-    Tab.CLOUD -> if (DockNav.cloudSection == "market") 2 else 3
+    Tab.CHAT -> 2
+    Tab.CLOUD -> when (DockNav.cloudSection) {
+        "music" -> 1
+        "market" -> 3
+        else -> 4
+    }
     else -> 0
 }
 
 @Composable
 private fun GlassDock(selected: Int, theme: ThemeController, onSelect: (Int) -> Unit) {
-    val labels = listOf("Ядро", "Студия", "Маркет", "Профиль")
-    val icons = listOf(Icons.Filled.Hub, Icons.Filled.AutoAwesome, Icons.Filled.Storefront, Icons.Filled.Person)
+    val labels = listOf("Ядро", "Плеер", "Студия", "Маркет", "Профиль")
+    val icons = listOf(Icons.Filled.Hub, Icons.Rounded.ManageSearch, Icons.Filled.AutoAwesome, Icons.Filled.Storefront, Icons.Filled.Person)
     val preset by theme.currentPreset.collectAsState()
     val accent = preset.accent
     val shape = RoundedCornerShape(28.dp)
@@ -439,7 +526,7 @@ private fun GlassDock(selected: Int, theme: ThemeController, onSelect: (Int) -> 
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                         Icon(icons[i], contentDescription = label, tint = tint, modifier = Modifier.size(24.dp))
-                        Text(label, color = tint, fontSize = 11.sp, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1)
+                        Text(label, color = tint, fontSize = 10.sp, softWrap = false, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1)
                     }
                 }
             }
