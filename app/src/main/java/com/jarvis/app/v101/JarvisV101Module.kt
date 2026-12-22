@@ -623,6 +623,9 @@ class JarvisBuiltInPlayer(
 
     fun seekTo(ms: Long) = JarvisAudioPlayer.seekTo(ms)
 
+    /** Якорь позиции для текста (LyricsClock): позиция ExoPlayer + метка времени замера. Только с главного потока. */
+    fun playbackAnchor() = JarvisAudioPlayer.playbackAnchor()
+
     fun nextTrack() = JarvisAudioPlayer.next()
 
     fun prevTrack() = JarvisAudioPlayer.previous()

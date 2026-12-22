@@ -93,6 +93,8 @@ internal class BuiltInControls(
     }
     override fun seekTo(ms: Long) = player.seekTo(ms)
     override fun currentPositionMs(): Long = player.positionMs.value
+    override fun playbackAnchor(isPlaying: Boolean, speed: Float, durationMs: Long) =
+        player.playbackAnchor() ?: super.playbackAnchor(isPlaying, speed, durationMs)
     override fun setRepeat(on: Boolean) = player.setRepeat(on)
     override fun setShuffle(on: Boolean) = player.setShuffle(on)
     override fun flag(kind: String): Boolean = try { flagPrefs.getBoolean(flagKey(kind), false) } catch (_: Exception) { false }

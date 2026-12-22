@@ -52,7 +52,10 @@ object Cloud {
     val state: StateFlow<CloudState> = _s.asStateFlow()
 
     private var app: Application? = null
-    private var started = false
+    private var initialized = false
+    private var supervisorJob: Job? = null
+    private var pollJob: Job? = null
+    private var sessionUid = ""
 
     @Volatile private var booting = false
     private var toastJob: Job? = null
@@ -62,25 +65,49 @@ object Cloud {
 
     // ===================== Запуск =====================
 
+    /** Локальная инициализация без сети и без сессии. */
     @Synchronized
-    fun start(ctx: Context) {
-        if (started) return
-        started = true
+    fun init(ctx: Context) {
+        if (initialized) return
         val a = ctx.applicationContext as Application
         app = a
         Supa.init(a)
+        initialized = true
         _s.update { it.copy(shareTrack = Supa.kv("share_track") == "1") }
-        scope.launch { supervisor() }
-        scope.launch { pollLoop() }
         scope.launch { trackWatcher() }
     }
 
+    /** Единственная точка запуска облачной сессии: только после входа (CloudBridge.onAuthenticated). */
+    @Synchronized
+    fun startSession(ctx: Context? = null) {
+        if (ctx != null) init(ctx)
+        val uid = Supa.userId()
+        if (!initialized || Supa.external == null || uid.isBlank()) return
+        // смена аккаунта без выхода: данные и каналы прежнего пользователя не переносим
+        if (sessionUid.isNotBlank() && sessionUid != uid) onSignedOut()
+        sessionUid = uid
+        val sup = supervisorJob
+        if (sup == null || (sup.isCompleted && _s.value.phase != "ready")) {
+            _s.update { it.copy(phase = "boot", error = "") }
+            supervisorJob = scope.launch { supervisor() }
+        }
+        if (pollJob?.isActive != true) pollJob = scope.launch { pollLoop() }
+    }
+
     fun retry() {
-        if (!booting && _s.value.phase != "ready") scope.launch { supervisor() }
+        if (!booting && _s.value.phase != "ready") startSession()
     }
 
     /** Сброс облачного состояния после выхода из аккаунта. */
+    @Synchronized
     fun onSignedOut() {
+        supervisorJob?.cancel()
+        pollJob?.cancel()
+        supervisorJob = null
+        pollJob = null
+        booting = false
+        sessionUid = ""
+        Realtime.stop()
         _s.update {
             it.copy(
                 phase = "offline",
@@ -316,7 +343,8 @@ object Cloud {
 
     fun refreshAll() = act {
         if (Supa.userId().isBlank()) {
-            Supa.ensureSession()
+            toast("Сначала войди в аккаунт")
+            return@act
         }
         loadMe()
         _s.update { it.copy(phase = "ready", error = "") }
@@ -715,20 +743,47 @@ object Cloud {
         }
     }
 
-    fun redeem(code: String) = act {
-        val c = code.trim()
-        if (c.isEmpty()) {
-            toast("Введи промокод")
-            return@act
+    /** [onResult] (успех, текст награды или ошибки) вызывается на главном потоке ровно один раз. */
+    fun redeem(code: String, onResult: ((Boolean, String) -> Unit)? = null) {
+        if (_s.value.busy) {
+            if (onResult != null) android.os.Handler(android.os.Looper.getMainLooper()).post { onResult(false, "Подожди, идёт другая операция") }
+            return
         }
-        val r = Supa.rpc("redeem_promo_code", JSONObject().put("p_code", c))
-        if (r.ok) {
-            val reward = rewardText(r.data)
-            toast("Код принят" + if (reward.isNotBlank()) ": $reward" else if (r.message.isNotBlank()) ": ${r.message}" else "")
-            loadMe()
-            safe("inventory") { loadInventory() }
-        } else {
-            toast(fail(r))
+        redeemNow(code, onResult)
+    }
+
+    private fun redeemNow(code: String, onResult: ((Boolean, String) -> Unit)?) = act {
+        var reported = false
+        fun report(ok: Boolean, text: String) {
+            if (reported) return
+            reported = true
+            if (onResult != null) android.os.Handler(android.os.Looper.getMainLooper()).post { onResult(ok, text) }
+        }
+        try {
+            val c = code.trim()
+            val problem = when {
+                c.isEmpty() -> "Введи промокод"
+                Supa.userId().isBlank() -> "Сначала войди в аккаунт"
+                else -> ""
+            }
+            if (problem.isNotEmpty()) {
+                toast(problem)
+                report(false, problem)
+                return@act
+            }
+            val r = Supa.rpc("redeem_promo_code", JSONObject().put("p_code", c))
+            if (r.ok) {
+                val reward = rewardText(r.data).ifBlank { r.message }
+                toast("Код принят" + if (reward.isNotBlank()) ": $reward" else "")
+                report(true, reward.ifBlank { "Код принят" })
+                loadMe()
+                safe("inventory") { loadInventory() }
+            } else {
+                toast(fail(r))
+                report(false, r.message.ifBlank { "Код не принят" })
+            }
+        } finally {
+            report(false, "Не удалось активировать код")
         }
     }
 
@@ -956,7 +1011,14 @@ object Cloud {
 
     fun adminLoadTreasury() = act {
         if (!requireRoot()) return@act
-        val rows = Supa.get(Schema.TREASURY, "select" to "*", "order" to "created_at.desc", "limit" to "200").objects()
-        _s.update { it.copy(treasury = rows.map { r -> TreasuryRow.from(r) }) }
+        safe("treasury") {
+            try {
+                val rows = Supa.get(Schema.TREASURY, "select" to "*", "order" to "created_at.desc", "limit" to "200").objects()
+                _s.update { it.copy(treasury = rows.map { r -> TreasuryRow.from(r) }) }
+            } catch (e: SupaException) {
+                if (isMissingSchemaError(e.code, e.message)) _s.update { it.copy(treasury = emptyList()) }
+                throw e
+            }
+        }
     }
 }

@@ -27,6 +27,7 @@ import com.jarvis.app.cloud.CloudBridge
 import com.jarvis.app.music.MultiSourceMusicRepository
 import com.jarvis.app.ui.dotify.FameCipherEngine
 import com.jarvis.app.ui.dotify.TasteStatsTracker
+import com.jarvis.app.lyrics.PlaybackAnchor
 import com.jarvis.app.ui.dotify.TrackArtworkCache
 import com.jarvis.app.v101.JarvisBuiltInPlayer
 import com.jarvis.app.v101.JarvisRenderersFactory
@@ -100,6 +101,9 @@ object JarvisAudioPlayer {
 
     private val _isBuffering = MutableStateFlow(false)
     val isBuffering: StateFlow<Boolean> = _isBuffering.asStateFlow()
+
+    /** Растёт при каждом разрыве позиции (seek, смена трека): LyricsClock в этот момент не сглаживает, а прыгает. */
+    @Volatile private var clockEpoch = 0
 
     private val _positionMs = MutableStateFlow(0L)
     val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
@@ -349,7 +353,26 @@ object JarvisAudioPlayer {
         syncPlaying()
     }
 
+    /**
+     * Якорь позиции для текста: читается прямо из ExoPlayer ТОЛЬКО с главного потока и с меткой «сейчас», поэтому
+     * не зависит от 200-мс опроса [positionMs]. Скорость — реальная скорость ExoPlayer (PlaybackParameters).
+     */
+    fun playbackAnchor(): PlaybackAnchor? {
+        val e = player ?: return null
+        if (Looper.myLooper() != Looper.getMainLooper()) return null
+        val d = e.duration
+        return PlaybackAnchor(
+            posMs = e.currentPosition.coerceAtLeast(0L),
+            atNs = PlaybackAnchor.nowNs(),
+            speed = e.playbackParameters.speed.takeIf { it > 0f } ?: 1f,
+            playing = e.isPlaying,
+            durationMs = if (d != C.TIME_UNSET && d > 0L) d else 0L,
+            epoch = clockEpoch
+        )
+    }
+
     fun seekTo(ms: Long) = withPlayer(null) { e ->
+        clockEpoch++
         val d = e.duration
         val target = if (d != C.TIME_UNSET && d > 0L) ms.coerceIn(0L, d) else ms.coerceAtLeast(0L)
         _positionMs.value = target
@@ -639,6 +662,14 @@ object JarvisAudioPlayer {
             _sourceNote.value = resolved[t.id]?.let(::noteOf).orEmpty()
             // обложки следующих треков качаем заранее: переход вперёд не должен показывать ноту
             warmArtwork(_queue.value, idx)
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int
+        ) {
+            clockEpoch++
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {

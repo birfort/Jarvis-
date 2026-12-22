@@ -60,34 +60,41 @@ object CloudBridge {
 
         val changed = lastUid != null && lastUid != userId
         lastUid = userId
-        if (changed) synchronized(pushedAchievements) { pushedAchievements.clear() }
-
-        // Старый слой: подхватить сессию (первый вход) или перезагрузить профиль (смена аккаунта)
-        if (changed || Cloud.state.value.me?.userId.let { it != null && it != userId }) {
-            Cloud.refreshAll()
-        } else {
-            Cloud.retry()
+        if (changed) {
+            // данные прошлого аккаунта не должны светиться до нового снимка (и без сети)
+            _snapshot.value = null
+            lastPushMs = 0L
+            synchronized(pushedAchievements) { pushedAchievements.clear() }
         }
 
-        return m.loadFullUserSnapshot(userId).onSuccess { _snapshot.value = it }
+        // Старый слой: запуск сессии строго после установки external (смену аккаунта обрабатывает сам Cloud)
+        Cloud.startSession()
+
+        return m.loadFullUserSnapshot(userId).onSuccess { if (lastUid == userId) _snapshot.value = it }
     }
 
     /** Обновляет снимок пользователя в фоне (например, после смены никнейма). */
     suspend fun refreshSnapshot(userId: String = manager().currentUserId().orEmpty()) {
         if (userId.isBlank()) return
-        manager().loadFullUserSnapshot(userId).onSuccess { _snapshot.value = it }
+        manager().loadFullUserSnapshot(userId).onSuccess { if (lastUid == userId) _snapshot.value = it }
     }
 
     fun signOut() {
         val m = manager()
         scope.launch {
             runCatching { m.signOut() }
-            Supa.clearSession()
-            _snapshot.value = null
-            lastUid = null
-            synchronized(pushedAchievements) { pushedAchievements.clear() }
-            Cloud.onSignedOut()
+            reset()
         }
+    }
+
+    /** Локальный сброс старого слоя после выхода. Без сети, идемпотентен. */
+    fun reset() {
+        lastUid = null
+        lastPushMs = 0L
+        _snapshot.value = null
+        synchronized(pushedAchievements) { pushedAchievements.clear() }
+        Cloud.onSignedOut()
+        Supa.clearSession()
     }
 
     fun currentEmail(): String? = manager().currentUserEmail()
@@ -113,8 +120,9 @@ object CloudBridge {
         lastPushMs = now
         val app = ctx.applicationContext
         scope.launch {
-            pushAchievements(app, m)
-            pushStats(app, m)
+            // ошибки сети не должны ронять приложение; локальная статистика уже записана
+            runCatching { pushAchievements(app, m) }
+            runCatching { pushStats(app, m) }
         }
     }
 

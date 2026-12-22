@@ -74,7 +74,9 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         AppForeground.isForeground = true
-        com.jarvis.app.island.OverlayIslandService.start(this)
+        if ((application as? JarvisApp)?.secure?.onboardingDone() == true) {
+            com.jarvis.app.island.OverlayIslandService.start(this)
+        }
     }
 
     override fun onStop() {
@@ -106,6 +108,7 @@ private fun JarvisCloudEntry(vm: JarvisViewModel) {
     // Идемпотентно: и восстановленная сессия, и onAuthenticated приводят к одному запуску на userId
     val bootstrap: (String) -> Unit = { uid ->
         if (bootstrappedUid != uid) {
+            if (bootstrappedUid != null) cloud.clearLocalState() // смена аккаунта без выхода
             bootstrappedUid = uid
             vm.onCloudUserReady(uid)
         }
@@ -129,6 +132,7 @@ private fun JarvisCloudEntry(vm: JarvisViewModel) {
             LaunchedEffect(Unit) {
                 bootstrappedUid = null
                 cloud.clearLocalState()
+                com.jarvis.app.cloud.CloudBridge.reset()
             }
             V101AuthGate(
                 cloudManager = cloud,

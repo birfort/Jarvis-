@@ -2,6 +2,7 @@ package com.jarvis.app.ui.lyrics
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.jarvis.app.lyrics.LyricsOffsets
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -12,11 +13,12 @@ import kotlinx.coroutines.flow.asStateFlow
  *  syncMode, fontSizeStep (S/M/L/XL), alignStyle (анимация «Сдвиг/По центру/Без сдвига»), animStyle (скорость),
  *  glowStyle (Выкл/Мягкое/Неон), fontStyle (Стандарт/Моно/Пиксельный/Курсив),
  *  textAlign (по левому краю / по центру), inactiveAlpha (0.20..0.70).
- * Индивидуальное смещение по трекам: getTrackOffsetMs / setTrackOffsetMs (-500..+500 мс).
+ * Индивидуальное смещение по трекам: getTrackOffsetMs / setTrackOffsetMs (±1.5 с, общее с Островом).
  *
  * Используй [LyricsPrefs.get] — один общий экземпляр, чтобы все экраны видели одни и те же потоки.
  */
 class LyricsPrefs(context: Context) {
+    private val appCtx: Context = context.applicationContext
     private val sp: SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -105,16 +107,19 @@ class LyricsPrefs(context: Context) {
         sp.edit().putFloat(K_INACTIVE, v).apply()
     }
 
-    /** Сохранённое смещение трека; для ненастроенных треков — 0L. Диапазон ограничен ±500 мс. */
-    fun getTrackOffsetMs(trackKey: String): Long =
-        sp.getLong(offsetKey(trackKey), 0L).coerceIn(-OFFSET_LIMIT_MS, OFFSET_LIMIT_MS)
+    /**
+     * Смещение трека — ЕДИНОЕ с Островом ([LyricsOffsets], по умолчанию опережение +0.5 с). Если в общем хранилище
+     * значения ещё нет, берётся старое значение плеера (миграция), иначе — опережение по умолчанию.
+     */
+    fun getTrackOffsetMs(trackKey: String): Long {
+        val legacy = if (sp.contains(offsetKey(trackKey))) sp.getLong(offsetKey(trackKey), 0L) else null
+        return LyricsOffsets.get(appCtx, trackKey, legacy)
+    }
 
-    /** Сохраняет смещение трека; значение 0L удаляет ключ. */
+    /** Сохраняет смещение трека в общее хранилище (его же читает и пишет Остров). 0 — это осознанный «без опережения». */
     fun setTrackOffsetMs(trackKey: String, offsetMs: Long) {
-        val v = offsetMs.coerceIn(-OFFSET_LIMIT_MS, OFFSET_LIMIT_MS)
-        val e = sp.edit()
-        if (v == 0L) e.remove(offsetKey(trackKey)) else e.putLong(offsetKey(trackKey), v)
-        e.apply()
+        LyricsOffsets.set(appCtx, trackKey, offsetMs)
+        sp.edit().remove(offsetKey(trackKey)).apply()
     }
 
     companion object {
@@ -129,7 +134,7 @@ class LyricsPrefs(context: Context) {
         private const val K_TEXT_ALIGN = "text_align"
         private const val K_INACTIVE = "inactive_alpha"
 
-        const val OFFSET_LIMIT_MS = 500L
+        const val OFFSET_LIMIT_MS = LyricsOffsets.LIMIT_MS
         const val INACTIVE_MIN = 0.20f
         const val INACTIVE_MAX = 0.70f
 

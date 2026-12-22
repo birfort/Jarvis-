@@ -29,7 +29,9 @@ class OverlayIslandService : Service() {
         // v8.0: общее foreground-уведомление; из фона после перезагрузки тип location запрещён — есть запасной вариант
         running = true
         var full = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-        if (Build.VERSION.SDK_INT >= 34 && checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+        val hasLocation = listOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION)
+            .any { checkSelfPermission(it) == android.content.pm.PackageManager.PERMISSION_GRANTED }
+        if (Build.VERSION.SDK_INT >= 34 && hasLocation) {
             full = full or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
         }
         com.jarvis.app.v8.ForegroundCenter.enter(this, full, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)

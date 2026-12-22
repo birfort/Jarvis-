@@ -140,6 +140,8 @@ import com.jarvis.app.island.TrackHistory
 import com.jarvis.app.player.JarvisAudioPlayer
 import com.jarvis.app.ui.LocalJarvisBuiltInPlayer
 import com.jarvis.app.v101.JarvisBuiltInPlayer
+import com.jarvis.app.lyrics.LyricsClock
+import com.jarvis.app.lyrics.LyricsOffsets
 import com.jarvis.app.lyrics.lyricsTrackKey
 import com.jarvis.app.lyrics.toSyncedLines
 import com.jarvis.app.ui.lyrics.DotifyBirfortLyricsPane
@@ -197,6 +199,12 @@ private sealed class LyricsUi {
 interface NowPlayingControls : MiniTransport {
     fun seekTo(ms: Long)
     fun currentPositionMs(): Long
+    /**
+     * Якорь позиции для синхронизации текста (см. LyricsClock). По умолчанию — «позиция только что получена»;
+     * источники с настоящей меткой времени (ExoPlayer, MediaSession) переопределяют.
+     */
+    fun playbackAnchor(isPlaying: Boolean, speed: Float, durationMs: Long): com.jarvis.app.lyrics.PlaybackAnchor =
+        com.jarvis.app.lyrics.PlaybackAnchor.reported(currentPositionMs(), isPlaying, speed, durationMs)
     fun setRepeat(on: Boolean)
     fun setShuffle(on: Boolean)
     fun flag(kind: String): Boolean
@@ -212,6 +220,8 @@ class SystemControls(private val bridge: SystemMediaBridge) : NowPlayingControls
     override fun toggleLike() = bridge.toggleLike()
     override fun seekTo(ms: Long) = bridge.seekTo(ms)
     override fun currentPositionMs(): Long = bridge.currentPositionMs()
+    override fun playbackAnchor(isPlaying: Boolean, speed: Float, durationMs: Long) =
+        bridge.playbackAnchor(durationMs) ?: super.playbackAnchor(isPlaying, speed, durationMs)
     override fun setRepeat(on: Boolean) = bridge.setRepeat(on)
     override fun setShuffle(on: Boolean) = bridge.setShuffle(on)
     override fun flag(kind: String): Boolean = bridge.flag(kind)
@@ -280,7 +290,7 @@ fun DotifyNowPlayingSheet(
     LaunchedEffect(state.title, state.artist, state.isPlaying, state.durationMs, page) {
         while (true) {
             if (!dragging) position = ctl.currentPositionMs()
-            delay(if (page == 1) 120L else 400L)
+            delay(if (page == 1) 250L else 400L)
         }
     }
 
@@ -405,9 +415,16 @@ fun DotifyNowPlayingSheet(
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 if (page == 1) {
                     LyricsPane(
-                        state = state, position = position, accent = accentColor,
+                        state = state,
+                        anchorProvider = {
+                            ctl.playbackAnchor(
+                                state.isPlaying,
+                                if (state.packageName == ctx.packageName) soundSettings.speed else 1f,
+                                state.durationMs
+                            )
+                        },
+                        accent = accentColor,
                         family = family, tier = tier,
-                        playbackSpeed = if (state.packageName == ctx.packageName) soundSettings.speed else 1f,
                         onSeek = { ms -> ctl.seekTo(ms); position = ms },
                         modifier = Modifier.fillMaxSize()
                     )
@@ -940,13 +957,13 @@ fun SeekStylePickerSheet(theme: ThemeController, tier: Tier, accent: Color, onDi
 @Composable
 private fun LyricsPane(
     state: DotifyMediaState,
-    position: Long,
+    /** Свежий якорь позиции трека: вызывается с главного потока, дешёвый (см. LyricsClock). */
+    anchorProvider: () -> com.jarvis.app.lyrics.PlaybackAnchor,
     accent: Color,
     family: FontFamily?,
     tier: Tier,
     onSeek: (Long) -> Unit,
-    modifier: Modifier = Modifier,
-    playbackSpeed: Float = 1f
+    modifier: Modifier = Modifier
 ) {
     val ctx = LocalContext.current
     val prefs = remember { LyricsPrefs.get(ctx) }
@@ -960,6 +977,17 @@ private fun LyricsPane(
     val inactiveAlpha by prefs.inactiveAlpha.collectAsState()
     val lyricsKey = lyricsTrackKey(state.artist, state.title)
     var offsetMs by remember(lyricsKey) { mutableLongStateOf(prefs.getTrackOffsetMs(lyricsKey)) }
+    // ЕДИНЫЕ часы текста: свои на каждый трек (старый снимок позиции чужого трека не доживёт до нового)
+    val provider by rememberUpdatedState(anchorProvider)
+    val clock = remember(lyricsKey) { LyricsClock().also { it.submit(anchorProvider()) } }
+    var seekPulse by remember { mutableIntStateOf(0) }
+    // Якорь обновляется каждые 200 мс и сразу — при паузе/старте и перемотке. Это НЕ State: рекомпозиции нет.
+    LaunchedEffect(clock, state.isPlaying, seekPulse) {
+        while (true) {
+            clock.submit(provider())
+            delay(200L)
+        }
+    }
     var showControls by remember { mutableStateOf(false) }
     var reloadTick by remember { mutableIntStateOf(0) }
     val reload = {
@@ -1084,13 +1112,11 @@ private fun LyricsPane(
                     inactiveAlpha = inactiveAlpha,
                     onLongPress = { showControls = true },
                     lines = synced,
-                    reportedPositionMs = position,
+                    clock = clock,
                     durationMs = state.durationMs,
-                    isPlaying = state.isPlaying,
-                    playbackSpeed = playbackSpeed,
                     artworkBitmap = state.art,
                     customFontFamily = family ?: FontFamily.SansSerif,
-                    onSeekTo = onSeek,
+                    onSeekTo = { ms -> onSeek(ms); seekPulse++ },
                     onReload = { reload() },
                     translations = translation,
                     showTranslation = showTranslation && translation != null,

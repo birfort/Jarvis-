@@ -233,6 +233,8 @@ fun ProfileHost(
     var route by rememberSaveable { mutableStateOf<String?>(null) }
     var showAuthDialog by remember { mutableStateOf(false) }
     var showFame by remember { mutableStateOf(false) }
+    var showPromo by remember { mutableStateOf(false) }
+    if (showPromo) com.jarvis.app.ui.PromoRedeemDialog(state.accent) { showPromo = false; tick++ }
 
     DisposableEffect(state.backgroundUri) {
         ProfileBackdrop.uri.value = state.backgroundUri
@@ -285,6 +287,10 @@ fun ProfileHost(
             modifier = modifier,
             drawBackground = false,
             progressExtra = {
+              androidx.compose.foundation.layout.Column {
+                androidx.compose.material3.TextButton(onClick = { showPromo = true }) {
+                    androidx.compose.material3.Text("🎁 Ввести промокод", color = state.accent)
+                }
                 FameProgressPill(
                     level = state.level,
                     activeAchievement = FameCipherEngine.getActiveTarget(ach),
@@ -302,6 +308,7 @@ fun ProfileHost(
                         }
                     }
                 )
+              }
             }
         )
     } else {

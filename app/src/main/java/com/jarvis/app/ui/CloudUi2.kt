@@ -313,7 +313,8 @@ fun PromoPage(st: CloudState, theme: ThemeController) {
     val j = J()
     val preset by theme.currentPreset.collectAsState()
     val accent = preset.accent
-    var code by remember { mutableStateOf("") }
+    var showPromo by remember { mutableStateOf(false) }
+    if (showPromo) PromoRedeemDialog(accent) { showPromo = false }
     var kind by remember { mutableStateOf("TRIAL_CORE") }
     var note by remember { mutableStateOf("") }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PAD) {
@@ -321,8 +322,7 @@ fun PromoPage(st: CloudState, theme: ThemeController) {
             GlassCard(theme, Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Промокод", color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp)
-                    Field(code, { code = it.take(40) }, "Код", Modifier.fillMaxWidth())
-                    MiniButton("Активировать", accent, enabled = code.isNotBlank()) { Cloud.redeem(code); code = "" }
+                    MiniButton("Ввести промокод", accent) { showPromo = true }
                 }
             }
         }
@@ -362,7 +362,7 @@ fun AdminPage(st: CloudState) {
         when (section) {
             "Пользователи" -> AdminUsers(st)
             "Заявки" -> AdminRequests(st)
-            "Промокоды" -> AdminPromo()
+            "Промокоды" -> AdminPromo(st.busy)
             else -> AdminTreasury(st)
         }
     }
@@ -467,47 +467,57 @@ private fun RequestCard(r: AccessReq, st: CloudState, trialMinutes: Long) {
 }
 
 @Composable
-private fun AdminPromo() {
+private fun AdminPromo(busy: Boolean) {
     val j = J()
     var code by remember { mutableStateOf("") }
-    var type by remember { mutableStateOf("CRYSTALS") }
-    var tier by remember { mutableStateOf("CORE") }
+    var reward by remember { mutableStateOf("Кристаллы") }
     var amount by remember { mutableStateOf("100") }
     var uses by remember { mutableStateOf("1") }
     var hours by remember { mutableStateOf("72") }
-    val sub = type == "SUBSCRIPTION"
-    val ready = code.length >= 3 && (amount.toLongOrNull() ?: 0L) > 0 && (uses.toLongOrNull() ?: 0L) > 0 && (hours.toLongOrNull() ?: 0L) > 0
+    val sub = reward != "Кристаллы"
+    val a = amount.toLongOrNull() ?: 0L
+    val u = uses.toLongOrNull() ?: 0L
+    val h = hours.toLongOrNull() ?: 0L
+    val problem = when {
+        code.trim().length < 3 -> "Код: минимум 3 символа"
+        a <= 0 || u <= 0 || h <= 0 -> "Количество, активации и срок должны быть больше нуля"
+        else -> ""
+    }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PAD) {
         item {
             SectionCard {
                 Column(Modifier.padding(4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Head("НОВЫЙ ПРОМОКОД")
                     Field(code, { code = it.uppercase().filter { c -> !c.isWhitespace() }.take(40) }, "Код", Modifier.fillMaxWidth())
+                    TextButton(onClick = { code = randomPromoCode() }) { Text("Сгенерировать случайный") }
                     Text("Тип награды", color = j.muted, fontSize = 12.sp)
-                    Chips(Schema.PROMO_TYPES, type) { type = it }
-                    if (sub) {
-                        Text("Тариф награды", color = j.muted, fontSize = 12.sp)
-                        Chips(listOf("CORE", "APEX"), tier) { tier = it }
-                    }
+                    Chips(listOf("CORE", "APEX", "Кристаллы"), reward) { reward = it }
                     Field(amount, { amount = it.filter { c -> c.isDigit() }.take(9) }, if (sub) "Минут подписки" else "Кристаллов ◈", Modifier.fillMaxWidth(), number = true)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Field(uses, { uses = it.filter { c -> c.isDigit() }.take(7) }, "Макс. активаций", Modifier.weight(1f), number = true)
                         Field(hours, { hours = it.filter { c -> c.isDigit() }.take(7) }, "Живёт, часов", Modifier.weight(1f), number = true)
                     }
+                    if (problem.isNotEmpty()) Text(problem, color = j.muted, fontSize = 12.sp)
                     JButton(
                         onClick = {
                             Cloud.adminCreatePromo(
-                                code, type, if (sub) tier else null,
-                                amount.toLongOrNull() ?: 0L, uses.toLongOrNull() ?: 0L, hours.toLongOrNull() ?: 0L
+                                code, if (sub) "SUBSCRIPTION" else "CRYSTALS", if (sub) reward else null, a, u, h
                             )
                         },
-                        enabled = ready,
+                        enabled = problem.isEmpty() && !busy,
                         colors = neonButton()
-                    ) { Text("Создать") }
+                    ) { Text(if (busy) "Подожди…" else "Создать") }
                 }
             }
         }
     }
+}
+
+/** Без похожих символов (0/O, 1/I/L), чтобы код было легко перепечатать. */
+private fun randomPromoCode(): String {
+    val abc = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+    val rnd = java.security.SecureRandom()
+    return String(CharArray(10) { abc[rnd.nextInt(abc.length)] })
 }
 
 @Composable
@@ -528,6 +538,12 @@ private fun AdminTreasury(st: CloudState) {
                     TextButton(onClick = { Cloud.adminLoadTreasury() }) { Text("Обновить") }
                 }
             }
+        }
+        st.loadErrors["treasury"]?.let { err ->
+            item { Text("Не загрузилось: $err", color = j.bad, fontSize = 12.sp) }
+        }
+        if (st.treasury.isEmpty() && !st.busy && st.loadErrors["treasury"] == null) {
+            item { Text("Записей в казне нет.", color = j.muted, fontSize = 13.sp) }
         }
         items(st.treasury, key = { "tr" + it.id + it.createdAt }) { t ->
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {

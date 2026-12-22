@@ -23,7 +23,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -40,7 +40,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -78,17 +77,20 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.palette.graphics.Palette
+import com.jarvis.app.lyrics.LyricsClock
+import com.jarvis.app.lyrics.LyricsTiming
+import com.jarvis.app.lyrics.PlaybackAnchor
 import com.jarvis.app.lyrics.SyncedLyricLine
 import com.jarvis.app.ui.dotify.JarvisFonts
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
@@ -101,7 +103,7 @@ private val FallbackTeal = Color(0xFF2DE2E6)
 private const val INTERLUDE_GAP_MS = 3_500L
 /** Пустая строка / «инструментал» короче этого порога нотами не рисуется (иначе мерцание). */
 private const val INTERLUDE_MIN_MS = 1_500L
-private const val LOOKAHEAD_MS = 55f
+private const val LOOKAHEAD_MS = LyricsTiming.LOOKAHEAD_MS
 private const val DIM_UNFILLED = 0.42f
 
 /**
@@ -221,22 +223,8 @@ private fun buildLyricItems(lines: List<SyncedLyricLine>, durationMs: Long): Lis
  * бинарный поиск: функция вызывается из derivedStateOf на КАЖДЫЙ кадр (60–120 раз в секунду), линейный проход по
  * сотне строк там был бы лишней работой.
  */
-private fun findActiveItem(items: List<LyricItem>, posMs: Float): Int {
-    val target = posMs + LOOKAHEAD_MS
-    var lo = 0
-    var hi = items.size - 1
-    var found = -1
-    while (lo <= hi) {
-        val mid = (lo + hi) ushr 1
-        if (target >= items[mid].startMs) {
-            found = mid
-            lo = mid + 1
-        } else {
-            hi = mid - 1
-        }
-    }
-    return found
-}
+private fun findActiveItem(items: List<LyricItem>, posMs: Float): Int =
+    LyricsTiming.indexAtOrBefore(items.size, (posMs + LOOKAHEAD_MS).toDouble()) { items[it].startMs }
 
 // ───────────────────────────── Состояние строки без рекомпозиции ─────────────────────────────
 
@@ -303,65 +291,25 @@ private fun rememberRowAnim(
 
 // ───────────────────────────── Покадровая позиция ─────────────────────────────
 
-private class PositionAnchor(var posMs: Double, var realtimeNs: Long) {
-    /** Невыбранная поправка к якорю (мс): применяется по долям каждый кадр — без скачков. */
-    var pendingMs: Double = 0.0
-}
-
 /**
- * Позиция воспроизведения в мс (Float) с покадровой интерполяцией между тиками ExoPlayer (withFrameNanos).
- * Возвращается State: читать его нужно ТОЛЬКО в graphicsLayer/draw/derivedStateOf — тогда на каждом кадре
- * не происходит ни рекомпозиции, ни relayout. Расхождение с плеером сглаживается постепенно, жёсткий сброс — только при перемотке (> 900 мс).
+ * Покадровая позиция (мс, Float) поверх ЕДИНЫХ часов [LyricsClock] + пользовательское смещение трека.
+ * Якоря плеера приходят снаружи (см. LyricsPane); здесь только чтение часов на каждом кадре. State читать нужно ТОЛЬКО
+ * в graphicsLayer/draw/derivedStateOf/snapshotFlow: рекомпозиции и relayout на кадре нет. На паузе кадры не гоняются.
  */
 @Composable
-private fun rememberFramePositionMs(
-    trackKey: String,
-    reportedPositionMs: Long,
-    isPlaying: Boolean,
-    playbackSpeed: Float,
-    offsetMs: Long
-): State<Float> {
-    val anchor = remember(trackKey) { PositionAnchor(reportedPositionMs.toDouble(), System.nanoTime()) }
-    val out = remember(trackKey) { mutableFloatStateOf(max(0L, reportedPositionMs + offsetMs).toFloat()) }
-    val speed by rememberUpdatedState(playbackSpeed)
+private fun rememberFramePositionMs(clock: LyricsClock, trackKey: String, offsetMs: Long): State<Float> {
+    val out = remember(clock, trackKey) { mutableFloatStateOf(max(0.0, clock.positionMs() + offsetMs).toFloat()) }
     val offset by rememberUpdatedState(offsetMs)
-
-    LaunchedEffect(trackKey, reportedPositionMs, isPlaying) {
-        val now = System.nanoTime()
-        if (!isPlaying) {
-            anchor.posMs = reportedPositionMs.toDouble()
-            anchor.pendingMs = 0.0
-            anchor.realtimeNs = now
-            return@LaunchedEffect
-        }
-        val predicted = anchor.posMs + anchor.pendingMs + (now - anchor.realtimeNs) / 1_000_000.0 * speed
-        val diff = reportedPositionMs - predicted
-        val ad = abs(diff)
-        when {
-            ad <= 120.0 -> Unit
-            ad <= 900.0 -> anchor.pendingMs += diff * 0.3
-            else -> {
-                anchor.posMs = reportedPositionMs.toDouble()
-                anchor.pendingMs = 0.0
-                anchor.realtimeNs = now
-            }
-        }
-    }
-
-    LaunchedEffect(trackKey, isPlaying, if (isPlaying) 0L else reportedPositionMs, offsetMs) {
-        if (!isPlaying) {
-            out.floatValue = max(0.0, anchor.posMs + offset).toFloat()
-            return@LaunchedEffect
-        }
+    LaunchedEffect(clock, trackKey) {
         while (true) {
-            withFrameNanos { frameNs ->
-                if (abs(anchor.pendingMs) > 0.5) {
-                    val take = anchor.pendingMs * 0.2
-                    anchor.pendingMs -= take
-                    anchor.posMs += take
+            if (clock.advancing) {
+                withFrameNanos { _ ->
+                    // кадр только будит цикл; якоря живут в elapsedRealtimeNanos, поэтому время берём из него же
+                    out.floatValue = max(0.0, clock.positionMs(PlaybackAnchor.nowNs()) + offset).toFloat()
                 }
-                val elapsedMs = (frameNs - anchor.realtimeNs) / 1_000_000.0
-                out.floatValue = max(0.0, anchor.posMs + elapsedMs * speed + offset).toFloat()
+            } else {
+                out.floatValue = max(0.0, clock.positionMs() + offset).toFloat()
+                delay(80L)
             }
         }
     }
@@ -381,10 +329,9 @@ private fun rememberFramePositionMs(
 fun DotifyBirfortLyricsPane(
     trackKey: String,
     lines: List<SyncedLyricLine>,
-    reportedPositionMs: Long,
+    /** Единые часы трека (см. LyricsClock): их кормит плеер якорями позиции. */
+    clock: LyricsClock,
     durationMs: Long,
-    isPlaying: Boolean,
-    playbackSpeed: Float = 1f,
     artworkBitmap: Bitmap? = null,
     dominantArtworkColor: Color? = null,
     accentArtworkColor: Color? = null,
@@ -406,7 +353,7 @@ fun DotifyBirfortLyricsPane(
     showTranslation: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val posState = rememberFramePositionMs(trackKey, reportedPositionMs, isPlaying, playbackSpeed, offsetMs)
+    val posState = rememberFramePositionMs(clock, trackKey, offsetMs)
     val items = remember(lines, durationMs) { buildLyricItems(lines, durationMs) }
     // Индекс активного элемента — State<Int>. Он обновляется на каждом кадре внутри derivedStateOf, но ПОДПИСЧИКИ
     // просыпаются, только когда число реально изменилось (раз в несколько секунд). В теле этого composable значение
@@ -442,7 +389,6 @@ fun DotifyBirfortLyricsPane(
     val haptic = LocalHapticFeedback.current
     val longPressCallback by rememberUpdatedState(onLongPress)
     val animDurationMs = LyricsPrefs.ANIM_DURATIONS_MS[animStyle.coerceIn(0, 2)]
-    val scope = rememberCoroutineScope()
 
     // Ручной скролл определяем по жесту пальца, а не по isScrollInProgress: иначе наш же автоскролл
     // считался бы «ручным» и отключал синхронизацию.
@@ -599,7 +545,6 @@ fun DotifyBirfortLyricsPane(
                 if (hasActive) {
                     LyricsPill(text = "↻ ВЕРНУТЬ СИНХРОНИЗАЦИЮ") {
                         userScrolling = false
-                        scope.launch { centerLyricItem(listState, activeIndexState.value + 1, viewportPx) }
                     }
                 }
                 if (onReload != null) {
@@ -614,9 +559,12 @@ private const val CONTENT_LINE = 0
 private const val CONTENT_INTERLUDE = 1
 
 /**
- * Автоскролл к активной строке. Отдельный composable без разметки: чтение [activeIndexState] происходит здесь,
- * поэтому от смены строки рекомпозируется только он (нулевая стоимость), а не экран и не LazyColumn.
- * В списке первым стоит спейсер, поэтому индекс элемента в списке = индекс строки + 1.
+ * Автоскролл к активной строке. Это НЕ анимация «на каждую смену строки», а следящий контур: каждый кадр список
+ * проходит долю остатка до центра активной строки (экспоненциальное сглаживание, постоянная [FOLLOW_TAU_MS]).
+ * Смена строки просто меняет цель, ничего не перезапускается и не обрывается — поэтому нет рывков при быстрых строках
+ * и нет «двойного» движения (грубая оценка + доводка), как было у animateScrollToItem. Чтение activeIndex — через
+ * snapshotFlow внутри эффекта: composable ничего не рекомпозирует. Спейсер сверху занимает индекс 0, поэтому
+ * индекс в списке = индекс элемента + 1.
  */
 @Composable
 private fun LyricsAutoScroll(
@@ -626,31 +574,34 @@ private fun LyricsAutoScroll(
     enabled: Boolean,
     trackKey: String
 ) {
-    val activeIndex = activeIndexState.value
-    LaunchedEffect(activeIndex, enabled, trackKey, viewportPx) {
-        if (activeIndex >= 0 && enabled && viewportPx > 0) {
-            centerLyricItem(listState, activeIndex + 1, viewportPx)
+    LaunchedEffect(activeIndexState, listState, viewportPx, enabled, trackKey) {
+        if (!enabled || viewportPx <= 0) return@LaunchedEffect
+        snapshotFlow { activeIndexState.value }.collectLatest { idx ->
+            if (idx >= 0) followLyricItem(listState, idx + 1, viewportPx)
         }
     }
 }
 
-/**
- * Плавно ставит центр элемента в центр экрана через animateScrollToItem. scrollOffset = size/2 - viewport/2:
- * положительный offset уводит элемент вверх, поэтому его верх оказывается на (viewport - size) / 2 от начала.
- * Размер известен у видимого элемента; если элемент ещё за экраном, берём средний размер видимых строк, а когда он
- * показался, одной короткой доводкой убираем ошибку оценки.
- */
-private suspend fun centerLyricItem(listState: LazyListState, itemIndex: Int, viewportPx: Int) {
-    val visible = listState.layoutInfo.visibleItemsInfo
-    val known = visible.firstOrNull { it.index == itemIndex }
-    val size = known?.size
-        ?: visible.filter { it.index != 0 && it.key != "bottom_spacer" }.map { it.size }.takeIf { it.isNotEmpty() }?.average()?.toInt()
-        ?: (viewportPx / 6)
-    listState.animateScrollToItem(itemIndex, scrollOffset = size / 2 - viewportPx / 2)
-    if (known == null) {
-        val now = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == itemIndex } ?: return
-        val delta = (now.offset + now.size / 2f) - viewportPx / 2f
-        if (abs(delta) > 2f) listState.animateScrollBy(delta)
+private const val FOLLOW_TAU_MS = 130f
+
+/** Ведёт центр элемента [itemIndex] к центру вьюпорта; завершается, когда остаток меньше пикселя. */
+private suspend fun followLyricItem(listState: LazyListState, itemIndex: Int, viewportPx: Int) {
+    // цели нет на экране (перемотка, возврат после ручного скролла): одна плавная доводка до элемента, дальше — следящий контур
+    if (listState.layoutInfo.visibleItemsInfo.none { it.index == itemIndex }) {
+        val visible = listState.layoutInfo.visibleItemsInfo
+        val size = visible.filter { it.index != 0 && it.key != "bottom_spacer" }.map { it.size }
+            .takeIf { it.isNotEmpty() }?.average()?.toInt() ?: (viewportPx / 6)
+        listState.animateScrollToItem(itemIndex, scrollOffset = size / 2 - viewportPx / 2)
+    }
+    var lastNs = withFrameNanos { it }
+    while (true) {
+        val item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == itemIndex } ?: return
+        val delta = (item.offset + item.size / 2f) - viewportPx / 2f
+        if (abs(delta) < 0.6f) return
+        val nowNs = withFrameNanos { it }
+        val dtMs = ((nowNs - lastNs) / 1_000_000f).coerceIn(1f, 50f)
+        lastNs = nowNs
+        listState.scrollBy(delta * (1f - exp(-dtMs / FOLLOW_TAU_MS)))
     }
 }
 

@@ -64,7 +64,7 @@ import kotlin.math.roundToInt
 
 private val SheetBg = Color(0xFF121A15)
 private val DarkText = Color(0xFF0E1410)
-private const val OFFSET_RANGE_MS = LyricsPrefs.OFFSET_LIMIT_MS // ±500 мс
+private const val OFFSET_RANGE_MS = LyricsPrefs.OFFSET_LIMIT_MS // ±1.5 с
 private const val OFFSET_STEP_MS = 10L
 
 private fun formatOffset(ms: Long): String = when {
@@ -208,7 +208,7 @@ fun DotifyLyricsControlSheet(
                     val snapped = (raw / OFFSET_STEP_MS).roundToInt() * OFFSET_STEP_MS
                     commit(snapped.coerceIn(-OFFSET_RANGE_MS, OFFSET_RANGE_MS))
                 },
-                onDoubleTap = { commit(0L) }
+                onDoubleTap = { commit(com.jarvis.app.lyrics.LyricsOffsets.DEFAULT_LEAD_MS) }
             )
 
             // Блок 4б — контраст неактивных строк (прозрачность фонового текста 20%..70%)

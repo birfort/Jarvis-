@@ -427,6 +427,13 @@ class SystemMediaBridge(context: Context) {
         )
     }
 
+    /** Якорь позиции с НАСТОЯЩЕЙ меткой времени от плеера-источника (для LyricsClock). */
+    fun playbackAnchor(durationMs: Long): com.jarvis.app.lyrics.PlaybackAnchor? {
+        val ps = controller?.playbackState ?: return null
+        val dur = if (durationMs > 0L) durationMs else shared.value.durationMs
+        return com.jarvis.app.lyrics.PlaybackAnchor.fromSession(ps, dur)
+    }
+
     /** Текущая позиция с экстраполяцией между обновлениями плеера. */
     fun currentPositionMs(): Long {
         val ps = controller?.playbackState ?: return shared.value.positionMs

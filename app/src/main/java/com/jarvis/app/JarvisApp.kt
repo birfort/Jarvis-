@@ -80,9 +80,9 @@ class JarvisApp : Application() {
         com.jarvis.app.v8.MacroLog.init(this)
         com.jarvis.app.v8.Profiles.init(this)
         com.jarvis.app.island.IslandWatchdogWorker.schedule(this)
-        // Этап 2: облако Supabase (тихий вход, профиль, орбиты, realtime)
+        // Этап 2: облако Supabase — только локальная инициализация; сессия стартует после входа
         try {
-            com.jarvis.app.cloud.Cloud.start(this)
+            com.jarvis.app.cloud.Cloud.init(this)
         } catch (_: Exception) {
         }
     }

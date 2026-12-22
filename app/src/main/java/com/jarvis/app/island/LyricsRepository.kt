@@ -29,14 +29,8 @@ class Lyrics(
 ) {
     /** Индекс активной строки для позиции [posMs]; -1 — песня ещё не началась. */
     fun activeIndex(posMs: Long): Int {
-        if (lines.isEmpty() || posMs < lines[0].timeMs) return -1
-        var lo = 0
-        var hi = lines.size - 1
-        while (lo < hi) {
-            val mid = (lo + hi + 1) ushr 1
-            if (lines[mid].timeMs <= posMs) lo = mid else hi = mid - 1
-        }
-        return lo
+        if (lines.isEmpty()) return -1
+        return com.jarvis.app.lyrics.LyricsTiming.indexAtOrBefore(lines.size, posMs.toDouble()) { lines[it].timeMs }
     }
 
     /**

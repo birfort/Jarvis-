@@ -277,6 +277,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun setOnboardStep(step: Int) = _state.update { it.copy(onboardStep = step.coerceIn(0, 8)) }
     fun finishOnboarding() {
         jarvis.secure.setOnboardingDone(true)
+        com.jarvis.app.island.OverlayIslandService.start(jarvis) // onStart до онбординга сервис не запускал
         _state.update { it.copy(onboardingDone = true, tab = Tab.HOME, whatsNew = jarvis.prefs.seenVersion() < 700) }
         jarvis.center.maybeGreet()
     }

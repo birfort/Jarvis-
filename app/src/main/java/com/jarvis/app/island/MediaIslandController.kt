@@ -12,6 +12,8 @@ import android.os.Looper
 import android.os.SystemClock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import com.jarvis.app.lyrics.LyricsOffsets
+import com.jarvis.app.lyrics.PlaybackAnchor
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
@@ -64,8 +66,8 @@ object MediaIslandController {
     private val handler = Handler(Looper.getMainLooper())
     private val hideTask = Runnable { if (!playing) IslandBus.remove(ITEM_ID) }
 
-    private var basePos = 0L
-    private var baseTime = 0L
+    /** Якорь позиции — тот же тип, что у основного плеера (LyricsClock): позиция + метка времени замера + скорость. */
+    private var anchor = PlaybackAnchor(0L, SystemClock.elapsedRealtimeNanos(), 1f, true)
     private var lyricsKey = ""
 
     private val sessionsListener = MediaSessionManager.OnActiveSessionsChangedListener { list ->
@@ -202,8 +204,9 @@ object MediaIslandController {
             if (delay > 0L) handler.postDelayed(hideTask, delay)
         }
         speed = if (s.playbackSpeed == 0f) 1f else s.playbackSpeed
-        basePos = s.position.coerceAtLeast(0L)
-        baseTime = if (s.lastPositionUpdateTime > 0) s.lastPositionUpdateTime else SystemClock.elapsedRealtime()
+        val a = PlaybackAnchor.fromSession(s, 0L)
+        // playing и буферизация считаются «идёт» (как и раньше): якорь всегда бежит, останавливает его флаг playing
+        anchor = PlaybackAnchor(a.posMs, a.atNs, speed, true)
     }
 
     private fun squareThumb(src: Bitmap): Bitmap {
@@ -220,7 +223,7 @@ object MediaIslandController {
 
     /** Точная позиция трека на этот кадр. */
     fun positionMs(): Long {
-        val p = if (playing) basePos + ((SystemClock.elapsedRealtime() - baseTime) * speed).toLong() else basePos
+        val p = if (playing) anchor.positionAtNs(SystemClock.elapsedRealtimeNanos()).toLong() else anchor.posMs
         return if (durationMs > 0) p.coerceIn(0L, durationMs) else p.coerceAtLeast(0L)
     }
 
@@ -331,17 +334,16 @@ object MediaIslandController {
 
     // ---- сдвиг текста: по умолчанию +0.5 с, дальше запоминается отдельно для каждого трека ----
 
-    private const val DEFAULT_OFFSET_MS = 500L
+    // хранилище и значение по умолчанию — общие с основным плеером (LyricsOffsets); ключ тот же, что и раньше
 
-    private fun offsetPrefs() = appCtx?.getSharedPreferences("birfort_lyric_offsets", Context.MODE_PRIVATE)
-
-    private fun offsetKey(): String = lyricsKey.lowercase()
-
-    fun loadOffset(): Long = offsetPrefs()?.getLong(offsetKey(), DEFAULT_OFFSET_MS) ?: DEFAULT_OFFSET_MS
+    fun loadOffset(): Long {
+        val c = appCtx ?: return LyricsOffsets.DEFAULT_LEAD_MS
+        return LyricsOffsets.get(c, lyricsKey)
+    }
 
     fun saveOffset() {
         if (lyricsKey.isBlank()) return
-        offsetPrefs()?.edit()?.putLong(offsetKey(), lyricsOffsetMs)?.apply()
+        appCtx?.let { LyricsOffsets.set(it, lyricsKey, lyricsOffsetMs) }
     }
 
     fun nudgeOffset(deltaMs: Long) {
@@ -462,8 +464,7 @@ object MediaIslandController {
     fun seekTo(ms: Long) {
         try {
             controller?.transportControls?.seekTo(ms.coerceAtLeast(0L))
-            basePos = ms
-            baseTime = SystemClock.elapsedRealtime()
+            anchor = PlaybackAnchor(ms, SystemClock.elapsedRealtimeNanos(), speed, true)
         } catch (_: Exception) {
         }
     }
