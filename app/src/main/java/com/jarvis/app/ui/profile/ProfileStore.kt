@@ -79,7 +79,8 @@ object ProfileStore {
             ?: email?.substringBefore("@")
             ?: "Локальный профиль"
         val cleanName = (sp.getString("name", null)?.takeIf { it.isNotBlank() } ?: name).removePrefix("#")
-        val level = (me?.level ?: 1L).toInt().coerceAtLeast(1)
+        val curve = levelFromXp(XpStore.sync(ctx, me))
+        val level = curve.level
         val tracks = maxOf((me?.tracksListened ?: 0L).toInt(), FameCipherEngine.getTotalPlays(ctx))
         val defaults = ProfileState()
         // приватность: облачное значение (v10.1) главнее локальной копии
@@ -107,7 +108,7 @@ object ProfileStore {
             showNowPlaying = cloudV101?.showNowPlaying ?: sp.getBoolean("priv_now_playing", true),
             allowOrbitRequests = cloudV101?.allowOrbitRequests ?: sp.getBoolean("priv_orbits", true),
             level = level,
-            xp = (me?.xp ?: 0L).toInt().coerceAtLeast(0),
+            xp = curve.xpInLevel,
             xpToNext = level * 500,
             tracksCount = tracks,
             crystals = gems,

@@ -92,7 +92,7 @@ import kotlin.math.sin
 // ============================================================================
 
 object JarvisAppMeta {
-    const val VERSION_NAME = "10.8.2"
+    const val VERSION_NAME = "10.8.3"
     const val VERSION_CODE = 11
     const val GITHUB_REPO = "birfort/Jarvis-"
 
@@ -1732,9 +1732,15 @@ fun ProfileAndSettingsScreen(
         }
 
         item {
-            val xp = profile?.fameXp ?: 0
-            val level = profile?.fameLevel ?: 1
-            val xpInLevel = xp % 500
+            val xpContext = androidx.compose.ui.platform.LocalContext.current
+            val xpRevision by com.jarvis.app.ui.profile.XpStore.revision.collectAsState()
+            val xpMe by com.jarvis.app.cloud.Cloud.state.collectAsState()
+            val curve = remember(xpRevision, xpMe.me) {
+                com.jarvis.app.ui.profile.levelFromXp(com.jarvis.app.ui.profile.XpStore.sync(xpContext, xpMe.me))
+            }
+            val level = curve.level
+            val xpInLevel = curve.xpInLevel
+            val xpToNext = level * 500
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1745,10 +1751,10 @@ fun ProfileAndSettingsScreen(
             ) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("Фейм · Уровень $level", color = Color.White, fontWeight = FontWeight.Bold)
-                    Text("$xpInLevel / 500 XP", color = Emerald, fontWeight = FontWeight.SemiBold)
+                    Text("$xpInLevel / $xpToNext XP", color = Emerald, fontWeight = FontWeight.SemiBold)
                 }
                 LinearProgressIndicator(
-                    progress = { (xpInLevel / 500f).coerceIn(0f, 1f) },
+                    progress = { (xpInLevel.toFloat() / xpToNext).coerceIn(0f, 1f) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(6.dp)
@@ -1757,7 +1763,7 @@ fun ProfileAndSettingsScreen(
                 )
                 quest?.let { q ->
                     val left = (q.targetTracks - q.currentTracks).coerceAtLeast(0)
-                    Text("Осталось $left треков · ${q.rewardTitle}", color = Color.White.copy(alpha = 0.8f), fontSize = 13.sp)
+                    Text("Осталось $left треков · ${if (q.isCompleted) q.rewardTitle else "секретная награда"}", color = Color.White.copy(alpha = 0.8f), fontSize = 13.sp)
                 }
             }
         }

@@ -529,6 +529,7 @@ object JarvisAudioPlayer {
                     if (pos >= 5_000L && recoveryStage.isNotEmpty()) recoveryStage.remove(track.id)
                     if (pos >= XP_AFTER_MS && trackCountedFor != track.id) {
                         trackCountedFor = track.id
+                        appCtx?.let { com.jarvis.app.ui.profile.XpStore.onListen(it, track.artist, track.title) }
                         val listener = countedListener
                         // экран v101 мог ни разу не открываться: тогда XP начисляем сами
                         if (listener != null) listener(track) else scope.launch {

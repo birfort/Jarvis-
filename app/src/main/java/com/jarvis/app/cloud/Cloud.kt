@@ -550,6 +550,7 @@ object Cloud {
                     com.jarvis.app.ui.dotify.FameCipherEngine.recordTrackPlay(it, a, t)
                     com.jarvis.app.ui.dotify.TasteStatsTracker.recordListen(it, a, t)
                     CloudBridge.onListenRecorded(it, a, t)
+                    com.jarvis.app.ui.profile.XpStore.onListen(it, a, t)
                 }
             }
             if (!s.shareTrack || s.phase != "ready") continue

@@ -62,7 +62,9 @@ internal class BuiltInTransport(
     override fun togglePlayPause() = player.togglePlayPause()
     override fun toggleLike() {
         val t = player.currentTrack.value
-        SystemMediaBridge.setLikedTrack(app, t.artist, t.title, !isTrackLiked(app, t))
+        val liked = !isTrackLiked(app, t)
+        SystemMediaBridge.setLikedTrack(app, t.artist, t.title, liked)
+        if (liked) com.jarvis.app.ui.profile.XpStore.onLike(app, t.artist, t.title)
         onLikeChanged()
     }
 }
@@ -88,7 +90,9 @@ internal class BuiltInControls(
     override fun togglePlayPause() = player.togglePlayPause()
     override fun toggleLike() {
         val t = player.currentTrack.value
-        SystemMediaBridge.setLikedTrack(app, t.artist, t.title, !isTrackLiked(app, t))
+        val liked = !isTrackLiked(app, t)
+        SystemMediaBridge.setLikedTrack(app, t.artist, t.title, liked)
+        if (liked) com.jarvis.app.ui.profile.XpStore.onLike(app, t.artist, t.title)
         onLikeChanged()
     }
     override fun seekTo(ms: Long) = player.seekTo(ms)

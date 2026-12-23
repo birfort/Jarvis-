@@ -74,7 +74,7 @@ fun FamePage(st: CloudState) {
                     Text("Треков прослушано: $tracks", color = j.text, fontSize = 18.sp)
                     if (next != null) {
                         LinearProgressIndicator(progress = { (tracks.toFloat() / next.fameTracks).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth(), color = j.accent)
-                        Text("До награды «${next.title}»: ещё ${next.fameTracks - tracks} из ${next.fameTracks}", color = j.muted, fontSize = 13.sp)
+                        Text("До секретной награды: ещё ${next.fameTracks - tracks} из ${next.fameTracks}", color = j.muted, fontSize = 13.sp)
                     } else if (rewards.isNotEmpty()) {
                         Text("Все награды Фейма открыты", color = j.ok, fontSize = 13.sp)
                     }
@@ -88,10 +88,10 @@ fun FamePage(st: CloudState) {
             SectionCard {
                 Column(Modifier.padding(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(r.title, color = j.text, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                        Text(if (done) r.title else "Секретная награда", color = j.text, fontSize = 15.sp, modifier = Modifier.weight(1f))
                         Pill(if (done) "открыто" else "${r.fameTracks} треков", if (done) j.ok else j.muted)
                     }
-                    if (r.description.isNotBlank()) Text(r.description, color = j.muted, fontSize = 12.sp)
+                    if (done && r.description.isNotBlank()) Text(r.description, color = j.muted, fontSize = 12.sp)
                     if (!done) LinearProgressIndicator(progress = { (tracks.toFloat() / r.fameTracks).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth(), color = j.accent2)
                     if (!done) {
                         if (isTarget) TextButton(onClick = { Cloud.setFameTarget(null) }) { Text("Это моя цель · сбросить") }
@@ -171,10 +171,15 @@ fun StorePage(st: CloudState, theme: ThemeController, category: String) {
             val soldOut = d.limited && d.minted >= d.maxSupply
             val blockedByRule = d.storeLimit > 0 && ownedCount >= d.storeLimit
             val poor = me.crystals < d.price
+            val secret = d.fameTracks > me.tracksListened && ownedCount == 0
             GlassCard(theme, Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    ItemArtwork(itemKey = d.title, category = d.category, rarity = d.rarity, modifier = Modifier.fillMaxWidth().aspectRatio(1f))
-                    Text(d.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (secret) {
+                        Box(Modifier.fillMaxWidth().aspectRatio(1f), contentAlignment = Alignment.Center) { Text("🔒", fontSize = 40.sp) }
+                    } else {
+                        ItemArtwork(itemKey = d.title, category = d.category, rarity = d.rarity, modifier = Modifier.fillMaxWidth().aspectRatio(1f))
+                    }
+                    Text(if (secret) "Секретный предмет" else d.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("💎 ${d.price}", color = accent, fontSize = 14.sp, maxLines = 1)
                     if (d.limited) Text(mintText(d), color = if (soldOut) j.bad else Color.White.copy(alpha = 0.55f), fontSize = 12.sp, maxLines = 1)
                     val extra = listOfNotNull(

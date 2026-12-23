@@ -143,3 +143,16 @@ data class PlayerUiState(
     val progress: Float
         get() = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
 }
+
+class LevelProgress(val level: Int, val xpInLevel: Int)
+
+/** Единая кривая: переход с уровня N на N+1 стоит N * 500 XP (1620 XP = уровень 3, 120 / 1500). */
+fun levelFromXp(totalXp: Long): LevelProgress {
+    var level = 1
+    var left = totalXp.coerceAtLeast(0L)
+    while (left >= level * 500L) {
+        left -= level * 500L
+        level++
+    }
+    return LevelProgress(level, left.toInt())
+}

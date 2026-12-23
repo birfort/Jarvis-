@@ -497,6 +497,7 @@ class SystemMediaBridge(context: Context) {
         val liked = !cur.isLiked
         shared.value = cur.copy(isLiked = liked)
         setLikedTrack(app, cur.artist, cur.title, liked)
+        if (liked) com.jarvis.app.ui.profile.XpStore.onLike(app, cur.artist, cur.title)
     }
 
     private fun saveLikeMeta(artist: String, title: String) {

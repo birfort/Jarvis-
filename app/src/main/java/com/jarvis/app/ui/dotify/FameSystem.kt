@@ -218,20 +218,8 @@ object FameCipherEngine {
         if (maskable.isEmpty()) return title
         if (p >= 1f) return title
 
-        val order = maskable.shuffled(Random(id.hashCode()))
-        val revealCount = Math.round(maskable.size * p).coerceIn(0, maskable.size)
-        val revealed = order.take(revealCount).toHashSet()
-
-        val sb = StringBuilder(title.length)
-        for (i in title.indices) {
-            val ch = title[i]
-            when {
-                !ch.isLetterOrDigit() -> sb.append(ch)
-                i in revealed -> sb.append(ch)
-                else -> sb.append('×')
-            }
-        }
-        return sb.toString()
+        // одна длина для всех: имя не угадать по числу букв и пробелам
+        return "? ? ?"
     }
 
     /** Активная цель — только среди невыполненных (LOCKED). Выполненные ждут кнопки «Забрать». */
@@ -1074,7 +1062,7 @@ private fun NextRewardBlock(active: HiddenAchievement?) {
             val hint = if (active.artistQuery.isBlank()) {
                 "Чтобы получить это, осталось прослушать ${left} ${pluralTracks(left)}"
             } else {
-                "Чтобы получить это, осталось послушать $left ${pluralTracks(left)} артиста $masked"
+                "Чтобы получить это, осталось послушать $left ${pluralTracks(left)} секретного артиста"
             }
             Text(
                 hint,
@@ -1252,49 +1240,3 @@ fun FameRewardPreviewSheet(
     }
 }
 
-/** Награды прямо в профиле: забрать, надеть, прогресс закрытых. */
-@androidx.compose.runtime.Composable
-fun FameGiftsRow(accent: androidx.compose.ui.graphics.Color) {
-    val ctx = androidx.compose.ui.platform.LocalContext.current
-    val rev by FameCipherEngine.revision.collectAsState()
-    val list = androidx.compose.runtime.remember(rev) {
-        FameCipherEngine.loadAchievements(ctx)
-            .sortedBy { if (it.unlocked && !it.claimed) 0 else if (it.claimed) 1 else 2 }
-    }
-    val white = androidx.compose.ui.graphics.Color.White
-    val shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp)
-    androidx.compose.material3.Text("Подарки и рамки", color = white)
-    androidx.compose.foundation.lazy.LazyRow(
-        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)
-    ) {
-        items(list.size, key = { list[it].id }) { i ->
-            val a = list[i]
-            androidx.compose.foundation.layout.Column(
-                androidx.compose.ui.Modifier
-                    .width(170.dp)
-                    .background(white.copy(alpha = if (a.unlocked) 0.14f else 0.06f), shape)
-                    .border(1.dp, accent.copy(alpha = if (a.unlocked) 0.8f else 0.2f), shape)
-                    .padding(12.dp)
-            ) {
-                androidx.compose.material3.Text(a.title, color = white, maxLines = 1)
-                androidx.compose.material3.Text(a.rewardLabel, color = white.copy(alpha = 0.65f), maxLines = 2, minLines = 2)
-                if (!a.unlocked) {
-                    androidx.compose.material3.Text(
-                        "${a.currentCount.coerceAtMost(a.targetCount)} / ${a.targetCount}", color = accent
-                    )
-                } else {
-                    val worn = a.claimed && FameCipherEngine.isEquipped(ctx, a.id)
-                    androidx.compose.material3.TextButton(
-                        enabled = !worn,
-                        onClick = {
-                            if (!a.claimed) FameCipherEngine.claim(ctx, a.id) else FameCipherEngine.equipLocal(ctx, a.id)
-                            FameCipherEngine.revision.value += 1
-                        }
-                    ) {
-                        androidx.compose.material3.Text(if (!a.claimed) "Забрать" else if (worn) "Надето" else "Надеть", color = accent)
-                    }
-                }
-            }
-        }
-    }
-}

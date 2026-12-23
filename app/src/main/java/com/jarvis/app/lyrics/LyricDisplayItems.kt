@@ -28,7 +28,7 @@ object LyricGapRules {
     const val INTRO_MIN_MS = 4_500L
     const val BRIDGE_MIN_MS = 5_000L
     /** Без пословных таймингов и маркера проигрыш возможен только при таком расстоянии между строками. */
-    const val BLIND_BRIDGE_MIN_MS = 10_000L
+    const val BLIND_BRIDGE_MIN_MS = 20_000L
     const val OUTRO_MIN_MS = 5_000L
     const val SING_MIN_MS = 1_500L
     const val SING_MAX_MS = 9_000L
@@ -125,7 +125,9 @@ fun buildLyricDisplayItems(
         val nextStart = real.getOrNull(n + 1)?.let { lines[it].startTimeMs }
         val boundary = nextStart ?: trackDurationMs
         val minGap = if (nextStart != null) LyricGapRules.BRIDGE_MIN_MS else LyricGapRules.OUTRO_MIN_MS
-        val trusted = nextStart == null || line.words?.isNotEmpty() == true ||
+        // настоящий конец вокала известен только если у последнего слова есть свой endMs
+        val timedEnd = line.words?.lastOrNull()?.let { it.endMs > it.startMs } == true
+        val trusted = nextStart == null || timedEnd ||
             lines.any { isLyricPlaceholder(it.text) && it.startTimeMs > line.startTimeMs && it.startTimeMs < boundary } ||
             boundary - line.startTimeMs >= LyricGapRules.BLIND_BRIDGE_MIN_MS
         val hasGap = trusted && boundary > 0L && boundary - sungUntil >= minGap

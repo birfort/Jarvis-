@@ -229,7 +229,9 @@ fun ProfileHost(
     var tick by remember { mutableIntStateOf(0) }
     val editVersion = ProfileEditNav.version
     val me = cloud.me
-    val state = remember(me, editVersion, v101User, tick) { ProfileStore.load(ctx, me) }
+    val xpRevision by XpStore.revision.collectAsState()
+    val fameRevision by FameCipherEngine.revision.collectAsState()
+    val state = remember(me, editVersion, v101User, tick, xpRevision, fameRevision) { ProfileStore.load(ctx, me) }
     var route by rememberSaveable { mutableStateOf<String?>(null) }
     var showAuthDialog by remember { mutableStateOf(false) }
     var showFame by remember { mutableStateOf(false) }
@@ -308,7 +310,7 @@ fun ProfileHost(
                         }
                     }
                 )
-                com.jarvis.app.ui.dotify.FameGiftsRow(state.accent)
+                com.jarvis.app.ui.dotify.YearRecapEntryCard(state.accent)
               }
             }
         )
@@ -344,7 +346,7 @@ fun ProfileHost(
         FameBottomSheet(
             level = lvl,
             currentXp = state.xp,
-            nextLevelXp = lvl * 500,
+            nextLevelXp = state.xpToNext,
             achievements = ach,
             gemsBalance = localGems,
             onSwitchTargetFor20Gems = {

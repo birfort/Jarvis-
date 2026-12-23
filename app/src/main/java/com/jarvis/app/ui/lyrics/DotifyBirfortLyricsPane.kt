@@ -1037,17 +1037,17 @@ private fun GraphicsLayerScope.applyParallax(
     cameraDistance = 14f * density
 }
 
-private fun Modifier.drawVerticalEdgeFade(): Modifier = this.graphicsLayer {
-    compositingStrategy = CompositingStrategy.Offscreen
-}.drawWithContent {
-    drawContent()
-    drawRect(
-        brush = Brush.verticalGradient(
-            0.0f to Color.Transparent,
-            0.08f to Color.Black,
-            0.90f to Color.Black,
-            1.0f to Color.Transparent
-        ),
-        blendMode = BlendMode.DstIn
-    )
-}
+private fun Modifier.drawVerticalEdgeFade(): Modifier = this
+    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+    .drawWithContent {
+        drawContent()
+        drawRect(
+            brush = Brush.verticalGradient(
+                0.0f to Color.Transparent,
+                0.08f to Color.Black,
+                0.90f to Color.Black,
+                1.0f to Color.Transparent
+            ),
+            blendMode = BlendMode.DstIn
+        )
+    }

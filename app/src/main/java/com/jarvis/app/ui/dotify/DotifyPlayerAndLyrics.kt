@@ -469,11 +469,16 @@ fun DotifyNowPlayingSheet(
             }
 
             // ---- ползунок + время + «Далее» ----
+            // на экране текста цвет ползунка берётся из обложки и меняется плавно
+            val (_, coverAccent) = com.jarvis.app.ui.lyrics.rememberArtworkPaletteColors(state.art, defaultAccent = accentColor)
+            val lyricsSeekColor by androidx.compose.animation.animateColorAsState(
+                coverAccent, androidx.compose.animation.core.tween(600), label = "lyrics_seek"
+            )
             val frac = if (state.durationMs > 0L) {
                 if (dragging) dragFrac else (position.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
             } else 0f
             JarvisSeekBar(
-                style = effSeek, fraction = frac, accent = accentColor, playing = state.isPlaying, thumb = thumbImg,
+                style = effSeek, fraction = frac, accent = if (page == 1) lyricsSeekColor else accentColor, playing = state.isPlaying, thumb = thumbImg,
                 interactive = state.durationMs > 0L,
                 onDrag = { dragging = true; dragFrac = it },
                 onCommit = { f ->

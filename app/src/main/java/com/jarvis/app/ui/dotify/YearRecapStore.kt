@@ -31,7 +31,15 @@ data class YearRecap(
     val activeDays: Int,
     val bestStreak: Int,
     val tasteTitle: String,
-    val isEstimated: Boolean
+    val isEstimated: Boolean,
+    val album: String? = null,
+    val albumPlays: Int = 0,
+    val albumTrack: YearTrackStat? = null,
+    /** null — сравнивать не с чем: за прошлые годы данных нет. */
+    val newArtists: List<String>? = null,
+    val peakDay: String? = null,
+    val peakPlays: Int = 0,
+    val source: String? = null
 ) {
     val hasEnough: Boolean get() = totalPlays >= 3 || artists.isNotEmpty()
 }
@@ -102,7 +110,12 @@ object YearRecapStore {
             m.put(now.monthValue - 1, m.optInt(now.monthValue - 1) + 1)
             val h = o.arr("hours", 24)
             h.put(now.hour, h.optInt(now.hour) + 1)
-            o.obj("days").put(now.toLocalDate().toString(), 1)
+            val days = o.obj("days")
+            val today = now.toLocalDate().toString()
+            days.put(today, days.optInt(today) + 1)
+            o.obj("sources").add(
+                if (com.jarvis.app.player.JarvisAudioPlayer.isPlaying.value) "Плеер BIRFORT" else "Внешние плееры", 1
+            )
             save(c, now.year, o)
         }
     }
@@ -199,7 +212,8 @@ object YearRecapStore {
                 // у Room есть только время последнего запуска: годится для дней, но не для графиков
                 val days = o.obj("days")
                 rows.forEach {
-                    days.put(java.time.Instant.ofEpochMilli(it.lastPlayedAt).atZone(zone).toLocalDate().toString(), 1)
+                    val day = java.time.Instant.ofEpochMilli(it.lastPlayedAt).atZone(zone).toLocalDate().toString()
+                    if (!days.has(day)) days.put(day, 1)
                 }
                 o.put("estimated", true)
                 save(c, FIRST_YEAR, o)
@@ -284,6 +298,51 @@ object YearRecapStore {
             year, total, (o.optLong("ms") / 60_000L).toInt(), night, artists.take(5), tracks,
             List(12) { months.optInt(it) }, List(24) { hours.optInt(it) },
             days.size, best, title, o.optBoolean("estimated")
+        )
+    }
+
+    /** Итоги вместе с альбомом, открытиями и рекордами. Всё чтение и расчёты вне главного потока. */
+    suspend fun readFull(c: Context, year: Int): YearRecap = withContext(Dispatchers.IO) {
+        val base = read(c, year)
+        val o = synchronized(lock) { JSONObject(load(c, year).toString()) }
+
+        // альбом: прослушивания этого года + название альбома из библиотеки
+        val zone = ZoneId.systemDefault()
+        fun startOf(y: Int) = LocalDate.of(y, 1, 1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val rows = runCatching { MusicDb.get(c).music().playedBetween(startOf(year), startOf(year + 1)) }
+            .getOrDefault(emptyList())
+        val yearTracks = o.optJSONObject("tracks")
+        val albums = rows.filter { !it.album.isNullOrBlank() }
+            .distinctBy { "${it.artist.lowercase()}|${it.title.lowercase()}" }
+            .mapNotNull { row ->
+                val n = yearTracks?.optJSONObject("${row.artist.lowercase()}|${row.title.lowercase()}")?.optInt("count") ?: 0
+                if (n > 0) Triple(row.album.orEmpty(), n, YearTrackStat(row.title, row.artist, n, row.coverUrl)) else null
+            }
+            .groupBy { it.first.lowercase() + "|" + it.third.artist.lowercase() }
+        val best = albums.values.maxByOrNull { list -> list.sumOf { it.second } }
+
+        val earlier = years(c).filter { it < year }.flatMap { y ->
+            load(c, y).optJSONObject("artists")?.keys()?.asSequence()?.toList().orEmpty()
+        }.map { it.lowercase() }.toSet()
+        val artists = o.optJSONObject("artists")
+        val fresh = if (earlier.isEmpty() || artists == null) null else artists.keys().asSequence()
+            .filter { it.isNotBlank() && it.lowercase() !in earlier }
+            .sortedByDescending { artists.optInt(it) }.toList()
+
+        fun top(key: String): Pair<String, Int>? {
+            val j = o.optJSONObject(key) ?: return null
+            return j.keys().asSequence().map { it to j.optInt(it) }.maxByOrNull { it.second }
+        }
+        val peak = top("days")?.takeIf { it.second > 1 }
+
+        base.copy(
+            album = best?.first()?.first,
+            albumPlays = best?.sumOf { it.second } ?: 0,
+            albumTrack = best?.maxByOrNull { it.second }?.third,
+            newArtists = fresh,
+            peakDay = peak?.first,
+            peakPlays = peak?.second ?: 0,
+            source = top("sources")?.first
         )
     }
 }
