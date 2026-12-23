@@ -29,8 +29,12 @@ object StreamMatcher {
     private const val LOOSE_MIN_SCORE = 40
 
     private val modifiers = Regex(
-        "(?i)\\b(live|cover|karaoke|instrumental|nightcore|slowed|sped up|8d|16d|reverb|reaction|mashup|remix|acoustic)\\b"
+        "(?i)(?<![\\p{L}\\p{N}])(live|cover|karaoke|instrumental|nightcore|slowed|sped up|speed up|8d|16d|reverb|" +
+            "reaction|mashup|remix|acoustic|shorts|кавер|караоке|минус|минусовка|ремикс|концерт|замедленн?\\p{L}*|ускоренн?\\p{L}*)" +
+            "(?![\\p{L}\\p{N}])"
     )
+
+    private fun modifiersIn(s: String): Set<String> = modifiers.findAll(s).map { it.value.lowercase() }.toSet()
 
     /** Кандидат из поисковой выдачи любого сервиса. */
     private class Cand(val url: String, val name: String, val uploader: String, val seconds: Long)
@@ -83,19 +87,22 @@ object StreamMatcher {
         if (title.isBlank()) return null
         NewPipeClient.ensureInit()
         var network: IOException? = null
-        // в мягком режиме длительность не сверяем: версия на другой площадке может отличаться на десятки секунд
-        val wantMs = if (loose) 0L else durationMs
+        val wantMs = durationMs
         // потолок по времени и числу разборов страниц: запас прочности не должен превращаться в минуту ожидания
         val deadline = System.currentTimeMillis() + if (loose) 30_000L else 20_000L
         val maxExtractions = if (loose) 6 else 4
         var extractions = 0
+        // площадка, не ответившая на поиск (таймаут, 429), в этом подборе больше не опрашивается
+        val down = HashSet<Kind>()
         outer@ for (query in queries) {
             for (step in steps) {
+                if (step.kind in down) continue
                 if (System.currentTimeMillis() > deadline) break@outer
                 val items = try {
                     search(step.kind, query)
                 } catch (e: IOException) {
                     network = e
+                    down.add(step.kind)
                     continue
                 }
                 for (cand in rank(artist, title, wantMs, items, step.strict, loose, avoid)) {
@@ -143,16 +150,25 @@ object StreamMatcher {
         loose: Boolean,
         avoid: Set<String>
     ): List<Cand> {
-        val wantsModifier = modifiers.containsMatchIn(title)
+        val wanted = modifiersIn("$artist $title")
+        val mainArtist = StreamResolver.norm(StreamResolver.firstArtist(artist))
         val minScore = if (loose) LOOSE_MIN_SCORE else StreamResolver.MIN_SCORE_PUBLIC
         val scored = ArrayList<Pair<Int, Cand>>()
         for (item in items) {
             if (item.url in avoid) continue
             val seconds = item.seconds
-            if (durationMs > 0L && seconds > 0L && abs(seconds * 1000L - durationMs) > DURATION_TOLERANCE_MS) continue
+            // строго ±5 с; в мягком режиме допуск шире (25 %, но не меньше 30 с)
+            val tolerance = if (loose) maxOf(30_000L, durationMs / 4) else DURATION_TOLERANCE_MS
+            if (durationMs > 0L && seconds > 0L && abs(seconds * 1000L - durationMs) > tolerance) continue
             if ((strict || loose) && seconds > 0L && (seconds < MIN_VIDEO_SECONDS || seconds > MAX_VIDEO_SECONDS)) continue
             var score = StreamResolver.score(artist, title, item.uploader, item.name)
-            if (!wantsModifier && modifiers.containsMatchIn(item.name)) score -= 40
+            // кавер, slowed, live и т. п., которых не просили, не берём совсем
+            if (!wanted.containsAll(modifiersIn(item.name))) continue
+            // артист обязан встретиться в авторе или названии: одно совпавшее название — это часто чужая песня
+            if (mainArtist.isNotEmpty()) {
+                val where = StreamResolver.norm(item.uploader) + " " + StreamResolver.norm(item.name)
+                if (!where.replace(" ", "").contains(mainArtist.replace(" ", ""))) continue
+            }
             if (score >= minScore) scored.add(score to item)
         }
         return scored.sortedByDescending { it.first }.take(CANDIDATES_PER_STEP).map { it.second }

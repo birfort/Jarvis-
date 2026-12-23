@@ -97,6 +97,17 @@ class MusicConfig(context: Context) {
 
     val hasSpotifyKeys: Boolean get() = spotifyClientId.isNotEmpty() && spotifyClientSecret.isNotEmpty()
 
+    /** Источники с обязательным ключом показываются только когда он задан. */
+    fun isAvailable(s: MusicSource): Boolean = when (s) {
+        MusicSource.SPOTIFY -> hasSpotifyKeys
+        MusicSource.VK -> vkToken.isNotEmpty()
+        MusicSource.YANDEX -> yandexToken.isNotEmpty()
+        MusicSource.LOCAL -> false
+        else -> true
+    }
+
+    val availableSources: List<MusicSource> get() = MusicSource.searchables.filter(::isAvailable)
+
     /**
      * Выбранные источники без повторов, не больше лимита текущего тарифа ([maxActiveFor]).
      * Пустой список заменяется на YouTube.

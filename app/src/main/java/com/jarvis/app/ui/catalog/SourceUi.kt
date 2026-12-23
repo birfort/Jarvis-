@@ -1,6 +1,12 @@
 package com.jarvis.app.ui.catalog
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
 import android.widget.Toast
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.rememberScrollState
@@ -78,6 +84,7 @@ fun MusicSource.shortLabel(): String = when (this) {
     MusicSource.SOUNDCLOUD -> "SoundCloud"
     MusicSource.SPOTIFY -> "Spotify"
     MusicSource.DEEZER -> "Deezer"
+    MusicSource.APPLE -> "Apple"
     MusicSource.YANDEX -> "Yandex"
     MusicSource.VK -> "VK"
     MusicSource.LOCAL -> "Моя"
@@ -126,6 +133,12 @@ fun SourceIcon(source: MusicSource, size: Dp, modifier: Modifier = Modifier) {
             MusicSource.DEEZER -> {
                 drawCircle(Color(0xFFA238FF), 12f * u, Offset(12f * u, 12f * u))
                 for (i in 0..2) drawLine(Color.White, Offset(6.6f * u, (8.4f + i * 3.6f) * u), Offset(17.4f * u, (8.4f + i * 3.6f) * u), 1.9f * u, StrokeCap.Round)
+            }
+            MusicSource.APPLE -> {
+                drawRoundRect(Color(0xFFFA2D55), Offset.Zero, Size(24f * u, 24f * u), CornerRadius(6f * u))
+                drawCircle(Color.White, 2.8f * u, Offset(9.6f * u, 16.4f * u))
+                drawLine(Color.White, Offset(11.7f * u, 16.4f * u), Offset(11.7f * u, 6.8f * u), 1.8f * u, StrokeCap.Round)
+                drawLine(Color.White, Offset(11.7f * u, 6.8f * u), Offset(16.8f * u, 5.8f * u), 2.4f * u, StrokeCap.Round)
             }
             MusicSource.YANDEX -> star(Color(0xFFFFD21E), 12f * u, 5.2f * u, 10)
             MusicSource.LOCAL -> {
@@ -205,7 +218,10 @@ fun SourcePickerSheet(
     val tier by Entitlements.tierFlow.collectAsState()
     // FREE: даём «выбрать» вторую площадку по лимиту CORE: экран поиска покажет плашку тарифов вместо молчаливого отказа
     val max = MusicConfig.maxActiveFor(if (tier == Tier.FREE) Tier.CORE else tier)
-    val all = MusicSource.searchables
+    val ctx = LocalContext.current
+    val config = remember { MultiSourceMusicRepository.get(ctx.applicationContext).config }
+    val keysVersion by config.keysVersion.collectAsState()
+    val all = remember(keysVersion) { config.availableSources }
     var showKeys by remember { mutableStateOf(false) }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -283,16 +299,10 @@ fun ApiSettingsEntry(onClick: () -> Unit, modifier: Modifier = Modifier) {
         Icon(Icons.Rounded.Settings, contentDescription = null, tint = j.accent, modifier = Modifier.size(26.dp))
         Spacer(Modifier.size(16.dp))
         Column(Modifier.weight(1f)) {
-            CText("Настройка источников (API)", size = 16.sp, weight = FontWeight.SemiBold)
-            CText("Ключи Spotify и токен VK", size = 12.sp, color = j.muted)
+            CText("Дополнительно (свои ключи)", size = 16.sp, weight = FontWeight.SemiBold)
+            CText("Spotify, VK, Яндекс: появятся после ввода ключа", size = 12.sp, color = j.muted)
         }
     }
-}
-
-/** Подсказка «нужен ключ» по тексту ошибки источника: 403, Client ID / Secret, токен. */
-fun failureNeedsKeys(message: String): Boolean {
-    val m = message.lowercase()
-    return "403" in m || "client id" in m || "токен" in m || "настройках" in m
 }
 
 /**
@@ -327,9 +337,9 @@ fun SourceSettingsSheet(onDismiss: () -> Unit) {
                 .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            CText("Настройка источников (API)", size = 20.sp, weight = FontWeight.Bold)
+            CText("Дополнительно (свои ключи)", size = 20.sp, weight = FontWeight.Bold)
             CText(
-                "SoundCloud, YouTube и Deezer работают без ключей. Spotify и VK без них часто отвечают ошибкой 403.",
+                "YouTube, SoundCloud, Deezer и Apple Music работают без ключей. Остальные появятся в списке, когда задан ключ.",
                 size = 12.sp, color = j.muted, maxLines = 3
             )
 
@@ -342,7 +352,7 @@ fun SourceSettingsSheet(onDismiss: () -> Unit) {
                 KeyField("Токен пользователя (access_token)", vk, { vk = it }, secret = true)
                 CText("Нужен токен пользователя с доступом к аудио: поиск по VK без него не работает.", size = 12.sp, color = j.muted, maxLines = 3)
             }
-            KeySection("Яндекс Музыка (по желанию)", icon = { SourceIcon(MusicSource.YANDEX, 24.dp) }, filled = ya.isNotBlank()) {
+            KeySection("Яндекс Музыка", icon = { SourceIcon(MusicSource.YANDEX, 24.dp) }, filled = ya.isNotBlank()) {
                 KeyField("OAuth-токен", ya, { ya = it }, secret = true)
             }
 
@@ -426,4 +436,44 @@ private fun LinkChip(text: String, onClick: () -> Unit) {
     val j = J()
     CText(text, size = 13.sp, color = j.accent,
         modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick).padding(vertical = 6.dp))
+}
+
+/** Компактные чипы неответивших источников и «Повторить». Остальная выдача остаётся на экране. */
+@Composable
+fun SourceStatusRow(failures: List<String>, onRetry: () -> Unit) {
+    val j = J()
+    val shape = RoundedCornerShape(50)
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        failures.forEach {
+            CText(it, size = 12.sp, color = j.warn, maxLines = 2,
+                modifier = Modifier.glass(shape, dark = true, tint = j.warn.al(0.08f), strength = 0.35f)
+                    .padding(horizontal = 12.dp, vertical = 6.dp))
+        }
+        CText("↻ Повторить", size = 13.sp, color = j.accent,
+            modifier = Modifier.clip(shape).clickable(onClick = onRetry).padding(horizontal = 12.dp, vertical = 8.dp))
+    }
+}
+
+/** Заглушки строк на время первого ответа. */
+@Composable
+fun SearchSkeleton() {
+    val alpha by rememberInfiniteTransition(label = "skeleton").animateFloat(
+        initialValue = 0.05f,
+        targetValue = 0.14f,
+        animationSpec = infiniteRepeatable(tween(750), RepeatMode.Reverse),
+        label = "skeletonAlpha"
+    )
+    val color = Color.White
+    Column(Modifier.fillMaxWidth().padding(top = 12.dp).graphicsLayer { this.alpha = alpha }, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        repeat(6) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)).background(color))
+                Spacer(Modifier.size(14.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(Modifier.height(14.dp).fillMaxWidth(0.7f).clip(RoundedCornerShape(7.dp)).background(color))
+                    Box(Modifier.height(11.dp).fillMaxWidth(0.4f).clip(RoundedCornerShape(6.dp)).background(color))
+                }
+            }
+        }
+    }
 }

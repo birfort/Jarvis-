@@ -92,7 +92,7 @@ import kotlin.math.sin
 // ============================================================================
 
 object JarvisAppMeta {
-    const val VERSION_NAME = "10.7.0"
+    const val VERSION_NAME = "10.8.1"
     const val VERSION_CODE = 11
     const val GITHUB_REPO = "birfort/Jarvis-"
 
@@ -1327,7 +1327,7 @@ fun QueueAndHistorySheet(
             }
 
             LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
-                itemsIndexed(list) { _, item ->
+                itemsIndexed(list, contentType = { _, _ -> "row" }) { _, item ->
                     val isCurrent = item.id == currentTrackId
                     Row(
                         modifier = Modifier

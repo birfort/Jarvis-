@@ -78,9 +78,58 @@ internal class DeezerCatalog : MusicCatalog {
 }
 
 // ============================================================================
+// APPLE MUSIC: открытый iTunes Search API, ключ не нужен. Только метаданные, поток подбирается при Play.
+// ============================================================================
+internal class AppleCatalog : MusicCatalog {
+    override val source = MusicSource.APPLE
+
+    override suspend fun search(query: String, limit: Int): CatalogResult = withContext(Dispatchers.IO) {
+        coroutineScope {
+            val base = "https://itunes.apple.com/search?media=music&term=${CatalogHttp.enc(query)}"
+            fun results(entity: String) = CatalogHttp.getJson("$base&entity=$entity&limit=$limit").optJSONArray("results")
+            val songs = async { results("song") }
+            val albums = async { runCatching { results("album") }.getOrNull() }
+            val artists = async { runCatching { results("musicArtist") }.getOrNull() }
+            fun cover(o: JSONObject) = o.str("artworkUrl100").replace("100x100bb", "600x600bb").ifEmpty { null }
+
+            CatalogResult(
+                tracks = songs.await().mapObjects { o ->
+                    val id = o.str("trackId")
+                    val title = o.str("trackName")
+                    if (id.isEmpty() || title.isEmpty()) return@mapObjects null
+                    MusicTrack(
+                        source = source,
+                        externalId = id,
+                        title = title,
+                        artist = o.str("artistName"),
+                        album = o.str("collectionName").ifEmpty { null },
+                        coverUrl = cover(o),
+                        durationMs = o.optLong("trackTimeMillis", 0L),
+                        isExplicit = o.str("trackExplicitness") == "explicit"
+                    )
+                },
+                albums = albums.await().mapObjects { o ->
+                    val id = o.str("collectionId")
+                    if (id.isEmpty()) return@mapObjects null
+                    MusicAlbum(
+                        source, id, o.str("collectionName"), o.str("artistName"), cover(o),
+                        o.optInt("trackCount", 0), o.str("releaseDate").take(4).toIntOrNull() ?: 0
+                    )
+                },
+                artists = artists.await().mapObjects { o ->
+                    val id = o.str("artistId")
+                    if (id.isEmpty()) return@mapObjects null
+                    MusicArtist(source, id, o.str("artistName"))
+                }
+            )
+        }
+    }
+}
+
+// ============================================================================
 // SPOTIFY: метаданные из api.spotify.com/v1/search.
 // Токен: 1) свои Client ID/Secret (официальный client credentials), если заданы;
-//        2) анонимный токен веб-плеера open.spotify.com/get_access_token.
+//        Без ключей источник скрыт.
 // ============================================================================
 internal class SpotifyCatalog(private val config: MusicConfig) : MusicCatalog {
     override val source = MusicSource.SPOTIFY
@@ -122,18 +171,7 @@ internal class SpotifyCatalog(private val config: MusicConfig) : MusicCatalog {
             )
             return store(j.str("access_token"), System.currentTimeMillis() + j.optLong("expires_in", 3600L) * 1000L)
         }
-        val j = try {
-            CatalogHttp.getJson("https://open.spotify.com/get_access_token?reason=transport&productType=web_player")
-        } catch (e: HttpFailure) {
-            throw SourceUnavailableException(
-                "Spotify больше не выдаёт анонимный токен (HTTP ${e.code}). Введите свои Client ID и Secret в настройках музыки"
-            )
-        }
-        val t = j.str("accessToken")
-        if (t.isEmpty()) {
-            throw SourceUnavailableException("Spotify не выдал анонимный токен. Введите свои Client ID и Secret в настройках музыки")
-        }
-        return store(t, j.optLong("accessTokenExpirationTimestampMs", System.currentTimeMillis() + 3_000_000L))
+        throw SourceUnavailableException("Spotify: нужны свои Client ID и Secret")
     }
 
     private fun store(t: String, expiresAt: Long): String {

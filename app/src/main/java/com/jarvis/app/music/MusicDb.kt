@@ -1,5 +1,6 @@
 package com.jarvis.app.music
 
+import androidx.compose.runtime.Immutable
 import android.content.Context
 import androidx.room.ColumnInfo
 import androidx.room.Dao
@@ -19,6 +20,7 @@ import kotlinx.coroutines.flow.Flow
 
 /** История поисковых запросов. */
 @Entity(tableName = "search_history", indices = [Index("lastUsedAt")])
+@Immutable
 data class SearchHistoryEntity(
     @PrimaryKey val text: String,
     val lastUsedAt: Long,
@@ -40,6 +42,7 @@ data class SearchHistoryEntity(
     tableName = "tracks",
     indices = [Index("inLibrary"), Index("lastPlayedAt"), Index("playCount"), Index("likeKey"), Index("downloadedAt")]
 )
+@Immutable
 data class TrackEntity(
     @PrimaryKey val id: String,
     val source: String,
@@ -99,6 +102,7 @@ fun localEntity(artist: String, title: String): TrackEntity {
 }
 
 /** Ссылка на поток, лежащая в кэше. */
+@Immutable
 data class CachedLink(
     val streamUrl: String?,
     val streamUserAgent: String?,
@@ -189,6 +193,9 @@ abstract class MusicDao {
         incrementPlay(id, now)
         return playCountOf(id)
     }
+
+    @Query("SELECT * FROM tracks WHERE playCount > 0 AND lastPlayedAt >= :from AND lastPlayedAt < :to")
+    abstract fun playedBetween(from: Long, to: Long): List<TrackEntity>
 
     // ── библиотека и история ──
 
@@ -403,7 +410,6 @@ abstract class MusicDb : RoomDatabase() {
             inst ?: synchronized(this) {
                 inst ?: Room.databaseBuilder(context.applicationContext, MusicDb::class.java, "jarvis_music.db")
                     .addMigrations(MIGRATION_1_2)
-                    .fallbackToDestructiveMigration()
                     .build()
                     .also { inst = it }
             }

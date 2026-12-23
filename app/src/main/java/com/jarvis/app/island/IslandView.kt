@@ -418,6 +418,13 @@ class IslandView(ctx: Context, private val host: IslandHost) : View(ctx) {
         if (needsFrames()) scheduleFrame()
     }
 
+    /** Экран погашен: снимаем датчик наклона и отложенный кадр. */
+    fun pauseForScreenOff() {
+        stopSensors()
+        Choreographer.getInstance().removeFrameCallback(frameCb)
+        frameQueued = false
+    }
+
     init {
         setWillNotDraw(false)
         springW.addUpdateListener(DynamicAnimation.OnAnimationUpdateListener { _, v, _ ->
@@ -635,6 +642,7 @@ class IslandView(ctx: Context, private val host: IslandHost) : View(ctx) {
 
     /** v8.0: возобновить цикл после пробуждения экрана. */
     fun resumeFrames() {
+        if (item?.kind == Kind.IDLE) startSensors()
         scheduleFrame()
         invalidate()
     }
@@ -642,7 +650,8 @@ class IslandView(ctx: Context, private val host: IslandHost) : View(ctx) {
     private fun scheduleFrame() {
         if (frameQueued || released || !isAttachedToWindow || !com.jarvis.app.v8.PowerGate.screenOn) return
         frameQueued = true
-        Choreographer.getInstance().postFrameCallback(frameCb)
+        val delayMs = if (item?.kind == Kind.IDLE && !ecoFps) 24L else 0L
+        Choreographer.getInstance().postFrameCallbackDelayed(frameCb, delayMs)
     }
 
     private fun needsFrames(): Boolean {

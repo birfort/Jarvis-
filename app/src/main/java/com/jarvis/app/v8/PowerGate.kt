@@ -23,7 +23,10 @@ object PowerGate {
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             when (i.action) {
-                Intent.ACTION_SCREEN_OFF -> screenOn = false
+                Intent.ACTION_SCREEN_OFF -> {
+                    screenOn = false
+                    main.post { try { IslandHost.sleep() } catch (_: Exception) {} }
+                }
                 Intent.ACTION_SCREEN_ON -> {
                     screenOn = true
                     main.post {

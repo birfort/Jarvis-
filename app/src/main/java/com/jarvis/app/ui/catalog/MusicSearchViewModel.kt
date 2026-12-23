@@ -11,6 +11,7 @@ import com.jarvis.app.music.MusicAlbum
 import com.jarvis.app.music.MusicArtist
 import com.jarvis.app.music.MusicSource
 import com.jarvis.app.music.MusicTrack
+import com.jarvis.app.music.SearchResultBundle
 import com.jarvis.app.music.TopHit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +34,7 @@ enum class SearchTab(val label: String) { ALL("Всё"), TRACKS("Треки"), A
 
 /** Всё, что экран рисует из выдачи. Срезы считаются заранее (вне композиции). */
 @Immutable
+@Immutable
 data class SearchContent(
     val query: String,
     val topHit: TopHit?,
@@ -46,6 +48,7 @@ data class SearchContent(
     val isEmpty: Boolean get() = tracks.isEmpty() && albums.isEmpty() && artists.isEmpty()
 }
 
+@Immutable
 @Immutable
 data class SearchUiState(
     val tab: SearchTab = SearchTab.ALL,
@@ -91,20 +94,12 @@ class MusicSearchViewModel(app: Application) : CatalogBaseViewModel(app) {
         try {
             // репозиторий склеивает и дедуплицирует выдачу в вызывающем контексте, поэтому уводим всё с главного потока
             val content = withContext(Dispatchers.Default) {
-                val b = repo.search(q, srcs)
-                val tracks = b.tracks.distinctBy { it.id }
-                rememberArt(tracks)
-                repo.remember(tracks.take(40))
-                SearchContent(
-                    query = b.query,
-                    topHit = b.topHit,
-                    tracks = tracks,
-                    previewTracks = tracks.take(PREVIEW_TRACKS),
-                    albums = b.albums,
-                    artists = b.artists,
-                    previewArtists = b.artists.take(12),
-                    failures = b.failures.map { (s, msg) -> if (msg.startsWith(s.label)) msg else "${s.shortLabel()}: $msg" }
-                )
+                val b = repo.search(q, srcs) { part ->
+                    if (!part.isEmpty) _state.update { it.copy(content = toContent(part)) }
+                }
+                rememberArt(b.tracks)
+                repo.remember(b.tracks.take(40))
+                toContent(b)
             }
             _state.update { it.copy(loading = false, content = content) }
         } catch (e: CancellationException) {
@@ -114,6 +109,23 @@ class MusicSearchViewModel(app: Application) : CatalogBaseViewModel(app) {
             toast("Поиск не удался: ${e.message ?: "ошибка сети"}")
         }
     }
+
+    private fun toContent(b: SearchResultBundle): SearchContent {
+        val tracks = b.tracks.distinctBy { it.id }
+        return SearchContent(
+            query = b.query,
+            topHit = b.topHit,
+            tracks = tracks,
+            previewTracks = tracks.take(PREVIEW_TRACKS),
+            albums = b.albums,
+            artists = b.artists,
+            previewArtists = b.artists.take(12),
+            failures = b.failures.map { (s, msg) -> "${s.shortLabel()}: $msg" }
+        )
+    }
+
+    /** Кнопка «Повторить»: выдачи с ошибками не кэшируются, поэтому запрос снова идёт в сеть. */
+    fun retry() = submit()
 
     // ── ввод ──
 
@@ -143,8 +155,9 @@ class MusicSearchViewModel(app: Application) : CatalogBaseViewModel(app) {
 
     // ── переходы из карточек ──
 
-    /** Артист/альбом без отдельной страницы: ищем его треки. */
-    fun openArtist(a: MusicArtist) = searchFor(a.name, SearchTab.TRACKS)
+    fun openArtist(a: MusicArtist) = ArtistNav.open(a)
+
+    /** Альбом без отдельной страницы: ищем его треки. */
 
     fun openAlbum(a: MusicAlbum) = searchFor("${a.artist} ${a.title}", SearchTab.TRACKS)
 

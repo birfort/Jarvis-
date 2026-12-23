@@ -40,7 +40,7 @@ object MediaHttp {
     private const val MAX_IMAGE_BYTES = 8 * 1024 * 1024
 
     val client: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        com.jarvis.app.cloud.SharedHttp.base.newBuilder()
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)

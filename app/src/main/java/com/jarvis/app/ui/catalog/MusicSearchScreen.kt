@@ -84,7 +84,6 @@ fun MusicSearchScreen(
     val bottomPad = rememberListBottomPadding(overlayBottomBars)
 
     var showSources by remember { mutableStateOf(false) }
-    var showKeys by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -149,19 +148,12 @@ fun MusicSearchScreen(
                     }
                 }
 
-                c == null -> item(key = "first-loading") { EmptyState("Ищу…", "Опрашиваю: " + sources.joinToString { it.shortLabel() }) }
+                c == null -> item(key = "first-loading") { SearchSkeleton() }
 
                 else -> {
                     if (c.failures.isNotEmpty()) {
                         item(key = "failures") {
-                            Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                c.failures.forEach { CText(it, size = 12.sp, color = j.warn, maxLines = 2) }
-                                // 403 / «нужен ключ»: быстрый переход к окну ключей Spotify / VK
-                                if (c.failures.any(::failureNeedsKeys)) {
-                                    Spacer(Modifier.height(6.dp))
-                                    ApiSettingsEntry(onClick = { keyboard?.hide(); showKeys = true })
-                                }
-                            }
+                            SourceStatusRow(c.failures, onRetry = vm::retry)
                         }
                     }
                     if (c.isEmpty) {
@@ -205,8 +197,6 @@ fun MusicSearchScreen(
             }
         }
     }
-
-    if (showKeys) SourceSettingsSheet(onDismiss = { showKeys = false })
 
     if (showSources) {
         SourcePickerSheet(

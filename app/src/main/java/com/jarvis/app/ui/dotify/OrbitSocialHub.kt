@@ -213,6 +213,9 @@ object TasteStatsTracker {
         val isCyber = cyberHints.any { haystack.contains(it) }
         val isSad = sadHints.any { haystack.contains(it) }
 
+        // годовой срез: строго до общих счётчиков (иначе бэкфилл посчитает это прослушивание дважды)
+        YearRecapStore.record(context, cleanArtist, cleanTitle)
+
         synchronized(lock) {
             val p = prefs(context)
             val e = p.edit()
@@ -274,6 +277,12 @@ object TasteStatsTracker {
                 .take(5)
                 .map { ArtistStatUi(it.first, it.second, it.second.toFloat() / total.toFloat()) }
         }
+    }
+
+    /** Все артисты за всё время (для бэкфилла годовых итогов). */
+    fun getAllTimeArtists(context: Context): Map<String, Int> = synchronized(lock) {
+        val json = readArtistsJson(prefs(context).getString(KEY_ALL_ARTISTS, null))
+        json.keys().asSequence().associateWith { json.optInt(it, 0) }
     }
 
     /** Всего прослушиваний за всё время. */
@@ -347,8 +356,18 @@ object TasteStatsTracker {
     private fun weightKey(artist: String) = artist.trim().lowercase()
 
     /** Вес артиста для рекомендаций (по умолчанию «Средне»). */
+    private var weightsRaw: String? = null
+    private var weightsJson: org.json.JSONObject? = null
+
+    /** Разбирает JSON весов заново только после изменения строки. Только для чтения, под lock. */
+    private fun cachedWeights(context: Context): org.json.JSONObject {
+        val raw = prefs(context).getString(KEY_WEIGHTS, null)
+        weightsJson?.let { if (raw == weightsRaw) return it }
+        return readArtistsJson(raw).also { weightsRaw = raw; weightsJson = it }
+    }
+
     fun getWeight(context: Context, artist: String): TasteWeight = synchronized(lock) {
-        val w = readArtistsJson(prefs(context).getString(KEY_WEIGHTS, null))
+        val w = cachedWeights(context)
         val ord = w.optInt(weightKey(artist), TasteWeight.MEDIUM.ordinal)
         TasteWeight.values().getOrElse(ord) { TasteWeight.MEDIUM }
     }
@@ -373,7 +392,7 @@ object TasteStatsTracker {
      * «Реже» опускаются. Порядок внутри одной группы сохраняется.
      */
     fun <T> applyWeights(context: Context, items: List<T>, artistOf: (T) -> String): List<T> {
-        val w = synchronized(lock) { readArtistsJson(prefs(context).getString(KEY_WEIGHTS, null)) }
+        val w = synchronized(lock) { cachedWeights(context) }
         fun ord(t: T): Int = w.optInt(weightKey(artistOf(t)), TasteWeight.MEDIUM.ordinal)
         return items
             .filter { ord(it) != TasteWeight.NONE.ordinal }
@@ -904,6 +923,8 @@ fun OrbitSocialScreen(
                 borderColor = borderColor
             )
         }
+
+        item { YearRecapEntryCard(accentColor) }
     }
 }
 

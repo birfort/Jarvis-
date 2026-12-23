@@ -56,6 +56,9 @@ object OfflineDownloads {
     private val progress = MutableStateFlow<Map<String, Float>>(emptyMap())
 
     private fun setProgress(id: String, p: Float?) {
+        // не чаще шага в 1%: строки не перерисовываются на каждый чанк
+        val old = progress.value[id]
+        if (p != null && old != null && p < 1f && kotlin.math.abs(p - old) < 0.01f) return
         progress.value = if (p == null) progress.value - id else progress.value + (id to p)
     }
 

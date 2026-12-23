@@ -11,7 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
@@ -46,7 +46,7 @@ class MultiSourceMusicRepository private constructor(context: Context) {
     val config = MusicConfig(app)
 
     private val catalogs: Map<MusicSource, MusicCatalog> = listOf(
-        youTubeCatalog(), soundCloudCatalog(), SpotifyCatalog(config), DeezerCatalog(), YandexCatalog(config), VkCatalog(config)
+        youTubeCatalog(), soundCloudCatalog(), SpotifyCatalog(config), DeezerCatalog(), AppleCatalog(), YandexCatalog(config), VkCatalog(config)
     ).associateBy { it.source }
 
     init {
@@ -55,10 +55,14 @@ class MultiSourceMusicRepository private constructor(context: Context) {
     }
 
     /** Выбранные источники, урезанные до лимита текущего тарифа: подписка истекла — лишние площадки перестают опрашиваться. */
-    val activeSources: StateFlow<List<MusicSource>> = combine(config.activeSources, Entitlements.tierFlow) { list, tier ->
-        MusicConfig.limited(list, tier)
+    val activeSources: StateFlow<List<MusicSource>> = combine(config.activeSources, Entitlements.tierFlow, config.keysVersion) { list, tier, _ ->
+        usable(list, tier)
     }.distinctUntilChanged()
-        .stateIn(scope, SharingStarted.Eagerly, MusicConfig.limited(config.activeSources.value, Entitlements.tier))
+        .stateIn(scope, SharingStarted.Eagerly, usable(config.activeSources.value, Entitlements.tier))
+
+    /** Без источников, чей ключ удалён; сохранённый выбор при этом не стирается. */
+    private fun usable(list: List<MusicSource>, tier: com.jarvis.app.cloud.Tier) =
+        MusicConfig.limited(list.filter(config::isAvailable), tier)
 
     fun setActiveSources(list: List<MusicSource>) = config.setActiveSources(list)
 
@@ -79,10 +83,12 @@ class MultiSourceMusicRepository private constructor(context: Context) {
     suspend fun search(
         query: String,
         sources: List<MusicSource> = activeSources.value,
-        limit: Int = DEFAULT_LIMIT
+        limit: Int = DEFAULT_LIMIT,
+        /** Промежуточная выдача: вызывается по мере ответов источников. */
+        onPartial: ((SearchResultBundle) -> Unit)? = null
     ): SearchResultBundle {
         val q = query.trim()
-        val srcs = MusicConfig.limited(sources, Entitlements.tier)
+        val srcs = usable(sources, Entitlements.tier)
         if (q.isEmpty()) return SearchResultBundle.empty(q, srcs)
 
         val cacheKey = q.lowercase() + "|" + srcs.joinToString(",") { it.name } + "|" + limit
@@ -90,39 +96,63 @@ class MultiSourceMusicRepository private constructor(context: Context) {
 
         scope.launch { runCatching { dao.recordQuery(q, System.currentTimeMillis()); dao.trimQueries(MAX_QUERIES) } }
 
-        val outcomes: List<Pair<MusicSource, Result<CatalogResult>>> = coroutineScope {
-            srcs.map { s -> async { s to safeSearch(s, q, limit) } }.awaitAll()
+        val done = HashMap<MusicSource, Result<CatalogResult>>()
+        coroutineScope {
+            val answers = Channel<Pair<MusicSource, Result<CatalogResult>>>(srcs.size)
+            srcs.forEach { s -> launch { answers.send(s to safeSearch(s, q, limit)) } }
+            repeat(srcs.size) {
+                val (s, r) = answers.receive()
+                done[s] = r
+                if (done.size < srcs.size && r.isSuccess) onPartial?.invoke(merge(q, srcs, done))
+            }
         }
-
-        val failures = LinkedHashMap<MusicSource, String>()
-        val ok = ArrayList<CatalogResult>()
-        for ((s, r) in outcomes) {
-            r.onSuccess { ok.add(it) }.onFailure { failures[s] = it.message ?: "Ошибка источника" }
-        }
-
-        val tracks = dedupeTracks(interleave(ok.map { it.tracks }))
+        val bundle = merge(q, srcs, done)
         // обложки пришли вместе с метаданными: плеер не должен искать их заново в iTunes/Deezer
-        for (t in tracks) TrackArtworkCache.registerCover(t.artist, t.title, t.coverUrl)
-        val albums = dedupeAlbums(interleave(ok.map { it.albums }))
-        val artists = dedupeArtists(interleave(ok.map { it.artists }))
-        val bundle = SearchResultBundle(q, srcs, pickTopHit(q, tracks, albums, artists), tracks, albums, artists, failures)
+        for (t in bundle.tracks) TrackArtworkCache.registerCover(t.artist, t.title, t.coverUrl)
+        val failures = bundle.failures
 
         // ошибочные ответы не кэшируем: следующая попытка должна идти в сеть
         if (failures.isEmpty()) searchCache.put(cacheKey, CachedBundle(bundle, System.currentTimeMillis()))
         return bundle
     }
 
-    private suspend fun safeSearch(source: MusicSource, q: String, limit: Int): Result<CatalogResult> {
-        val catalog = catalogs[source] ?: return Result.failure(IllegalStateException("Источник не подключён"))
-        return try {
-            val r = withTimeoutOrNull(SOURCE_TIMEOUT_MS) { catalog.search(q, limit) }
-            if (r == null) Result.failure(java.io.IOException("${source.label}: нет ответа за ${SOURCE_TIMEOUT_MS / 1000} с"))
-            else Result.success(r)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(java.io.IOException(e.message?.let { "${source.label}: $it" } ?: "${source.label}: ошибка"))
+    private fun merge(q: String, srcs: List<MusicSource>, done: Map<MusicSource, Result<CatalogResult>>): SearchResultBundle {
+        val failures = LinkedHashMap<MusicSource, String>()
+        val ok = ArrayList<CatalogResult>()
+        for (s in srcs) {
+            val r = done[s] ?: continue
+            r.onSuccess { ok.add(it) }.onFailure { failures[s] = it.message ?: "временно не работает" }
         }
+        val tracks = dedupeTracks(interleave(ok.map { it.tracks }))
+        val albums = dedupeAlbums(interleave(ok.map { it.albums }))
+        val artists = dedupeArtists(interleave(ok.map { it.artists }))
+        return SearchResultBundle(q, srcs, pickTopHit(q, tracks, albums, artists), tracks, albums, artists, failures)
+    }
+
+    /**
+     * Сетевые вызовы каталогов блокирующие, отменить их по таймауту нельзя: поэтому запрос идёт отдельной задачей,
+     * а ждём мы её не дольше [SOURCE_TIMEOUT_MS]. Опоздавший ответ просто отбрасывается.
+     */
+    private suspend fun safeSearch(source: MusicSource, q: String, limit: Int): Result<CatalogResult> {
+        val catalog = catalogs[source] ?: return Result.failure(java.io.IOException("не подключён"))
+        val job = scope.async { runCatching { catalog.search(q, limit) } }
+        return try {
+            val r = withTimeoutOrNull(SOURCE_TIMEOUT_MS) { job.await() }
+                ?: return Result.failure(java.io.IOException("не ответил вовремя"))
+            r.fold({ Result.success(it) }, { Result.failure(java.io.IOException(friendly(it))) })
+        } finally {
+            job.cancel()
+        }
+    }
+
+    private fun friendly(e: Throwable): String = when {
+        e is SourceUnavailableException -> e.message?.substringAfter(": ") ?: "недоступен"
+        e is HttpFailure && e.code == 429 -> "слишком много запросов, попробуйте позже"
+        e is HttpFailure && (e.code == 401 || e.code == 403) -> "доступ временно закрыт"
+        e is HttpFailure -> "ошибка сервера (${e.code})"
+        e is java.net.UnknownHostException || e is java.net.ConnectException -> "нет связи"
+        e is java.io.InterruptedIOException -> "не ответил вовремя"
+        else -> "временно не работает"
     }
 
     // ── объединение и дубликаты ──
@@ -139,17 +169,36 @@ class MultiSourceMusicRepository private constructor(context: Context) {
 
     /** Дубликат трека: тот же артист и название, длительность отличается не больше чем на 3 секунды (или неизвестна). */
     private fun dedupeTracks(list: List<MusicTrack>): List<MusicTrack> {
-        val seen = HashMap<String, MutableList<Long>>()
+        val seen = HashMap<String, MutableList<Int>>()
         val out = ArrayList<MusicTrack>(list.size)
         for (t in list) {
-            val key = norm(t.artist) + "|" + norm(t.title)
-            val durations = seen.getOrPut(key) { ArrayList() }
-            val dup = durations.any { d -> d <= 0L || t.durationMs <= 0L || abs(d - t.durationMs) <= 3_000L }
-            if (dup) continue
-            durations.add(t.durationMs)
-            out.add(t)
+            // пометки в скобках (Live, Remix) различают версии, поэтому norm() здесь не подходит
+            val key = t.artist.lowercase().trim() + "|" + t.title.lowercase().trim()
+            val indexes = seen.getOrPut(key) { ArrayList() }
+            val at = indexes.firstOrNull { i ->
+                val d = out[i].durationMs
+                d <= 0L || t.durationMs <= 0L || abs(d - t.durationMs) <= 3_000L
+            }
+            if (at == null) {
+                indexes.add(out.size)
+                out.add(t)
+                continue
+            }
+            val old = out[at]
+            val main = if (!old.source.hasOwnStreams && t.source.hasOwnStreams) t else old
+            val cover = listOf(old, t).filter { !it.coverUrl.isNullOrBlank() }
+                .maxByOrNull { coverRank(it) }?.coverUrl
+            val all = (listOf(old.source) + old.alsoIn + t.source).distinct()
+            out[at] = main.copy(coverUrl = cover, alsoIn = all - main.source)
         }
         return out
+    }
+
+    /** Квадратные обложки каталогов лучше превью видео. */
+    private fun coverRank(t: MusicTrack): Int = when {
+        t.coverUrl?.contains("mzstatic.com") == true || t.coverUrl?.contains("dzcdn.net") == true -> 3
+        t.source == MusicSource.YOUTUBE -> 1
+        else -> 2
     }
 
     private fun dedupeAlbums(list: List<MusicAlbum>): List<MusicAlbum> =
@@ -329,7 +378,7 @@ class MultiSourceMusicRepository private constructor(context: Context) {
 
     companion object {
         const val DEFAULT_LIMIT = 20
-        private const val SOURCE_TIMEOUT_MS = 10_000L
+        private const val SOURCE_TIMEOUT_MS = 7_000L
         private const val SEARCH_CACHE_TTL_MS = 5 * 60_000L
         private const val MAX_QUERIES = 100
 

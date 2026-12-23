@@ -66,6 +66,10 @@ object IslandHost : IslandBus.Listener {
     }
 
     /** v8.0: экран включился — Остров снова рисует кадры. */
+    fun sleep() {
+        view?.pauseForScreenOff()
+    }
+
     fun wake() {
         view?.resumeFrames()
     }

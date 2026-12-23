@@ -71,17 +71,19 @@ internal fun PText(
 internal fun rememberThumbImage(settings: PlayerSettings?, enabled: Boolean): ImageBitmap? {
     val flow = remember(settings) { settings?.thumb ?: MutableStateFlow<String?>(null) }
     val name by flow.collectAsState()
-    return remember(name, enabled) {
-        if (!enabled || settings == null) null
-        else settings.assetPath(name)?.let {
-            try {
-                val o = BitmapFactory.Options().apply { inSampleSize = 2 }
-                BitmapFactory.decodeFile(it, o)?.asImageBitmap()
-            } catch (_: Exception) {
-                null
+    return androidx.compose.runtime.produceState<ImageBitmap?>(null, name, enabled) {
+        value = if (!enabled || settings == null) null
+        else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            settings.assetPath(name)?.let {
+                try {
+                    val o = BitmapFactory.Options().apply { inSampleSize = 2 }
+                    BitmapFactory.decodeFile(it, o)?.asImageBitmap()
+                } catch (_: Exception) {
+                    null
+                }
             }
         }
-    }
+    }.value
 }
 
 @Composable

@@ -68,7 +68,7 @@ class JarvisApp : Application() {
         com.jarvis.app.agent.UiAgentTool.register(this)
         com.jarvis.app.business.BusinessAssistant.register(this)
         com.jarvis.app.site.SiteBuilderEngine.register(this)
-        com.jarvis.app.site.V6Worker.schedule(this)
+        Thread { runCatching { com.jarvis.app.site.V6Worker.schedule(this@JarvisApp) } }.start()
         com.jarvis.app.bip.BipOverlayService.start(this)
         try {
             if (secure.onboardingDone()) com.jarvis.app.island.OverlayIslandService.start(this)
@@ -79,7 +79,7 @@ class JarvisApp : Application() {
         com.jarvis.app.v8.FeedbackProfile.init(this)
         com.jarvis.app.v8.MacroLog.init(this)
         com.jarvis.app.v8.Profiles.init(this)
-        com.jarvis.app.island.IslandWatchdogWorker.schedule(this)
+        Thread { runCatching { com.jarvis.app.island.IslandWatchdogWorker.schedule(this@JarvisApp) } }.start()
         // Этап 2: облако Supabase — только локальная инициализация; сессия стартует после входа
         try {
             com.jarvis.app.cloud.Cloud.init(this)

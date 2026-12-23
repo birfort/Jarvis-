@@ -412,6 +412,14 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
                 )
             }
 
+            com.jarvis.app.ui.dotify.YearRecapHost(
+                accent = accent,
+                // только главный экран без голоса и плеера: PromoRedeemDialog открывается из других вкладок
+                canAutoShow = state.tab == Tab.HOME && state.voiceSession == 0 && !showNowPlaying && SiteHub.html == null
+            )
+
+            com.jarvis.app.ui.catalog.ArtistProfileHost()
+
             SiteHub.html?.let { h -> SitePreview(h) { SiteHub.html = null } }
             UpdateHost()
 
@@ -946,7 +954,7 @@ private fun TasksScreen(state: UiState, vm: JarvisViewModel, modifier: Modifier,
         if (state.tasks.isEmpty()) {
             item { Text("Экранных задач нет. Простые команды сюда не встают — они выполняются сразу.", color = Color.White.copy(alpha = 0.55f), fontSize = 13.sp) }
         }
-        items(state.tasks) { task ->
+        items(state.tasks, contentType = { "task" }) { task ->
             GlassCard(theme, Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(task.title, color = Color.White, fontWeight = FontWeight.SemiBold)
@@ -959,7 +967,7 @@ private fun TasksScreen(state: UiState, vm: JarvisViewModel, modifier: Modifier,
             }
         }
         item { Text("Журнал", color = accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp)) }
-        items(state.feed.takeLast(40)) { FeedCard(it) }
+        items(state.feed.takeLast(40), contentType = { "feed" }) { FeedCard(it) }
         item { JOutlinedButton(onClick = vm::clearJournal) { Text("Очистить журнал") } }
     }
 }
@@ -1050,7 +1058,7 @@ private fun NotesScreen(state: UiState, vm: JarvisViewModel, modifier: Modifier,
             }
         }
         LazyColumn(Modifier.weight(1f).padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(state.notes) { note ->
+            items(state.notes, contentType = { "note" }) { note ->
                 GlassCard(theme, Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp)) {
                         Text(note.text, color = Color.White)

@@ -1,5 +1,6 @@
 package com.jarvis.app.music
 
+import androidx.compose.runtime.Immutable
 import android.net.Uri
 import com.jarvis.app.player.StreamResolver
 import com.jarvis.app.v101.JarvisTrack
@@ -10,6 +11,7 @@ enum class MusicSource(val label: String) {
     SOUNDCLOUD("SoundCloud"),
     SPOTIFY("Spotify"),
     DEEZER("Deezer"),
+    APPLE("Apple Music"),
     YANDEX("Яндекс Музыка"),
     VK("VK Музыка"),
 
@@ -38,6 +40,7 @@ enum class MusicSource(val label: String) {
 fun likeKeyOf(artist: String, title: String): String = "${artist.lowercase()}|${title.lowercase()}"
 
 /** Трек выдачи. [source] — откуда он пришёл, сохраняется и при объединении двух источников. */
+@Immutable
 data class MusicTrack(
     val source: MusicSource,
     val externalId: String,
@@ -46,7 +49,9 @@ data class MusicTrack(
     val album: String? = null,
     val coverUrl: String? = null,
     val durationMs: Long = 0L,
-    val isExplicit: Boolean = false
+    val isExplicit: Boolean = false,
+    /** Другие площадки, где нашёлся тот же трек (склейка дублей в мультипоиске). */
+    val alsoIn: List<MusicSource> = emptyList()
 ) {
     /** Глобальный id: уникален между источниками. */
     val id: String get() = "${source.name}:$externalId"
@@ -78,6 +83,7 @@ data class MusicTrack(
     )
 }
 
+@Immutable
 data class MusicAlbum(
     val source: MusicSource,
     val externalId: String,
@@ -90,6 +96,7 @@ data class MusicAlbum(
     val id: String get() = "${source.name}:$externalId"
 }
 
+@Immutable
 data class MusicArtist(
     val source: MusicSource,
     val externalId: String,
@@ -103,8 +110,11 @@ data class MusicArtist(
 /** Лучшее совпадение для вкладки «Всё». */
 sealed interface TopHit {
     val source: MusicSource
+    @Immutable
     data class OfTrack(val track: MusicTrack) : TopHit { override val source get() = track.source }
+    @Immutable
     data class OfAlbum(val album: MusicAlbum) : TopHit { override val source get() = album.source }
+    @Immutable
     data class OfArtist(val artist: MusicArtist) : TopHit { override val source get() = artist.source }
 }
 
@@ -113,6 +123,7 @@ sealed interface TopHit {
  * [failures] — источники, которые не ответили (нет связи, нужен токен...): UI может показать подсказку,
  * остальные источники при этом работают.
  */
+@Immutable
 data class SearchResultBundle(
     val query: String,
     val sources: List<MusicSource>,
@@ -131,6 +142,7 @@ data class SearchResultBundle(
 }
 
 /** Что вернул один источник. */
+@Immutable
 data class CatalogResult(
     val tracks: List<MusicTrack> = emptyList(),
     val albums: List<MusicAlbum> = emptyList(),

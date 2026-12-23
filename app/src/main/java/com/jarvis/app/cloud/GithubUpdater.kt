@@ -63,7 +63,7 @@ data class UpdateState(
  */
 object GithubUpdater {
     const val GITHUB_REPO = "birfort/Jarvis-"
-    const val APP_VERSION = "10.7.0"
+    const val APP_VERSION = "10.8.1"
 
     private const val PREFS = "jarvis_updater"
     private const val K_REPO = "repo"
@@ -76,7 +76,7 @@ object GithubUpdater {
     private val _s = MutableStateFlow(UpdateState())
     val state: StateFlow<UpdateState> = _s.asStateFlow()
 
-    private val http: OkHttpClient = OkHttpClient.Builder()
+    private val http: OkHttpClient = SharedHttp.base.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)

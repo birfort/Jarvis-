@@ -455,7 +455,7 @@ private fun AppPickerDialog(onPick: (String) -> Unit, onDismiss: () -> Unit) {
         title = { Text("Выберите приложение") },
         text = {
             LazyColumn(Modifier.heightIn(max = 380.dp)) {
-                items(apps) { (pkg, label) ->
+                items(apps, key = { it.first }, contentType = { "app" }) { (pkg, label) ->
                     Text(
                         label,
                         Modifier.fillMaxWidth().clickable { onPick(pkg) }.padding(vertical = 10.dp)

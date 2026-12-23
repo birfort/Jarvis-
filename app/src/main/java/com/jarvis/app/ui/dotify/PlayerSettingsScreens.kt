@@ -222,9 +222,11 @@ private fun HomeScreen(
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     assets.forEach { name ->
                         val sel = name == thumb
-                        val bmp = remember(name) {
-                            ps.assetPath(name)?.let { p ->
-                                try { android.graphics.BitmapFactory.decodeFile(p)?.asImageBitmap() } catch (_: Exception) { null }
+                        val bmp by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, name) {
+                            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                ps.assetPath(name)?.let { p ->
+                                    try { android.graphics.BitmapFactory.decodeFile(p)?.asImageBitmap() } catch (_: Exception) { null }
+                                }
                             }
                         }
                         Box(
@@ -236,7 +238,7 @@ private fun HomeScreen(
                                 },
                             contentAlignment = Alignment.Center
                         ) {
-                            if (bmp != null) Image(bmp, null, contentScale = ContentScale.Fit, modifier = Modifier.size(40.dp))
+                            bmp?.let { Image(it, null, contentScale = ContentScale.Fit, modifier = Modifier.size(40.dp)) }
                             Box(
                                 Modifier.align(Alignment.TopEnd).size(20.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.6f))
                                     .clickable { ps.deleteAsset(name) },

@@ -105,6 +105,9 @@ class PlayerSettings(context: Context) {
     /** 0 заливка фона, 1 линия снизу, 2 нет. */
     val miniProgress = IntPref(prefs, "mini_progress", 0, 2)
 
+    /** Параллакс текста от наклона: 1 вкл, 0 выкл. */
+    val lyricsParallax = IntPref(prefs, "lyrics_parallax", 1, 1)
+
     val tapDouble = IntPref(prefs, "tap_double", GestureAction.LIKE, 7)
     val tapTriple = IntPref(prefs, "tap_triple", GestureAction.NEXT, 7)
 

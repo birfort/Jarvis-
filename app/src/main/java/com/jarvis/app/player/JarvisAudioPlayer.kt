@@ -684,6 +684,7 @@ object JarvisAudioPlayer {
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             syncPlaying()
+            appCtx?.let { com.jarvis.app.ui.dotify.YearRecapStore.onPlaying(it, isPlaying) }
             if (isPlaying && startedSeq != transitionSeq) {
                 startedSeq = transitionSeq
                 onPlaybackStarted(currentTrack.value)

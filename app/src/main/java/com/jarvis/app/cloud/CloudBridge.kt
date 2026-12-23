@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.SystemClock
 import com.jarvis.app.ui.dotify.FameCipherEngine
 import com.jarvis.app.ui.dotify.TasteStatsTracker
+import com.jarvis.app.ui.dotify.YearRecapStore
 import io.github.jan.supabase.auth.auth
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -147,7 +148,27 @@ object CloudBridge {
         // Пока снимок не загружен, upsert затёр бы серверные минуты/топ-трек нулями.
         val server = _snapshot.value?.stats ?: return
         val top = TasteStatsTracker.getTopArtists(ctx)
+        val year = java.time.LocalDate.now().year
+        val recap = YearRecapStore.read(ctx, year)
         val taste = buildJsonObject {
+            put("yearly", kotlinx.serialization.json.JsonObject(
+                // прошлые годы с сервера не теряем
+                ((server.tasteJson["yearly"] as? kotlinx.serialization.json.JsonObject) ?: emptyMap()) +
+                    (year.toString() to buildJsonObject {
+                        put("total_plays", recap.totalPlays)
+                        put("minutes", recap.totalMinutes)
+                        put("night_plays", recap.nightPlays)
+                        put("active_days", recap.activeDays)
+                        put("estimated", recap.isEstimated)
+                        put("months", buildJsonArray { recap.monthly.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
+                        put("top_artists", buildJsonArray {
+                            recap.artists.forEach { (name, n) -> add(buildJsonObject { put("artist", name); put("plays", n) }) }
+                        })
+                        put("top_tracks", buildJsonArray {
+                            recap.tracks.forEach { t -> add(buildJsonObject { put("title", t.title); put("artist", t.artist); put("plays", t.count) }) }
+                        })
+                    })
+            ))
             put("month_tracks", TasteStatsTracker.getMonthTracks(ctx))
             put("month_night_tracks", TasteStatsTracker.getMonthNightTracks(ctx))
             put("night_tracks", TasteStatsTracker.getNightTracks(ctx))

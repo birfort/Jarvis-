@@ -12,7 +12,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 
-class LyricWord(val startMs: Long, val charStart: Int, val charEnd: Int)
+/** [endMs] = 0 — конец слова неизвестен. */
+class LyricWord(val startMs: Long, val charStart: Int, val charEnd: Int, val endMs: Long = 0L)
 
 class LyricLine(val timeMs: Long, val text: String, val words: List<LyricWord>?)
 
@@ -51,7 +52,7 @@ class Lyrics(
                 val w = words[i]
                 if (posMs < w.startMs) break
                 val end = if (i + 1 < words.size) words[i + 1].startMs
-                else minOf(nextStart, w.startMs + LAST_WORD_MS)
+                else minOf(nextStart, if (w.endMs > w.startMs) w.endMs else w.startMs + LAST_WORD_MS)
                 val span = (end - w.startMs).coerceAtLeast(1L)
                 val f = ((posMs - w.startMs).toFloat() / span).coerceIn(0f, 1f)
                 lit = w.charStart + (w.charEnd - w.charStart) * f
@@ -614,7 +615,7 @@ object LyricsRepository {
                 val w = e.optJSONArray(2)?.let { wa ->
                     (0 until wa.length()).map { j ->
                         val x = wa.getJSONArray(j)
-                        LyricWord(x.getLong(0), x.getInt(1), x.getInt(2))
+                        LyricWord(x.getLong(0), x.getInt(1), x.getInt(2), x.optLong(3, 0L))
                     }
                 }
                 lines += LyricLine(e.getLong(0), e.getString(1), w)
@@ -635,7 +636,7 @@ object LyricsRepository {
                 val e = JSONArray().put(l.timeMs).put(l.text)
                 l.words?.let { ws ->
                     val wa = JSONArray()
-                    for (w in ws) wa.put(JSONArray().put(w.startMs).put(w.charStart).put(w.charEnd))
+                    for (w in ws) wa.put(JSONArray().put(w.startMs).put(w.charStart).put(w.charEnd).put(w.endMs))
                     e.put(wa)
                 }
                 arr.put(e)
@@ -713,7 +714,7 @@ object LyricsRepository {
             val parsed = parseWords(rest, stamps[0])
             for (t in stamps) {
                 val shift = t - stamps[0]
-                val words = parsed.second?.map { LyricWord(it.startMs + shift, it.charStart, it.charEnd) }
+                val words = parsed.second?.map { LyricWord(it.startMs + shift, it.charStart, it.charEnd, if (it.endMs > 0L) it.endMs + shift else 0L) }
                 out += LyricLine(t, parsed.first, words)
             }
         }
@@ -732,9 +733,15 @@ object LyricsRepository {
             sb.append(head)
             raw += Triple(lineStart, 0, sb.length)
         }
+        var lastEnd = 0L
         for ((i, t) in tags.withIndex()) {
             val segEnd = if (i + 1 < tags.size) tags[i + 1].range.first else rest.length
             val seg = rest.substring(t.range.last + 1, segEnd)
+            if (seg.isBlank() && i == tags.lastIndex) {
+                // хвостовой тег <mm:ss.xx> без текста — настоящий конец вокала
+                lastEnd = ms(t.groupValues[1], t.groupValues[2], t.groupValues[3].ifEmpty { null })
+                continue
+            }
             if (seg.isEmpty()) continue
             val start = sb.length
             sb.append(seg)
@@ -746,7 +753,7 @@ object LyricsRepository {
             val end = if (i + 1 < raw.size) raw[i + 1].second else text.length
             val cs = r.second.coerceAtMost(text.length)
             val ce = end.coerceAtMost(text.length)
-            if (ce > cs) words += LyricWord(r.first, cs, ce)
+            if (ce > cs) words += LyricWord(r.first, cs, ce, if (i == raw.lastIndex) lastEnd else 0L)
         }
         if (words.isEmpty()) return text to null
         return text to words

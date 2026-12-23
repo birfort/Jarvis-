@@ -54,7 +54,7 @@ object JarvisBrain {
     private val handlers = ConcurrentHashMap<String, ToolHandler>()
     private val activeCalls: MutableSet<Call> = Collections.newSetFromMap(ConcurrentHashMap<Call, Boolean>())
 
-    private val http: OkHttpClient = OkHttpClient.Builder()
+    private val http: OkHttpClient = com.jarvis.app.cloud.SharedHttp.base.newBuilder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)

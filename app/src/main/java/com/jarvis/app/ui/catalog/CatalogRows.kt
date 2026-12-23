@@ -1,5 +1,6 @@
 package com.jarvis.app.ui.catalog
 
+import androidx.compose.runtime.Immutable
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -226,6 +227,7 @@ fun TrackMenuButton(track: MusicTrack, inLibrary: Boolean, actions: TrackActions
                 onClick = { open = false; onClick() }
             )
             item(if (inLibrary) "Убрать из библиотеки" else "Добавить в библиотеку") { actions.toggleLibrary(track, inLibrary) }
+            if (track.artist.isNotBlank()) item("Профиль артиста") { ArtistNav.open(track.artist) }
             item("В очередь") { actions.enqueue(track) }
             item("Играть следующим") { actions.playNext(track) }
             item(
@@ -285,7 +287,7 @@ fun DownloadIndicator(track: MusicTrack, actions: TrackActions, modifier: Modifi
 fun TrackRow(track: MusicTrack, inLibrary: Boolean, actions: TrackActions, modifier: Modifier = Modifier) {
     val j = J()
     Row(
-        modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { actions.play(track) }.padding(vertical = 6.dp),
+        modifier.padding(vertical = 3.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = 0.045f)).border(1.dp, Color.White.copy(alpha = 0.07f), RoundedCornerShape(16.dp)).clickable { actions.play(track) }.padding(start = 8.dp, top = 7.dp, bottom = 7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         CoverBox(track.coverUrl, track.artist, track.title, 56.dp, CoverShape12)
@@ -295,6 +297,7 @@ fun TrackRow(track: MusicTrack, inLibrary: Boolean, actions: TrackActions, modif
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (track.isExplicit) ExplicitBadge()
                 CText(track.artist, size = 15.sp, color = j.muted, modifier = Modifier.weight(1f, fill = false))
+                if (track.alsoIn.isNotEmpty()) (listOf(track.source) + track.alsoIn).forEach { SourceIcon(it, 13.dp) }
             }
         }
         Spacer(Modifier.width(8.dp))
@@ -307,7 +310,7 @@ fun TrackRow(track: MusicTrack, inLibrary: Boolean, actions: TrackActions, modif
 @Composable
 fun AlbumRow(album: MusicAlbum, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val j = J()
-    Row(modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(modifier.padding(vertical = 3.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = 0.045f)).border(1.dp, Color.White.copy(alpha = 0.07f), RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
         CoverBox(album.coverUrl, album.artist, album.title, 56.dp, CoverShape12, trackFallback = false)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -326,7 +329,7 @@ fun AlbumRow(album: MusicAlbum, onClick: () -> Unit, modifier: Modifier = Modifi
 @Composable
 fun ArtistRow(artist: MusicArtist, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val j = J()
-    Row(modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(modifier.padding(vertical = 3.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = 0.045f)).border(1.dp, Color.White.copy(alpha = 0.07f), RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
         CoverBox(artist.imageUrl, "", artist.name, 56.dp, CircleShape, trackFallback = false)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -384,6 +387,7 @@ fun TopHitCard(hit: TopHit, inLibrary: Boolean, actions: TrackActions, onOpen: (
     }
 }
 
+@Immutable
 private data class TopHitView(val url: String?, val title: String, val subtitle: String, val artist: String, val circle: Boolean)
 
 private fun formatFollowers(n: Long): String = when {

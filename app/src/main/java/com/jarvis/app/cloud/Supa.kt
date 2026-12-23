@@ -84,7 +84,7 @@ internal class TokenStore(ctx: Context) {
 
 object Supa {
     private val JSON_MT = "application/json; charset=utf-8".toMediaType()
-    private val http: OkHttpClient = OkHttpClient.Builder()
+    private val http: OkHttpClient = SharedHttp.base.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)

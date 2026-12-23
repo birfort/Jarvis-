@@ -61,6 +61,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -80,7 +81,13 @@ import androidx.palette.graphics.Palette
 import com.jarvis.app.lyrics.LyricsClock
 import com.jarvis.app.lyrics.LyricsTiming
 import com.jarvis.app.lyrics.PlaybackAnchor
+import com.jarvis.app.lyrics.LyricDisplayItem
 import com.jarvis.app.lyrics.SyncedLyricLine
+import com.jarvis.app.lyrics.buildLyricDisplayItems
+import com.jarvis.app.lyrics.keepHyphenChunks
+import androidx.compose.ui.text.style.Hyphens
+import androidx.compose.ui.text.style.LineBreak
+import androidx.compose.ui.text.style.LineHeightStyle
 import com.jarvis.app.ui.dotify.JarvisFonts
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -99,10 +106,6 @@ import kotlin.math.sin
 private val FallbackViolet = Color(0xFFB57BFF)
 private val FallbackTeal = Color(0xFF2DE2E6)
 
-/** Пауза длиннее этого значения (вступление / проигрыш / аутро) показывается нотами. */
-private const val INTERLUDE_GAP_MS = 3_500L
-/** Пустая строка / «инструментал» короче этого порога нотами не рисуется (иначе мерцание). */
-private const val INTERLUDE_MIN_MS = 1_500L
 private const val LOOKAHEAD_MS = LyricsTiming.LOOKAHEAD_MS
 private const val DIM_UNFILLED = 0.42f
 
@@ -162,68 +165,12 @@ private fun shiftHue(c: Color, degrees: Float): Color {
 
 // ───────────────────────────── Модель элементов списка ─────────────────────────────
 
-private sealed interface LyricItem { val startMs: Long }
-
-private class LineItem(val index: Int, val line: SyncedLyricLine) : LyricItem {
-    override val startMs: Long get() = line.startTimeMs
-}
-
-private class InterludeItem(override val startMs: Long, val endMs: Long) : LyricItem
-
-private val INSTRUMENTAL_REGEX = Regex("""^[\s♪♫♬🎵🎶•·.\-–—_*#~…\[\]()]*$""")
-
-private fun isInstrumentalText(text: String): Boolean {
-    val s = text.trim()
-    if (s.isEmpty() || INSTRUMENTAL_REGEX.matches(s)) return true
-    val low = s.lowercase()
-    return s.length <= 24 && (low.contains("instrumental") || low.contains("инструментал"))
-}
-
-/** Оценка момента, когда строка реально закончилась звучать (endTimeMs у LRC = начало следующей строки). */
-private fun lineContentEndMs(line: SyncedLyricLine): Long {
-    val w = line.words
-    val est = if (!w.isNullOrEmpty()) w.last().startMs + 1_000L
-    else line.startTimeMs + (line.text.length * 85L).coerceIn(1_800L, 6_500L)
-    return est.coerceIn(line.startTimeMs + 250L, max(line.endTimeMs, line.startTimeMs + 250L))
-}
-
-/**
- * Строит список «строки + проигрыши»: вступление, паузы > 3.5 с между строками, пустые строки / «инструментал»
- * в таймкодах и аутро превращаются в [InterludeItem].
- */
-private fun buildLyricItems(lines: List<SyncedLyricLine>, durationMs: Long): List<LyricItem> {
-    val out = ArrayList<LyricItem>(lines.size + 8)
-    fun addInterlude(start: Long, end: Long) {
-        if (end - start < INTERLUDE_MIN_MS) return
-        val last = out.lastOrNull()
-        if (last is InterludeItem && start <= last.endMs + 500L) {
-            out[out.lastIndex] = InterludeItem(last.startMs, max(last.endMs, end))
-        } else {
-            out.add(InterludeItem(start, end))
-        }
-    }
-    var prevEnd = 0L
-    lines.forEachIndexed { i, l ->
-        if (isInstrumentalText(l.text)) {
-            val s = if (l.startTimeMs - prevEnd >= INTERLUDE_GAP_MS) prevEnd else l.startTimeMs
-            addInterlude(s, l.endTimeMs)
-            prevEnd = max(prevEnd, l.endTimeMs)
-        } else {
-            if (l.startTimeMs - prevEnd >= INTERLUDE_GAP_MS) addInterlude(prevEnd, l.startTimeMs)
-            out.add(LineItem(i, l))
-            prevEnd = lineContentEndMs(l)
-        }
-    }
-    if (durationMs > 0L && durationMs - prevEnd >= INTERLUDE_GAP_MS) addInterlude(prevEnd, durationMs)
-    return out
-}
-
 /**
  * Индекс активного элемента: последний, чей startMs <= позиция + упреждение. Список отсортирован по startMs, поэтому
  * бинарный поиск: функция вызывается из derivedStateOf на КАЖДЫЙ кадр (60–120 раз в секунду), линейный проход по
  * сотне строк там был бы лишней работой.
  */
-private fun findActiveItem(items: List<LyricItem>, posMs: Float): Int =
+private fun findActiveItem(items: List<LyricDisplayItem>, posMs: Float): Int =
     LyricsTiming.indexAtOrBefore(items.size, (posMs + LOOKAHEAD_MS).toDouble()) { items[it].startMs }
 
 // ───────────────────────────── Состояние строки без рекомпозиции ─────────────────────────────
@@ -309,7 +256,7 @@ private fun rememberFramePositionMs(clock: LyricsClock, trackKey: String, offset
                 }
             } else {
                 out.floatValue = max(0.0, clock.positionMs() + offset).toFloat()
-                delay(80L)
+                delay(200L)
             }
         }
     }
@@ -351,10 +298,12 @@ fun DotifyBirfortLyricsPane(
     /** Построчный перевод (размер = lines.size); показывается под оригиналом при [showTranslation]. */
     translations: List<String>? = null,
     showTranslation: Boolean = false,
+    /** Наклон для 2.5D-глубины; null — без параллакса. */
+    parallax: LyricsParallaxState? = null,
     modifier: Modifier = Modifier
 ) {
     val posState = rememberFramePositionMs(clock, trackKey, offsetMs)
-    val items = remember(lines, durationMs) { buildLyricItems(lines, durationMs) }
+    val items = remember(lines, durationMs) { buildLyricDisplayItems(lines, durationMs) }
     // Индекс активного элемента — State<Int>. Он обновляется на каждом кадре внутри derivedStateOf, но ПОДПИСЧИКИ
     // просыпаются, только когда число реально изменилось (раз в несколько секунд). В теле этого composable значение
     // не читается: ни экран, ни LazyColumn не рекомпозируются от смены строки.
@@ -455,7 +404,7 @@ fun DotifyBirfortLyricsPane(
             trackKey = trackKey
         )
 
-        if (lines.isEmpty()) {
+        if (items.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
                     text = "Синхронизированный текст не найден",
@@ -477,16 +426,17 @@ fun DotifyBirfortLyricsPane(
                     // стабильные ключи: индекс + время начала + трек (уникальны и не меняются при смене активной строки)
                     key = { _, it ->
                         when (it) {
-                            is LineItem -> "${trackKey}_l${it.index}_${it.startMs}"
-                            is InterludeItem -> "${trackKey}_n${it.startMs}"
+                            is LyricDisplayItem.Line -> "${trackKey}_l${it.sourceIndex}_${it.startMs}"
+                            is LyricDisplayItem.Gap -> "${trackKey}_n${it.startMs}"
                         }
                     },
                     // contentType: LazyColumn переиспользует композиции только между строками одного вида
-                    contentType = { _, it -> if (it is LineItem) CONTENT_LINE else CONTENT_INTERLUDE }
+                    contentType = { _, it -> if (it is LyricDisplayItem.Line) CONTENT_LINE else CONTENT_INTERLUDE }
                 ) { itemIndex, item ->
                     when (item) {
-                        is LineItem -> DotifyLyricRow(
+                        is LyricDisplayItem.Line -> DotifyLyricRow(
                             line = item.line,
+                            parallax = parallax,
                             itemIndex = itemIndex,
                             activeIndex = activeIndexState,
                             posState = posState,
@@ -502,28 +452,26 @@ fun DotifyBirfortLyricsPane(
                             accentAnim = accentAnim,
                             accent2Anim = accent2Anim,
                             animDurationMs = animDurationMs,
-                            translation = if (showTranslation) translations?.getOrNull(item.index) else null,
+                            translation = if (showTranslation) translations?.getOrNull(item.sourceIndex) else null,
                             onClick = {
                                 userScrolling = false
                                 onSeekTo(item.line.startTimeMs)
                             }
                         )
-                        is InterludeItem -> InterludeRow(
+                        is LyricDisplayItem.Gap -> InterludeRow(
                             item = item,
+                            parallax = parallax,
                             itemIndex = itemIndex,
                             activeIndex = activeIndexState,
                             posState = posState,
-                            fontSizeSp = fontSizeSp,
                             textCenter = textCenter,
-                            fontFamily = textFamily,
                             glowStyle = glowStyle,
                             inactiveAlpha = inactiveAlpha,
                             accent = accent,
-                            accentAnim = accentAnim,
                             animDurationMs = animDurationMs,
                             onClick = {
                                 userScrolling = false
-                                onSeekTo(item.startMs)
+                                onSeekTo(item.gapStartMs)
                             }
                         )
                     }
@@ -640,7 +588,7 @@ private fun lineFillProgress(line: SyncedLyricLine, posMs: Float): Float {
             val w = words[i]
             if (posMs < w.startMs) break
             val end = if (i + 1 < words.size) words[i + 1].startMs
-            else min(line.endTimeMs, w.startMs + 1200L)
+            else min(line.endTimeMs, if (w.endMs > w.startMs) w.endMs else w.startMs + 1200L)
             val span = (end - w.startMs).coerceAtLeast(1L)
             val f = ((posMs - w.startMs) / span).coerceIn(0f, 1f)
             lit = w.charStart + (w.charEnd - w.charStart) * f
@@ -663,7 +611,7 @@ private fun activeWordIndex(line: SyncedLyricLine, posMs: Float): Int {
 private fun wordFraction(line: SyncedLyricLine, idx: Int, posMs: Float): Float {
     val words = line.words ?: return 0f
     val w = words.getOrNull(idx) ?: return 0f
-    val end = if (idx + 1 < words.size) words[idx + 1].startMs else min(line.endTimeMs, w.startMs + 1200L)
+    val end = if (idx + 1 < words.size) words[idx + 1].startMs else min(line.endTimeMs, if (w.endMs > w.startMs) w.endMs else w.startMs + 1200L)
     val span = (end - w.startMs).coerceAtLeast(1L)
     return ((posMs - w.startMs) / span).coerceIn(0f, 1f)
 }
@@ -708,6 +656,7 @@ private fun computeFront(h: LayoutHolder, layout: TextLayoutResult, exactPos: Fl
 @Composable
 private fun DotifyLyricRow(
     line: SyncedLyricLine,
+    parallax: LyricsParallaxState?,
     itemIndex: Int,
     activeIndex: State<Int>,
     posState: State<Float>,
@@ -737,7 +686,8 @@ private fun DotifyLyricRow(
     val rest = anim.rest
 
     val holder = remember { LayoutHolder() }
-    val text = line.text
+    // та же длина, что у line.text: индексы слов не меняются
+    val text = remember(line.text) { keepHyphenChunks(line.text) }
     val len = text.length
     val wordMode = highlightMode == LyricsHighlightMode.WORD
 
@@ -754,7 +704,11 @@ private fun DotifyLyricRow(
             fontWeight = FontWeight.Bold, // фиксированный вес — ширина символов не меняется
             fontStyle = fontStyle,
             fontFamily = fontFamily,
-            letterSpacing = (-0.3).sp
+            letterSpacing = (-0.3).sp,
+            lineBreak = LineBreak.Heading,
+            hyphens = Hyphens.None,
+            // не обрезаем верх первой и низ последней строки в Offscreen-слое заливки
+            lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)
         )
     }
     val topStyle = remember(baseStyle, glowStyle, accent) {
@@ -778,6 +732,7 @@ private fun DotifyLyricRow(
                 scaleY = s
                 alpha = rest.value + (1f - rest.value) * f
                 transformOrigin = if (textCenter || alignStyle == 1) TransformOrigin.Center else TransformOrigin(0f, 0.5f)
+                applyParallax(parallax, itemIndex, activeIndex, f)
             }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -996,119 +951,90 @@ private fun DotifyLyricRow(
     }
 }
 
-// ───────────────────────────── Ноты на паузах ─────────────────────────────
-
-private val NOTE_GLYPHS = arrayOf("♪", "♫", "♪")
+// ───────────────────────────── Нота на паузах ─────────────────────────────
 
 /**
- * Проигрыш / вступление / аутро / пустая строка: три ноты «♪ ♫ ♪». Нотки по очереди зажигаются по мере прогресса
- * паузы (каждая — своя треть) и пульсируют со сдвигом фазы; свечение акцентного цвета. Вся анимация — в graphicsLayer/draw.
+ * Проигрыш / вступление / аутро: векторная нота заливается снизу вверх по мере паузы.
+ * Прогресс и «дыхание» считаются из позиции трека, поэтому на паузе плеера всё замирает.
  */
 @Composable
 private fun InterludeRow(
-    item: InterludeItem,
+    item: LyricDisplayItem.Gap,
+    parallax: LyricsParallaxState?,
     itemIndex: Int,
     activeIndex: State<Int>,
     posState: State<Float>,
-    fontSizeSp: Float,
     textCenter: Boolean,
-    fontFamily: FontFamily,
     glowStyle: Int,
     inactiveAlpha: Float,
     accent: Color,
-    accentAnim: State<Color>,
     animDurationMs: Int,
     onClick: () -> Unit
 ) {
     val rel = rememberRelation(itemIndex, activeIndex)
     val restFor = remember(inactiveAlpha) {
-        { near: Boolean -> (if (near) inactiveAlpha else inactiveAlpha * 0.6f).coerceAtLeast(0.12f) * 0.8f }
+        // база ноты сама полупрозрачная (0.2), поэтому слой в покое ярче, чем у текста
+        { near: Boolean -> (if (near) inactiveAlpha * 2.5f else inactiveAlpha * 1.8f).coerceIn(0.35f, 1f) }
     }
     val anim = rememberRowAnim(rel, animDurationMs, restFor)
     val fade = anim.fade
     val rest = anim.rest
-    val noteSize = fontSizeSp * 1.15f
-    val shadow = when (glowStyle) {
-        1 -> Shadow(color = accent.copy(alpha = 0.55f), offset = Offset.Zero, blurRadius = 18f)
-        2 -> Shadow(color = accent.copy(alpha = 0.95f), offset = Offset.Zero, blurRadius = 32f)
-        else -> null
+    val span = (item.gapEndMs - item.gapStartMs).coerceAtLeast(1L).toFloat()
+    // неактивная нота не подписывается на покадровую позицию
+    val progress = {
+        if (fade.value <= 0.001f) 0f else ((posState.value - item.gapStartMs) / span).coerceIn(0f, 1f)
     }
-    val span = (item.endMs - item.startMs).coerceAtLeast(1L).toFloat()
 
     Box(
         Modifier
             .fillMaxWidth()
+            .graphicsLayer { applyParallax(parallax, itemIndex, activeIndex, fade.value) }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onClick
             )
-            .padding(horizontal = 24.dp, vertical = 10.dp)
+            .padding(horizontal = 24.dp, vertical = 12.dp),
+        contentAlignment = if (textCenter) Alignment.Center else Alignment.CenterStart
     ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = if (textCenter) Arrangement.spacedBy(22.dp, Alignment.CenterHorizontally)
-            else Arrangement.spacedBy(22.dp, Alignment.Start),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            for (k in 0 until 3) {
-                Text(
-                    text = NOTE_GLYPHS[k],
-                    style = TextStyle(
-                        color = Color.White,
-                        fontSize = noteSize.sp,
-                        lineHeight = (fontSizeSp * 33f / 26f).sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = fontFamily,
-                        shadow = shadow
-                    ),
-                    modifier = Modifier
-                        .graphicsLayer {
-                            val f = fade.value
-                            if (f <= 0.001f) {
-                                // неактивный проигрыш: без тригонометрии и без подписки на позицию кадров
-                                alpha = rest.value
-                                scaleX = 1f
-                                scaleY = 1f
-                                return@graphicsLayer
-                            }
-                            val pos = posState.value
-                            val p = ((pos - item.startMs) / span).coerceIn(0f, 1f)
-                            val seg = (p * 3f - k).coerceIn(0f, 1f)
-                            val wave = 0.5f + 0.5f * sin(2f * PI.toFloat() * (pos / 1200f - k / 3f))
-                            val lit = if (seg > 0f) 1f else 0.3f
-                            val activeAlpha = 0.25f + 0.75f * (0.35f + 0.65f * seg) * (0.6f + 0.4f * wave)
-                            alpha = rest.value + (activeAlpha - rest.value) * f
-                            val s = 1f + f * (0.08f + 0.18f * wave * lit)
-                            scaleX = s
-                            scaleY = s
-                        }
-                        .drawBehind {
-                            if (glowStyle == 0) return@drawBehind
-                            val f = fade.value
-                            if (f <= 0.01f) return@drawBehind
-                            val pos = posState.value
-                            val p = ((pos - item.startMs) / span).coerceIn(0f, 1f)
-                            val seg = (p * 3f - k).coerceIn(0f, 1f)
-                            val wave = 0.5f + 0.5f * sin(2f * PI.toFloat() * (pos / 1200f - k / 3f))
-                            val a = f * seg * (0.25f + 0.40f * wave) * (if (glowStyle == 2) 1f else 0.5f)
-                            if (a <= 0.01f) return@drawBehind
-                            val r = noteSize.sp.toPx() * 1.1f
-                            drawCircle(
-                                brush = Brush.radialGradient(
-                                    0f to accentAnim.value.copy(alpha = a),
-                                    1f to Color.Transparent,
-                                    center = center,
-                                    radius = r
-                                ),
-                                radius = r,
-                                center = center
-                            )
-                        }
-                )
+        LiquidNote(
+            progress = progress,
+            glow = {
+                if (glowStyle == 0) 0f
+                else fade.value * progress() * (if (glowStyle == 2) 0.28f else 0.16f)
+            },
+            glowColor = accent,
+            modifier = Modifier.graphicsLayer {
+                val f = fade.value
+                alpha = rest.value + (1f - rest.value) * f
+                if (f > 0.001f) {
+                    val phase = (posState.value - item.gapStartMs) / 2400f
+                    val s = 1f + 0.05f * f * sin(2f * PI.toFloat() * phase)
+                    scaleX = s
+                    scaleY = s
+                }
             }
-        }
+        )
     }
+}
+
+/** Глубина слоя: активная строка 1.0, соседние (1–2) 0.65, дальние 0.35. Поворот только у активной. */
+private fun GraphicsLayerScope.applyParallax(
+    parallax: LyricsParallaxState?,
+    itemIndex: Int,
+    activeIndex: State<Int>,
+    fade: Float
+) {
+    if (parallax == null) return
+    val x = parallax.tiltX.floatValue
+    val y = parallax.tiltY.floatValue
+    val rest = if (abs(itemIndex - activeIndex.value.coerceAtLeast(0)) <= 2) 0.65f else 0.35f
+    val depth = rest + (1f - rest) * fade
+    translationX = x * 10.dp.toPx() * depth
+    translationY = y * 5.dp.toPx() * depth
+    rotationY = x * 2.2f * fade
+    rotationX = -y * 1.4f * fade
+    cameraDistance = 14f * density
 }
 
 private fun Modifier.drawVerticalEdgeFade(): Modifier = this.graphicsLayer {

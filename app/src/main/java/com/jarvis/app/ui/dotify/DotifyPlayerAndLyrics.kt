@@ -282,6 +282,9 @@ fun DotifyNowPlayingSheet(
     var showQuick by remember { mutableStateOf(false) }
     var showSound by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
+    val parallaxOn by ps.lyricsParallax.flow.collectAsState()
+    // датчик работает только на странице текста
+    val parallax = com.jarvis.app.ui.lyrics.rememberLyricsParallax(enabled = parallaxOn == 1 && page == 1)
     val trackKey = lyricsTrackKey(state.artist, state.title)
     var disliked by remember(trackKey) { mutableStateOf(ctl.flag("dis")) }
     var listened by remember(trackKey) { mutableStateOf(ctl.flag("done")) }
@@ -336,7 +339,14 @@ fun DotifyNowPlayingSheet(
     Box(Modifier.fillMaxSize().zIndex(30f).background(Color(0xFF0C0F16))) {
         // ---- живой фон: переливы обложки + лепестки (стиль «Нет» оставляет ровный тёмный фон) ----
         if (effBg != 1) {
-            DotifyAmbientBackground(state.art, theme, Modifier.fillMaxSize())
+            // фон едет против текста; лёгкий запас масштаба прячет края
+            DotifyAmbientBackground(state.art, theme, Modifier.fillMaxSize().graphicsLayer {
+                val s = 1f + 0.08f * parallax.amount.floatValue
+                scaleX = s
+                scaleY = s
+                translationX = -parallax.tiltX.floatValue * 14.dp.toPx()
+                translationY = -parallax.tiltY.floatValue * 8.dp.toPx()
+            })
             // на странице текста затемняем фон: яркие лепестки не должны перекрывать белые буквы
             if (page == 1) {
                 Box(Modifier.fillMaxSize().background(Color(0xFF080A0F).copy(alpha = 0.48f)))
@@ -401,6 +411,12 @@ fun DotifyNowPlayingSheet(
                             } catch (_: Exception) {
                             }
                         })
+                        DropdownMenuItem(text = { PText("Итоги года ${YearRecapStore.targetYear()}", color = Color.Unspecified, family = family) }, onClick = {
+                            showMenu = false; YearRecapController.open()
+                        })
+                        DropdownMenuItem(text = { PText("Параллакс текста: ${if (parallaxOn == 1) "вкл" else "выкл"}", color = Color.Unspecified, family = family) }, onClick = {
+                            showMenu = false; ps.lyricsParallax.value = 1 - parallaxOn
+                        })
                         DropdownMenuItem(text = { PText("Оформление плеера", color = Color.Unspecified, family = family) }, onClick = {
                             showMenu = false; showQuick = true
                         })
@@ -415,6 +431,7 @@ fun DotifyNowPlayingSheet(
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 if (page == 1) {
                     LyricsPane(
+                        parallax = parallax,
                         state = state,
                         anchorProvider = {
                             ctl.playbackAnchor(
@@ -624,7 +641,10 @@ private fun TrackTitle(state: DotifyMediaState, pos: Int, family: FontFamily?) {
                     else Icon(Icons.Rounded.MusicNote, null, tint = Color.White, modifier = Modifier.size(16.dp))
                 }
                 Spacer(Modifier.width(8.dp))
-                PText(state.artist, size = 20.sp, color = Color.White.copy(alpha = 0.85f), family = family, maxLines = 1)
+                PText(
+                    state.artist, size = 20.sp, color = Color.White.copy(alpha = 0.85f), family = family, maxLines = 1,
+                    modifier = Modifier.clickable { com.jarvis.app.ui.catalog.ArtistNav.open(state.artist) }
+                )
             }
         }
     }
@@ -812,7 +832,7 @@ private fun QueueSheet(
                 PText("Плеер-источник не отдаёт полную очередь — показаны текущий и следующий треки.", size = 12.sp, color = Color.White.copy(alpha = 0.55f), family = family)
             }
             LazyColumn(Modifier.fillMaxWidth().height(380.dp), verticalArrangement = Arrangement.spacedBy(if (style == 1) 2.dp else 8.dp)) {
-                itemsIndexed(items) { i, t ->
+                itemsIndexed(items, key = { i, t -> "$i:${t.hashCode()}" }, contentType = { _, _ -> "queue" }) { i, t ->
                     val cur = i == current
                     val rowShape = RoundedCornerShape(if (style == 2) 16.dp else 10.dp)
                     Row(
@@ -956,6 +976,7 @@ fun SeekStylePickerSheet(theme: ThemeController, tier: Tier, accent: Color, onDi
 
 @Composable
 private fun LyricsPane(
+    parallax: com.jarvis.app.ui.lyrics.LyricsParallaxState,
     state: DotifyMediaState,
     /** Свежий якорь позиции трека: вызывается с главного потока, дешёвый (см. LyricsClock). */
     anchorProvider: () -> com.jarvis.app.lyrics.PlaybackAnchor,
@@ -1112,6 +1133,7 @@ private fun LyricsPane(
                     inactiveAlpha = inactiveAlpha,
                     onLongPress = { showControls = true },
                     lines = synced,
+                    parallax = parallax,
                     clock = clock,
                     durationMs = state.durationMs,
                     artworkBitmap = state.art,
@@ -1462,6 +1484,10 @@ private fun TrackRowMenu(
             DropdownMenuItem(text = { PText("Играть", color = Color.Unspecified, family = family) }, onClick = {
                 open = false
                 onPlay()
+            })
+            if (artist.isNotBlank()) DropdownMenuItem(text = { PText("Профиль артиста", color = Color.Unspecified, family = family) }, onClick = {
+                open = false
+                com.jarvis.app.ui.catalog.ArtistNav.open(artist)
             })
             DropdownMenuItem(text = { PText("Поделиться", color = Color.Unspecified, family = family) }, onClick = {
                 open = false
