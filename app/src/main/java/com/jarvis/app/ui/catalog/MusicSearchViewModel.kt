@@ -34,7 +34,6 @@ enum class SearchTab(val label: String) { ALL("Всё"), TRACKS("Треки"), A
 
 /** Всё, что экран рисует из выдачи. Срезы считаются заранее (вне композиции). */
 @Immutable
-@Immutable
 data class SearchContent(
     val query: String,
     val topHit: TopHit?,
@@ -48,7 +47,6 @@ data class SearchContent(
     val isEmpty: Boolean get() = tracks.isEmpty() && albums.isEmpty() && artists.isEmpty()
 }
 
-@Immutable
 @Immutable
 data class SearchUiState(
     val tab: SearchTab = SearchTab.ALL,
