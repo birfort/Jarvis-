@@ -1039,7 +1039,8 @@ private fun GraphicsLayerScope.applyParallax(
 
 private fun Modifier.drawVerticalEdgeFade(): Modifier = this.graphicsLayer {
     compositingStrategy = CompositingStrategy.Offscreen
-}.drawBehind {
+}.drawWithContent {
+    drawContent()
     drawRect(
         brush = Brush.verticalGradient(
             0.0f to Color.Transparent,

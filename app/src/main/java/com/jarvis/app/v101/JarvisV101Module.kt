@@ -92,7 +92,7 @@ import kotlin.math.sin
 // ============================================================================
 
 object JarvisAppMeta {
-    const val VERSION_NAME = "10.8.1"
+    const val VERSION_NAME = "10.8.2"
     const val VERSION_CODE = 11
     const val GITHUB_REPO = "birfort/Jarvis-"
 

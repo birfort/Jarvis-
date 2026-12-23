@@ -68,7 +68,7 @@ import com.jarvis.app.v101.AudioFxEngine as PlayerFx
 @androidx.annotation.OptIn(UnstableApi::class)
 object JarvisAudioPlayer {
 
-    private const val XP_AFTER_MS = 15_000L
+    private const val XP_AFTER_MS = 25_000L
     private val DEAD_LINK_CODES = setOf(401, 403, 404, 410, 429)
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -146,6 +146,7 @@ object JarvisAudioPlayer {
     private var transitionSeq = 0
     private var startedSeq = 0
     private var countedOwner: Any? = null
+    private val xpCloud by lazy { com.jarvis.app.v101.JarvisCloudManager() }
     private var countedListener: ((JarvisTrack) -> Unit)? = null
 
     // ── запуск ──
@@ -416,7 +417,7 @@ object JarvisAudioPlayer {
             ?: q.firstOrNull { norm(it.title) == t }
     }
 
-    /** Счётчик прослушиваний (XP в облаке): вызывается один раз на трек, когда сыграно 15 секунд. */
+    /** Счётчик прослушиваний (XP в облаке): вызывается один раз на трек, когда сыграно 25 секунд. */
     fun setTrackCountedListener(owner: Any, block: (JarvisTrack) -> Unit) {
         countedOwner = owner
         countedListener = block
@@ -528,7 +529,13 @@ object JarvisAudioPlayer {
                     if (pos >= 5_000L && recoveryStage.isNotEmpty()) recoveryStage.remove(track.id)
                     if (pos >= XP_AFTER_MS && trackCountedFor != track.id) {
                         trackCountedFor = track.id
-                        countedListener?.invoke(track)
+                        val listener = countedListener
+                        // экран v101 мог ни разу не открываться: тогда XP начисляем сами
+                        if (listener != null) listener(track) else scope.launch {
+                            runCatching {
+                                xpCloud.recordTrackPlay(track.title, track.artist, (track.durationMs / 1000L).toInt())
+                            }
+                        }
                     }
                 }
                 delay(200L)

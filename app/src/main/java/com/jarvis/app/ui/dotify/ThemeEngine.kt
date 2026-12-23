@@ -783,7 +783,7 @@ private fun AnimatedCanvasLayer(
                     val x = (p.x0 + sin(TAU * (t * p.swayK + p.phase)) * p.amp) * w
                     val sz = p.size.dp.toPx()
                     val rot = p.rot0 + t * 360f * p.rotSpeed
-                    val col = PetalColors[p.tint].copy(alpha = p.alpha)
+                    val col = PetalColors[p.tint].copy(alpha = p.alpha * 0.22f)
                     rotate(degrees = rot, pivot = Offset(x, y)) {
                         drawOval(
                             color = col,

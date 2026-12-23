@@ -1,5 +1,6 @@
 package com.jarvis.app.ui.dotify
 
+import androidx.compose.runtime.collectAsState
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
@@ -250,6 +251,9 @@ object FameCipherEngine {
 
     // ── Прогресс ──
 
+    /** Растёт после каждого засчитанного прослушивания: экраны перечитывают прогресс сразу. */
+    val revision = kotlinx.coroutines.flow.MutableStateFlow(0)
+
     @Synchronized
     fun recordTrackPlay(context: Context, artist: String, title: String) {
         if (artist.isBlank() && title.isBlank()) return
@@ -284,9 +288,14 @@ object FameCipherEngine {
             if (count >= def.targetCount) {
                 editor.putBoolean("unlocked_${def.id}", true)
                 editor.putLong("unlocked_at_${def.id}", now)
+                val app = context.applicationContext
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    android.widget.Toast.makeText(app, "Новое достижение! Заберите награду в профиле", android.widget.Toast.LENGTH_LONG).show()
+                }
             }
         }
         editor.apply()
+        revision.value += 1
     }
 
     /** Старые версии выдавали гемы сразу при выполнении: такие ачивки считаем уже забранными. */
@@ -776,8 +785,9 @@ fun FameBottomSheet(
     var banner by remember { mutableStateOf<String?>(null) }
 
     // всегда читаем свежее состояние: после «Забрать» / «Надеть» rev меняется
-    val list = remember(rev, achievements) { FameCipherEngine.loadAchievements(ctx) }
-    val gems = remember(rev, gemsBalance) { FameCipherEngine.getGems(ctx) }
+    val liveRev by FameCipherEngine.revision.collectAsState()
+    val list = remember(rev, liveRev, achievements) { FameCipherEngine.loadAchievements(ctx) }
+    val gems = remember(rev, liveRev, gemsBalance) { FameCipherEngine.getGems(ctx) }
     val active = FameCipherEngine.getActiveTarget(list)
     val ready = list.filter { it.state == FameState.CLAIMABLE }
     val received = list.filter { it.state == FameState.CLAIMED }.sortedByDescending { it.claimedAtMs }
@@ -1238,6 +1248,53 @@ fun FameRewardPreviewSheet(
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(20.dp))
+        }
+    }
+}
+
+/** Награды прямо в профиле: забрать, надеть, прогресс закрытых. */
+@androidx.compose.runtime.Composable
+fun FameGiftsRow(accent: androidx.compose.ui.graphics.Color) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val rev by FameCipherEngine.revision.collectAsState()
+    val list = androidx.compose.runtime.remember(rev) {
+        FameCipherEngine.loadAchievements(ctx)
+            .sortedBy { if (it.unlocked && !it.claimed) 0 else if (it.claimed) 1 else 2 }
+    }
+    val white = androidx.compose.ui.graphics.Color.White
+    val shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp)
+    androidx.compose.material3.Text("Подарки и рамки", color = white)
+    androidx.compose.foundation.lazy.LazyRow(
+        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)
+    ) {
+        items(list.size, key = { list[it].id }) { i ->
+            val a = list[i]
+            androidx.compose.foundation.layout.Column(
+                androidx.compose.ui.Modifier
+                    .width(170.dp)
+                    .background(white.copy(alpha = if (a.unlocked) 0.14f else 0.06f), shape)
+                    .border(1.dp, accent.copy(alpha = if (a.unlocked) 0.8f else 0.2f), shape)
+                    .padding(12.dp)
+            ) {
+                androidx.compose.material3.Text(a.title, color = white, maxLines = 1)
+                androidx.compose.material3.Text(a.rewardLabel, color = white.copy(alpha = 0.65f), maxLines = 2, minLines = 2)
+                if (!a.unlocked) {
+                    androidx.compose.material3.Text(
+                        "${a.currentCount.coerceAtMost(a.targetCount)} / ${a.targetCount}", color = accent
+                    )
+                } else {
+                    val worn = a.claimed && FameCipherEngine.isEquipped(ctx, a.id)
+                    androidx.compose.material3.TextButton(
+                        enabled = !worn,
+                        onClick = {
+                            if (!a.claimed) FameCipherEngine.claim(ctx, a.id) else FameCipherEngine.equipLocal(ctx, a.id)
+                            FameCipherEngine.revision.value += 1
+                        }
+                    ) {
+                        androidx.compose.material3.Text(if (!a.claimed) "Забрать" else if (worn) "Надето" else "Надеть", color = accent)
+                    }
+                }
+            }
         }
     }
 }

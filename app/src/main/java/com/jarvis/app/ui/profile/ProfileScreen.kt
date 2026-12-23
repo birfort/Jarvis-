@@ -308,6 +308,7 @@ fun ProfileHost(
                         }
                     }
                 )
+                com.jarvis.app.ui.dotify.FameGiftsRow(state.accent)
               }
             }
         )

@@ -68,7 +68,7 @@ object YearRecapController {
     fun close() { openYear.value = null }
 }
 
-private enum class Slide { COVER, SCALE, NIGHT, ARTISTS, TRACKS, POSTER }
+private enum class Slide { COVER, SCALE, NIGHT, ARTISTS, TRACKS, LIKED, RECORDS, VIBE, POSTER }
 
 private val Base = Color(0xFF0C1410)
 
@@ -159,6 +159,9 @@ private fun Stories(data: YearRecap, accent: Color, onClose: () -> Unit) {
             if (data.totalPlays > 0) { add(Slide.SCALE); add(Slide.NIGHT) }
             if (data.artists.isNotEmpty()) add(Slide.ARTISTS)
             if (data.tracks.isNotEmpty()) add(Slide.TRACKS)
+            if (loadLikedTracks(ctx).isNotEmpty()) add(Slide.LIKED)
+            if (data.bestStreak > 0 || data.activeDays > 0) add(Slide.RECORDS)
+            if (data.hourly.sum() > 0) add(Slide.VIBE)
             add(Slide.POSTER)
         }
     }
@@ -182,11 +185,24 @@ private fun Stories(data: YearRecap, accent: Color, onClose: () -> Unit) {
         0f, 1f, infiniteRepeatable(tween(9000), RepeatMode.Reverse), label = "drift"
     )
     var drag by remember { mutableFloatStateOf(0f) }
+    // цвет каждого слайда берётся из обложки его героя
+    val current = slides.getOrElse(index) { Slide.COVER }
+    val heroTrack = if (current == Slide.ARTISTS)
+        data.tracks.firstOrNull { it.artist.equals(data.artists.firstOrNull()?.first, ignoreCase = true) }
+            ?: data.tracks.firstOrNull()
+    else data.tracks.firstOrNull()
+    val dots = rememberRecapDots(rememberTrackArtwork(heroTrack?.artist.orEmpty(), heroTrack?.title.orEmpty(), null))
+    val fallbackTone = listOf(Color(0xFF4A1524), Color(0xFF6B1240), Color(0xFF26324A), Color(0xFF3F1D4F))[index % 4]
+    val tone by androidx.compose.animation.animateColorAsState(
+        if (current == Slide.NIGHT || current == Slide.SCALE) fallbackTone else dots?.tone ?: fallbackTone,
+        tween(600), label = "tone"
+    )
     Box(
         Modifier.fillMaxSize().background(Base)
             .drawBehind {
+                drawRect(Brush.verticalGradient(listOf(tone, Base)))
                 fun glow(c: Offset, a: Float) = drawCircle(
-                    Brush.radialGradient(listOf(accent.copy(alpha = a), Color.Transparent), c, size.width * 0.8f),
+                    Brush.radialGradient(listOf(tone.copy(alpha = a), Color.Transparent), c, size.width * 0.8f),
                     size.width * 0.8f, c
                 )
                 glow(Offset(size.width * drift, size.height * 0.2f), 0.30f)
@@ -244,21 +260,68 @@ private fun Stories(data: YearRecap, accent: Color, onClose: () -> Unit) {
                             if (nick.isNotBlank()) Big(nick, 20)
                             if (data.hasEnough) Big(data.tasteTitle, 22, accent)
                             else Note("Послушай ещё пару треков, чтобы собрать Итоги ${data.year}")
-                            Note("birfort · Jarvis")
+                            if (data.hasEnough) {
+                                Big("${data.totalMinutes}", 72)
+                                Note("минут музыки")
+                                HalftoneArt(dots, Modifier.fillMaxWidth().weight(1f))
+                            }
+                            Note("BIRFORT / ${data.year}")
                         }
                         Slide.SCALE -> Scale(data, accent)
                         Slide.NIGHT -> Night(data, accent)
                         Slide.ARTISTS -> {
                             Big("Артисты года", 28)
-                            data.artists.forEachIndexed { n, (name, count) ->
-                                Entry(n, name, count, count.toFloat() / data.artists.first().second, accent)
+                            fun cover(name: String) = data.tracks.firstOrNull { it.artist.equals(name, ignoreCase = true) }?.title.orEmpty()
+                            val (first, plays) = data.artists.first()
+                            RecapCard(first, cover(first), first, "$plays раз", Modifier.fillMaxWidth().weight(1.3f))
+                            data.artists.drop(1).chunked(2).forEach { pair ->
+                                Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    pair.forEach { (name, count) ->
+                                        RecapCard(name, cover(name), name, "$count раз", Modifier.weight(1f).fillMaxHeight())
+                                    }
+                                }
                             }
                         }
                         Slide.TRACKS -> {
                             Big("Треки года", 28)
-                            data.tracks.forEachIndexed { n, t ->
-                                Entry(n, "${t.title} — ${t.artist}", t.count, t.count.toFloat() / data.tracks.first().count, accent)
+                            val top = data.tracks.first()
+                            RecapCard(top.artist, top.title, "1 · ${top.title}", "${top.count} раз, ${top.artist}", Modifier.fillMaxWidth().weight(1f))
+                            data.tracks.drop(1).forEachIndexed { n, t ->
+                                Entry(n + 1, "${t.title} — ${t.artist}", t.count, t.count.toFloat() / top.count, accent)
                             }
+                        }
+                        Slide.LIKED -> {
+                            val liked = remember { loadLikedTracks(ctx) }
+                            Big("♥", 96, Color(0xFFFF5A6E))
+                            Big("Мне нравится", 34)
+                            Note("В библиотеке треков: ${liked.size}")
+                            // сначала те, что есть в топе года
+                            val plays = data.tracks.associate { (it.artist + "|" + it.title).lowercase() to it.count }
+                            liked.sortedByDescending { plays[(it.artist + "|" + it.title).lowercase()] ?: 0 }.take(3).forEach { t ->
+                                val n = plays[(t.artist + "|" + t.title).lowercase()]
+                                RecapCard(t.artist, t.title, t.title, if (n != null) "$n раз за год" else t.artist, Modifier.fillMaxWidth().weight(1f))
+                            }
+                        }
+                        Slide.RECORDS -> {
+                            Big("Рекорды", 28)
+                            Big("${data.bestStreak}", 72)
+                            Note("дней подряд — лучшая серия")
+                            Big("${data.activeDays}", 48)
+                            Note("дней с музыкой за год")
+                            DotSpiral(Modifier.fillMaxWidth().weight(1f))
+                        }
+                        Slide.VIBE -> {
+                            Big("Твой ритм и вайб", 28)
+                            Big(data.tasteTitle, 22)
+                            // четыре части суток по 6 часов, начиная с ночи
+                            val parts = listOf("Ночь", "Утро", "День", "Вечер").mapIndexed { n, label ->
+                                label to data.hourly.drop(n * 6).take(6).sum()
+                            }
+                            val top = parts.maxOf { it.second }.coerceAtLeast(1)
+                            parts.forEachIndexed { n, (label, count) ->
+                                Entry(n, label, count, count.toFloat() / top, Color.White)
+                            }
+                            if (data.tracks.isNotEmpty()) Note("Любимое: " + data.tracks.take(3).joinToString { it.title })
                         }
                         Slide.POSTER -> {
                             Poster(data, nick, accent)
@@ -268,6 +331,13 @@ private fun Stories(data: YearRecap, accent: Color, onClose: () -> Unit) {
                                         Toast.makeText(ctx, "Не получилось создать картинку", Toast.LENGTH_SHORT).show()
                                     }
                                 }
+                            }
+                            Action("Скопировать", Color.White.copy(alpha = 0.15f)) {
+                                val text = "Мой ${data.year} в BIRFORT: ${data.totalMinutes} минут музыки\n" +
+                                    posterLines(data).joinToString("\n")
+                                ctx.getSystemService(android.content.ClipboardManager::class.java)
+                                    ?.setPrimaryClip(ClipData.newPlainText("BIRFORT", text))
+                                Toast.makeText(ctx, "Скопировано", Toast.LENGTH_SHORT).show()
                             }
                             Action("Закрыть", Color.White.copy(alpha = 0.15f), onClose)
                         }
@@ -390,7 +460,7 @@ private suspend fun sharePoster(ctx: Context, d: YearRecap, nick: String, accent
     val file = withContext(Dispatchers.IO) {
         val bmp = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
         val canvas = android.graphics.Canvas(bmp)
-        canvas.drawColor(Base.toArgb())
+        canvas.drawColor(0xFF1A0E1C.toInt())
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
         p.shader = RadialGradient(900f, 250f, 900f, (accent and 0x00FFFFFF) or 0x66000000, 0, Shader.TileMode.CLAMP)
         canvas.drawRect(0f, 0f, 1080f, 1920f, p)
@@ -417,7 +487,7 @@ private suspend fun sharePoster(ctx: Context, d: YearRecap, nick: String, accent
         if (nick.isNotBlank()) line(nick, 570f, 64f, white)
         line(d.tasteTitle, 670f, 46f, 0xCCFFFFFF.toInt())
         posterLines(d).forEachIndexed { i, s -> line(s, 850f + i * 130f, 54f, white) }
-        line("Jarvis · birfort", 1640f, 38f, 0x99FFFFFF.toInt())
+        line("BIRFORT ${d.year}", 1640f, 38f, 0x99FFFFFF.toInt())
         val dir = File(ctx.cacheDir, "recap").apply { mkdirs() }
         File(dir, "recap_${d.year}.png").also { f ->
             f.outputStream().use { check(bmp.compress(Bitmap.CompressFormat.PNG, 100, it)) }
