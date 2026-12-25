@@ -598,7 +598,7 @@ private fun DataPage(state: UiState, vm: JarvisViewModel) {
 }
 
 @Composable
-private fun Pill(text: String, color: Color) {
+private fun SettingsPill(text: String, color: Color) {
     Text(
         text, color = color, fontSize = 11.sp, fontWeight = FontWeight.Bold,
         modifier = Modifier.clip(CircleShape).background(color.copy(alpha = 0.14f))
@@ -616,9 +616,9 @@ private fun DiagPage(state: UiState, vm: JarvisViewModel) {
         SectionCard {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 when (row.level) {
-                    "ok" -> Pill("ОК", j.ok)
-                    "warn" -> Pill("Внимание", j.warn)
-                    else -> Pill("Ошибка", j.bad)
+                    "ok" -> SettingsPill("ОК", j.ok)
+                    "warn" -> SettingsPill("Внимание", j.warn)
+                    else -> SettingsPill("Ошибка", j.bad)
                 }
                 Text(row.title, color = j.text, modifier = Modifier.weight(1f))
             }
@@ -642,7 +642,7 @@ private fun AboutPage(state: UiState, vm: JarvisViewModel) {
     Box(Modifier.seasonDrift()) {
         SectionCard {
             Text("Birfort $version", color = j.accent, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-            Pill("Запросов за сессию: ${state.sessionReqs}", j.accent2)
+            SettingsPill("Запросов за сессию: ${state.sessionReqs}", j.accent2)
             Text("Чат, картинки, темы, голос и системный «Динамический остров» (настройки: Настройки → Динамический остров). Текст уходит в облако выбранного ИИ. Команды вроде фонарика и громкости выполняются на телефоне. Фон и агент экрана в этой сборке есть, но работают только с выданными разрешениями и не изображают успех.", color = j.text, fontSize = 14.sp)
         }
     }
