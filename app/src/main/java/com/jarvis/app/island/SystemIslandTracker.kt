@@ -158,6 +158,8 @@ object SystemIslandTracker {
         }
     }
 
+    private fun ctxRef(): android.content.Context? = BirfortMediaListenerService.instance ?: appCtx
+
     /** Кнопки уведомления; если у кнопки нет текста (ColorOS), подставляем имена по порядку. */
     private fun mapActions(n: Notification, limit: Int, fallback: List<String>): List<IslandAction> {
         val list = ArrayList<IslandAction>()
@@ -168,7 +170,11 @@ object SystemIslandTracker {
             if (label.isBlank()) label = fallback.getOrNull(idx) ?: "Действие ${idx + 1}"
             val stop = stopRe.containsMatchIn(label)
             list += IslandAction(label, if (stop) Tone.DANGER else Tone.ACCENT, dismissAfter = false) {
-                IslandUtil.send(a.actionIntent)
+                val r = safeSendPendingIntent(ctxRef(), a.actionIntent, label = label)
+                ctxRef()?.let { c ->
+                    IslandActionLog.add(c, "таймер/запись", a.actionIntent.creatorPackage.orEmpty(), "actionIntent", r)
+                    if (r is ActionResult.Error) IslandActionLog.toast(c, r.message)
+                }
             }
             if (list.size >= limit) break
         }
@@ -231,10 +237,20 @@ object SystemIslandTracker {
         postAlarmCard(label, text, snooze, dismiss)
     }
 
+    private fun alarmSend(pi: android.app.PendingIntent?, label: String) {
+        val c = ctxRef()
+        val r = safeSendPendingIntent(c, pi, label = label)
+        if (c != null) {
+            IslandActionLog.add(c, "будильник", pi?.creatorPackage.orEmpty(), "actionIntent", r)
+            if (r is ActionResult.Error) IslandActionLog.toast(c, r.message)
+        }
+        if (r.ok) IslandBus.remove("alarm")
+    }
+
     private fun postAlarmCard(label: String, text: String, snooze: android.app.PendingIntent?, dismiss: android.app.PendingIntent?) {
         val math = IslandPrefs.s("alarmGuard") == "math"
         val list = ArrayList<IslandAction>()
-        if (snooze != null) list += IslandAction("Отложить", Tone.ACCENT) { IslandUtil.send(snooze) }
+        if (snooze != null) list += IslandAction("Отложить", Tone.ACCENT, dismissAfter = false) { alarmSend(snooze, "Отложить") }
         val item = IslandItem("alarm", Kind.ALARM).apply {
             title = label
             subtitle = text.ifBlank { "Сработал будильник" }
@@ -248,15 +264,14 @@ object SystemIslandTracker {
             item.chips = options.map { v ->
                 IslandAction(v.toString(), Tone.NEUTRAL, dismissAfter = false) {
                     if (v == answer) {
-                        IslandUtil.send(dismiss)
-                        IslandBus.remove("alarm")
+                        alarmSend(dismiss, "Выключить")
                     } else {
                         postAlarmCard(label, text, snooze, dismiss)
                     }
                 }
             }
         } else if (dismiss != null) {
-            list += IslandAction("Выключить", Tone.DANGER) { IslandUtil.send(dismiss) }
+            list += IslandAction("Выключить", Tone.DANGER, dismissAfter = false) { alarmSend(dismiss, "Выключить") }
         }
         item.actions = list
         IslandBus.post(item)

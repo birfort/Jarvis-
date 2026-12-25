@@ -1,10 +1,9 @@
 package com.jarvis.app.ui.dotify
 
+import com.jarvis.app.ui.WeatherLayer
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import com.jarvis.app.JarvisApp
-import com.jarvis.app.ui.SeasonKind
-import com.jarvis.app.ui.SeasonOverlay
 import com.jarvis.app.ui.SeasonPrefs
 import com.jarvis.app.ui.seasonDrift
 import android.widget.Toast
@@ -117,9 +116,6 @@ fun DotifyCustomizationHost(controller: ThemeController, tier: Tier, onDismiss: 
     val family = rememberFontFamily(controller)
     val accent = preset.accent
     SeasonPrefs.init(LocalContext.current.applicationContext as JarvisApp)
-    val canvasMode by controller.canvasBgMode.collectAsState()
-    // свои «Лепестки» Dotify (canvas == 1) и весенняя сакура не накладываются
-    val doublePetals = canvasMode == 1 && SeasonPrefs.effectiveSeason() == SeasonKind.SPRING
 
     val title = when (route) {
         "player" -> "Плеер"
@@ -134,7 +130,7 @@ fun DotifyCustomizationHost(controller: ThemeController, tier: Tier, onDismiss: 
     ) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             LiveGlassBackground(controller = controller, modifier = Modifier.fillMaxSize())
-            if (!doublePetals) SeasonOverlay(Modifier.fillMaxSize(), compact = true)
+            WeatherLayer(false, Modifier.fillMaxSize())
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(
@@ -168,6 +164,7 @@ fun DotifyCustomizationHost(controller: ThemeController, tier: Tier, onDismiss: 
                     Spacer(Modifier.height(24.dp))
                 }
             }
+            WeatherLayer(true, Modifier.fillMaxSize())
         }
     }
     if (legacy) ThemeSettingsSheet(controller = controller, tier = tier, onDismiss = { legacy = false })
@@ -231,7 +228,7 @@ private fun HomeScreen(
     // --- Активно ---
     Label("Активно", family)
     Card {
-        ValueRow("Фон приложения", "Анимация и видео за интерфейсом", if (video != null) "Видео" else CANVAS.getOrElse(canvas) { "" }, family, onLegacy)
+        ValueRow("Фон приложения", "Анимация и видео за интерфейсом", if (video != null) "Видео" else if (canvas == 1) "Нет" else CANVAS.getOrElse(canvas) { "" }, family, onLegacy)
         ValueRow("Фон плеера", "Подложка полноэкранного плеера", BG_LABEL[bg] ?: "", family) { onRoute("player") }
         ValueRow("Обложка", "Вид обложки в плеере", PLAYER_VIEWS.getOrElse(view) { "" }, family) { onRoute("player") }
         ValueRow("Ползунок", "Вид полосы перемотки", seekStyleLabel(seek), family, onSeek)
@@ -289,7 +286,7 @@ private fun HomeScreen(
                 }
             }
         }
-        ValueRow("Эффекты и частицы", "Лепестки · сетка · частицы · видео", CANVAS.getOrElse(canvas) { "" }, family, onLegacy)
+        ValueRow("Эффекты и частицы", "Сетка · частицы · видео", if (canvas == 1) "Нет" else CANVAS.getOrElse(canvas) { "" }, family, onLegacy)
         ValueRow("Шрифты, стекло, живой фон", "Minecraft .ttf, размытие, FPS", "", family, onLegacy)
         Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             PText("Шрифт Minecraft", size = 15.sp, weight = FontWeight.SemiBold, family = family)

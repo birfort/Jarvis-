@@ -1,4 +1,6 @@
 package com.jarvis.app.ui
+import androidx.compose.ui.draw.alpha
+import com.jarvis.app.ui.WeatherLayer
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.material.icons.rounded.ManageSearch
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -322,6 +324,7 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
             LiveGlassBackground(controller = theme, modifier = Modifier.fillMaxSize(), artworkBitmap = nowPlaying.art)
             // кастомный фон профиля на весь экран (пока открыт профиль), с затемнением
             ProfileBackdropLayer(Modifier.fillMaxSize())
+            WeatherLayer(false, Modifier.fillMaxSize())
             Scaffold(
                 modifier = Modifier.fillMaxSize().imePadding(),
                 containerColor = Color.Transparent,
@@ -347,7 +350,7 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
                     }
                 }
             ) { padding ->
-                val islandVisible = state.listening || (nowPlaying.title.isNotBlank() &&
+                val islandVisible = state.listening || (com.jarvis.app.ui.SeasonPrefs.topPill && nowPlaying.title.isNotBlank() &&
                     (nowPlaying.isPlaying || nowPlaying.nextTrackHint.isNotBlank() || nowPlaying.positionMs > 0L))
                 val islandReserve by animateDpAsState(
                     targetValue = if (islandVisible) 48.dp else 0.dp,
@@ -389,7 +392,7 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
                 }
             }
 
-            DynamicIslandMusicOverlay(
+            if (state.listening || com.jarvis.app.ui.SeasonPrefs.topPill) DynamicIslandMusicOverlay(
                 state = nowPlaying,
                 accentColor = accent,
                 isJarvisListening = state.listening,
@@ -439,6 +442,9 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
                     modifier = Modifier.fillMaxSize().zIndex(10f)
                 )
             }
+
+            // ближний слой: поверх вкладок, мини-плеера и плеера, касания не перехватывает
+            WeatherLayer(true, Modifier.fillMaxSize().zIndex(40f).alpha(if (showNowPlaying) 0.55f else 1f))
         }
     }
 }
@@ -529,9 +535,9 @@ private fun MusicCatalogHub(
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             holder.SaveableStateProvider(section) {
                 when (section) {
-                    0 -> MusicSearchScreen(modifier = Modifier.fillMaxSize(), overlayBottomBars = true)
-                    1 -> LibraryScreen(modifier = Modifier.fillMaxSize(), overlayBottomBars = true)
-                    else -> HistoryScreen(modifier = Modifier.fillMaxSize(), overlayBottomBars = true)
+                    0 -> MusicSearchScreen(modifier = Modifier.fillMaxSize(), overlayBottomBars = false)
+                    1 -> LibraryScreen(modifier = Modifier.fillMaxSize(), overlayBottomBars = false)
+                    else -> HistoryScreen(modifier = Modifier.fillMaxSize(), overlayBottomBars = false)
                 }
             }
         }
@@ -759,29 +765,28 @@ private fun CoreSwitcher(tab: Tab, theme: ThemeController, onPick: (Tab) -> Unit
     val items = listOf("Орб" to Tab.HOME, "Задачи" to Tab.TASKS, "Система" to Tab.SYSTEM, "Настройки" to Tab.SETTINGS)
     val preset by theme.currentPreset.collectAsState()
     val accent = preset.accent
+    val track = RoundedCornerShape(50)
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .obsidian(track)
+            .padding(3.dp)
     ) {
         items.forEach { (label, t) ->
             val sel = tab == t
+            val fill by androidx.compose.animation.animateColorAsState(if (sel) accent else accent.copy(alpha = 0f), tween(220), label = "segFill")
+            val ink by androidx.compose.animation.animateColorAsState(if (sel) Color(0xFF04140D) else Color.White.copy(alpha = 0.75f), tween(220), label = "segInk")
             Box(
                 Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(if (sel) accent else Color.White.copy(alpha = 0.08f))
-                    .border(1.dp, if (sel) accent else Color.White.copy(alpha = 0.12f), RoundedCornerShape(50))
+                    .weight(if (t == Tab.SETTINGS) 1.3f else 1f)
+                    .clip(track)
+                    .background(fill)
                     .clickable { onPick(t) }
-                    .padding(horizontal = 14.dp, vertical = 7.dp)
+                    .padding(vertical = 7.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Text(
-                    label,
-                    color = if (sel) Color(0xFF04140D) else Color.White.copy(alpha = 0.80f),
-                    fontSize = 13.sp,
-                    fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = 1
-                )
+                Text(label, color = ink, fontSize = 13.sp, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, softWrap = false)
             }
         }
     }
@@ -825,7 +830,7 @@ private fun HomeScreen(state: UiState, vm: JarvisViewModel, modifier: Modifier, 
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("Что нового", color = accent, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "10.7.0: встроенный Media3-плеер, новый профиль и редактор профиля, плавный текст песен с неоновым свечением, ноты на проигрышах и расширенные настройки текста.",
+                                "11.0.0: погода на всех экранах с физикой наклона, стиль Obsidian Glass, новые «Итоги 2026».",
                                 color = Color.White.copy(alpha = 0.85f),
                                 fontSize = 12.sp
                             )
@@ -848,6 +853,13 @@ private fun HomeScreen(state: UiState, vm: JarvisViewModel, modifier: Modifier, 
                 }
                 Text("BIRFORT", color = accent, fontSize = 13.sp, letterSpacing = 6.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
                 Text(state.statusLine, color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
+                val orbBase = J()
+                androidx.compose.runtime.CompositionLocalProvider(
+                    com.jarvis.app.ui.theme.LocalJColors provides orbBase.copy(
+                        accent = accent,
+                        accent2 = androidx.compose.ui.graphics.lerp(accent, Color(0xFF5CC8FF), 0.6f)
+                    )
+                ) {
                 JarvisOrbHost(
                     mode = if (state.listening) OrbMode.LISTEN else state.orb,
                     level = state.level,
@@ -859,17 +871,19 @@ private fun HomeScreen(state: UiState, vm: JarvisViewModel, modifier: Modifier, 
                     onClick = vm::toggleMic,
                     modifier = Modifier.align(Alignment.CenterHorizontally).padding(vertical = if (compact) 2.dp else 6.dp)
                 )
+                }
                 if (state.partial.isNotBlank()) Text(state.partial, color = accent, modifier = Modifier.align(Alignment.CenterHorizontally))
                 if (state.agentLine.isNotBlank() && state.subtitles) {
                     Text(state.agentLine, color = preset.secondary, fontSize = 13.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
                 }
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val chipScroll = rememberScrollState()
+                Row(Modifier.edgeFade(chipScroll).horizontalScroll(chipScroll), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     GlassQuickChip(stringResource(R.string.chip_flash), accent, vm::toggleTorch)
                     GlassQuickChip(stringResource(R.string.chip_silence), accent) { vm.runScenario("тишина") }
                     GlassQuickChip(stringResource(R.string.chip_night), accent) { vm.runScenario("ночь") }
                     GlassQuickChip(stringResource(R.string.chip_note), accent) { vm.selectTab(Tab.NOTES) }
                 }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(10.dp))
                 val bgShape = RoundedCornerShape(18.dp)
                 Box(
                     Modifier
@@ -913,7 +927,7 @@ private fun HomeScreen(state: UiState, vm: JarvisViewModel, modifier: Modifier, 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 6.dp)
+                .padding(top = 10.dp, bottom = 8.dp)
                 .clip(RoundedCornerShape(26.dp))
                 .background(Color(0xFF0B0E12).copy(alpha = 0.84f))
                 .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(26.dp))
@@ -925,7 +939,13 @@ private fun HomeScreen(state: UiState, vm: JarvisViewModel, modifier: Modifier, 
                 onValueChange = vm::setInput,
                 modifier = Modifier.weight(1f),
                 placeholder = { Text(stringResource(R.string.input_hint), color = Color.White.copy(alpha = 0.45f)) },
-                colors = fieldColors(),
+                colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Color.Transparent,
+                    unfocusedBorderColor = Color.Transparent,
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White,
+                    cursorColor = accent
+                ),
                 singleLine = true
             )
             IconButton(onClick = vm::toggleMic) {

@@ -1,5 +1,6 @@
 package com.jarvis.app.ui.dotify
 
+import androidx.compose.ui.graphics.Brush
 import android.app.SearchManager
 import android.content.ComponentName
 import android.content.Context
@@ -820,12 +821,12 @@ fun DynamicIslandMusicOverlay(
     Surface(
         modifier = modifier.padding(top = 6.dp),
         shape = pillShape,
-        color = Color(0xFF0B0D12).copy(alpha = 0.92f),
-        tonalElevation = 6.dp
+        color = Color(0xFF111519).copy(alpha = 0.84f),
+        tonalElevation = 0.dp
     ) {
         Row(
             modifier = Modifier
-                .border(1.dp, accentColor.copy(alpha = 0.45f), pillShape)
+                .border(1.dp, Brush.verticalGradient(listOf(accentColor.copy(alpha = 0.40f), Color.White.copy(alpha = 0.03f))), pillShape)
                 .padding(horizontal = 14.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)

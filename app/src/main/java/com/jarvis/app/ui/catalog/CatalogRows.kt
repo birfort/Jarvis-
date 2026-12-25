@@ -1,5 +1,6 @@
 package com.jarvis.app.ui.catalog
 
+import com.jarvis.app.ui.obsidian
 import androidx.compose.runtime.Immutable
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -153,7 +154,7 @@ fun GlassSearchField(
     val j = J()
     val shape = RoundedCornerShape(50)
     Row(
-        modifier.height(52.dp).glass(shape, dark = true, tint = j.accent.al(0.05f), strength = 0.45f).padding(start = 16.dp, end = 8.dp),
+        modifier.height(52.dp).obsidian(shape).padding(start = 16.dp, end = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(Icons.Rounded.Search, null, tint = j.text.al(0.9f), modifier = Modifier.size(24.dp))

@@ -299,6 +299,7 @@ fun IslandSettingsPage(state: UiState, vm: JarvisViewModel, modifier: Modifier =
                 item(key = "panel", contentType = "panel") { IslandPanel(state.aliases, vm, showSettingsButton = false) }
                 item(key = "weather", contentType = "weather") { IslandWeatherCard() }
                 item(key = "glowPermission", contentType = "permission") { GlowPermissionCard() }
+                item(key = "islandStatus", contentType = "status") { IslandStatusCard() }
             }
             if (shown.isEmpty()) item(key = "empty", contentType = "empty") { Text("Ничего не найдено", color = j.muted) }
 
@@ -343,7 +344,6 @@ fun IslandSettingsPage(state: UiState, vm: JarvisViewModel, modifier: Modifier =
                 }
             }
         }
-        SeasonOverlay(Modifier.matchParentSize(), compact = true)
     }
 }
 
@@ -372,11 +372,10 @@ private fun IslandWeatherCard() {
     SectionCard {
         SettingSwitch("Погода в острове", "", SeasonPrefs.island, SeasonPrefs::setIslandEnabled)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("auto" to "Авто", "off" to "Выкл", "winter" to "Снег", "spring" to "Сакура", "summer" to "Светлячки", "autumn" to "Дождик")
+            listOf("auto" to "Авто", "off" to "Выкл", "winter" to "Снег", "spring" to "Сакура", "rain" to "Дождь", "autumn" to "Осень")
                 .forEach { (id, label) -> Chip(label, SeasonPrefs.mode == id) { SeasonPrefs.setSeasonMode(id) } }
         }
         Text("Режим общий для всего приложения.", color = j.muted, fontSize = 12.sp)
-        Text("Для самого всплывающего окна капсулы — работает после подключения SeasonOverlay в IslandView.", color = j.warn, fontSize = 12.sp)
     }
 }
 
@@ -689,6 +688,46 @@ private fun QuickTilesCard(ver: Int) {
     }
 }
 
+
+@Composable
+private fun IslandStatusCard() {
+    val ctx = LocalContext.current
+    val j = J()
+    var tick by remember { mutableStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { tick++ }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { tick++ }
+    fun has(p: String) = ctx.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
+    val listener = remember(tick) {
+        android.provider.Settings.Secure.getString(ctx.contentResolver, "enabled_notification_listeners")
+            .orEmpty().contains(ctx.packageName + "/")
+    }
+    val overlay = remember(tick) { android.provider.Settings.canDrawOverlays(ctx) }
+    val answer = remember(tick) { has(Manifest.permission.ANSWER_PHONE_CALLS) }
+    val phone = remember(tick) { has(Manifest.permission.READ_PHONE_STATE) }
+    val log = remember(tick) { com.jarvis.app.island.IslandActionLog.read(ctx) }
+    fun mark(ok: Boolean) = if (ok) "✅ " else "❌ "
+    SectionCard {
+        Text("Статус острова", color = j.accent)
+        Text(mark(listener) + "Доступ к уведомлениям", color = j.muted, fontSize = 13.sp)
+        Text(mark(overlay) + "Поверх других окон", color = j.muted, fontSize = 13.sp)
+        Text(mark(answer) + "Ответ на вызовы", color = j.muted, fontSize = 13.sp)
+        Text(mark(phone) + "Состояние телефона", color = j.muted, fontSize = 13.sp)
+        if (!answer || !phone) {
+            JButton(onClick = {
+                launcher.launch(arrayOf(Manifest.permission.ANSWER_PHONE_CALLS, Manifest.permission.READ_PHONE_STATE))
+            }, colors = neonButton()) { Text("Разрешить вызовы") }
+        }
+        JButton(onClick = {
+            ctx.startActivity(android.content.Intent(
+                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                android.net.Uri.parse("package:" + ctx.packageName)
+            ))
+        }, colors = neonButton()) { Text("Настройки приложения") }
+        Text("Последние действия острова", color = j.accent)
+        if (log.isEmpty()) Text("Пока пусто", color = j.muted, fontSize = 12.sp)
+        log.forEach { Text(it, color = j.muted, fontSize = 11.sp) }
+    }
+}
 
 /** v7.0: без READ_PHONE_STATE рамка видит звонки только по аудио-режиму и уведомлениям. */
 @Composable

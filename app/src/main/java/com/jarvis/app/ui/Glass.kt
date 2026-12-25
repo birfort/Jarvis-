@@ -112,7 +112,7 @@ fun GlassCard(content: @Composable () -> Unit) {
     val surface = surfaceId()
     val shape = RoundedCornerShape(if (surface == "neon") 14.dp else 24.dp)
     val mod = when (surface) {
-        "glass" -> Modifier.glass(shape, j.dark, j.accent.copy(alpha = 0.04f))
+        "glass" -> if (j.dark) Modifier.obsidian(shape) else Modifier.glass(shape, j.dark, j.accent.copy(alpha = 0.04f))
         "neon" -> Modifier.clip(shape).background(j.bg.copy(alpha = 0.35f)).border(1.dp, j.accent.copy(alpha = 0.75f), shape)
         else -> Modifier.clip(shape).background(j.card)
     }

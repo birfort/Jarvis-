@@ -1,5 +1,6 @@
 package com.jarvis.app.ui.dotify
 
+import com.jarvis.app.ui.WeatherLayer
 import com.jarvis.app.island.Feature
 import com.jarvis.app.ui.TierGate
 import android.content.Context
@@ -37,6 +38,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -347,6 +349,7 @@ fun DotifyNowPlayingSheet(
                 translationX = -parallax.tiltX.floatValue * 14.dp.toPx()
                 translationY = -parallax.tiltY.floatValue * 8.dp.toPx()
             })
+            WeatherLayer(false, Modifier.fillMaxSize(), strength = if (page == 1) 0.6f else 1f)
             // на странице текста затемняем фон: яркие лепестки не должны перекрывать белые буквы
             if (page == 1) {
                 Box(Modifier.fillMaxSize().background(Color(0xFF080A0F).copy(alpha = 0.48f)))
@@ -1561,7 +1564,7 @@ private fun TrackListSheet(
         containerColor = Color(0xEA0B1210),
         contentColor = Color.White
     ) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
             // 3-вкладочный переключатель: Очередь | Библиотека | История
             Row(
                 Modifier

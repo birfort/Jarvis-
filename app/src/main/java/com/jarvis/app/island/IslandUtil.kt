@@ -1,11 +1,9 @@
 package com.jarvis.app.island
 
-import android.app.ActivityOptions
 import android.app.PendingIntent
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.drawable.Icon
-import android.os.Build
 import androidx.core.graphics.drawable.toBitmap
 
 object IslandUtil {
@@ -24,28 +22,10 @@ object IslandUtil {
         null
     }
 
-    fun send(pi: PendingIntent?): Boolean = try {
-        pi?.send()
-        pi != null
-    } catch (_: Exception) {
-        false
-    }
+    fun send(pi: PendingIntent?): Boolean = safeSendPendingIntent(null, pi, label = "Действие").ok
 
     /** Отправка PendingIntent с разрешением запуска из фона (Android 14+ / ColorOS). */
-    fun sendBal(ctx: Context, pi: PendingIntent?): Boolean {
-        if (pi == null) return false
-        return try {
-            val opts = ActivityOptions.makeBasic().apply {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
-                }
-            }.toBundle()
-            pi.send(ctx, 0, null, null, null, null, opts)
-            true
-        } catch (_: Exception) {
-            false
-        }
-    }
+    fun sendBal(ctx: Context, pi: PendingIntent?): Boolean = safeSendPendingIntent(ctx, pi, label = "Открыть").ok
 
     fun appLabel(ctx: Context, pkg: String): String = try {
         val pm = ctx.packageManager

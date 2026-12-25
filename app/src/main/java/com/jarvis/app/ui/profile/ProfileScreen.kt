@@ -390,7 +390,7 @@ fun ProfileScreen(
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
     drawBackground: Boolean = true,
-    contentPadding: PaddingValues = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 32.dp),
+    contentPadding: PaddingValues = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 56.dp),
     progressExtra: @Composable () -> Unit = {}
 ) {
     Box(modifier.fillMaxSize()) {
@@ -808,13 +808,13 @@ private fun StatsCard(state: ProfileState) {
                     Text("${state.xp} / ${state.xpToNext} XP", color = Muted, fontSize = 12.sp)
                 }
                 Spacer(Modifier.height(8.dp))
-                Box(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.10f))) {
+                Box(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.08f))) {
                     Box(
                         Modifier
                             .fillMaxHeight()
                             .fillMaxWidth(frac)
                             .clip(RoundedCornerShape(50))
-                            .background(Brush.horizontalGradient(listOf(accent.copy(alpha = 0.6f), accent)))
+                            .background(Brush.horizontalGradient(listOf(accent.copy(alpha = 0.45f), accent, androidx.compose.ui.graphics.lerp(accent, Color.White, 0.35f))))
                     )
                 }
             }

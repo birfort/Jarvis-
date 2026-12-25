@@ -14,8 +14,8 @@ android {
         applicationId = "com.jarvis.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1090
-        versionName = "10.9.0"
+        versionCode = 1100
+        versionName = "11.0.0"
     }
 
     signingConfigs {

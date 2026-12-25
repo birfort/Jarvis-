@@ -21,10 +21,9 @@ internal val ProfileHairline = Color.White.copy(alpha = 0.08f)
  */
 internal fun Modifier.glassPanel(accent: Color, shape: Shape): Modifier = this
     .clip(shape)
-    .background(Color(0xFF0E0C14).copy(alpha = 0.58f))
-    .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.10f), Color.White.copy(alpha = 0.03f))))
+    .background(Color(0xFF111519).copy(alpha = 0.84f))
     .border(
         1.dp,
-        Brush.linearGradient(listOf(accent.copy(alpha = 0.60f), Color.White.copy(alpha = 0.10f), accent.copy(alpha = 0.30f))),
+        Brush.verticalGradient(listOf(accent.copy(alpha = 0.40f), Color.White.copy(alpha = 0.03f))),
         shape
     )

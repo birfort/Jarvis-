@@ -63,7 +63,7 @@ data class UpdateState(
  */
 object GithubUpdater {
     const val GITHUB_REPO = "birfort/Jarvis-"
-    const val APP_VERSION = "10.7.0"
+    const val APP_VERSION = "11.0.0"
 
     private const val PREFS = "jarvis_updater"
     private const val K_REPO = "repo"
@@ -248,7 +248,7 @@ object GithubUpdater {
         val cur = _s.value
         val info = cur.info ?: return
         if (cur.phase == "downloading" || cur.phase == "checking") return
-        if (cur.phase == "ready" && apkFile(app).exists()) {
+        if (cur.phase == "ready" && apkFile(app).exists() && (info.apkSize <= 0L || apkFile(app).length() == info.apkSize)) {
             install(app)
             return
         }

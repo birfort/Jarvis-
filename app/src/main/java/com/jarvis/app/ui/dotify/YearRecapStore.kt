@@ -39,7 +39,11 @@ data class YearRecap(
     val newArtists: List<String>? = null,
     val peakDay: String? = null,
     val peakPlays: Int = 0,
-    val source: String? = null
+    val source: String? = null,
+    /** true — минуты посчитаны оценкой, показывать только со знаком «≈». */
+    val minutesApprox: Boolean = false,
+    val albumTracks: Int = 0,
+    val artistTrack: String? = null
 ) {
     val hasEnough: Boolean get() = totalPlays >= 3 || artists.isNotEmpty()
 }
@@ -336,13 +340,28 @@ object YearRecapStore {
         }
         val peak = top("days")?.takeIf { it.second > 1 }
 
+        // меньше 1,5 мин на прослушивание: измеренное время неполное (старые счётчики без длительности)
+        val approx = base.totalPlays > 0 && base.totalMinutes < base.totalPlays * 3 / 2
+        val avgMs = rows.map { it.durationMs }.filter { it > 0L }.average()
+            .let { if (it.isNaN()) 180_000.0 else it.coerceIn(135_000.0, 210_000.0) }
+        val topArtist = base.artists.firstOrNull()?.first
+        val artistTrack = yearTracks?.let { j ->
+            j.keys().asSequence().mapNotNull { j.optJSONObject(it) }
+                .filter { it.optString("artist").equals(topArtist, ignoreCase = true) }
+                .maxByOrNull { it.optInt("count") }?.optString("title")
+        }
+
         base.copy(
+            totalMinutes = if (approx) (base.totalPlays * avgMs / 60_000.0).toInt() else base.totalMinutes,
+            minutesApprox = approx,
+            albumTracks = best?.size ?: 0,
+            artistTrack = artistTrack,
             album = best?.first()?.first,
             albumPlays = best?.sumOf { it.second } ?: 0,
             albumTrack = best?.maxByOrNull { it.second }?.third,
             newArtists = fresh,
             peakDay = peak?.first,
-            peakPlays = peak?.second ?: 0,
+            peakPlays = (peak?.second ?: 0).coerceAtMost(base.totalPlays),
             source = top("sources")?.first
         )
     }

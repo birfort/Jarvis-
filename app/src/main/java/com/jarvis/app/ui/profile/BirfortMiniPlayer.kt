@@ -1,5 +1,6 @@
 package com.jarvis.app.ui.profile
 
+import com.jarvis.app.ui.seasonDrift
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
@@ -162,14 +163,23 @@ private fun MiniBody(
     )
     val onAccent = if (accent.luminance() > 0.5f) Color(0xFF121015) else Color.White
 
+    // средний цвет обложки; hardware-битмап может не читаться, тогда берём акцент
+    val tint = remember(state.art, accent) {
+        state.art?.let { art ->
+            runCatching { Color(android.graphics.Bitmap.createScaledBitmap(art, 1, 1, true).getPixel(0, 0)).copy(alpha = 1f) }.getOrNull()
+        } ?: accent
+    }
+    val glow = androidx.compose.ui.graphics.lerp(tint, accent, 0.6f)
+
     Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
         Box(
             Modifier
                 .fillMaxWidth()
                 .height(64.dp)
+                .seasonDrift(cornerRadiusDp = 22.dp, driftHeightDp = 7.dp)
                 .clip(shape)
                 .background(Brush.verticalGradient(listOf(Color(0xFF2A2630).copy(alpha = 0.80f), Color(0xFF16131A).copy(alpha = 0.92f))))
-                .background(accent.copy(alpha = 0.05f))
+                .background(Brush.horizontalGradient(listOf(tint.copy(alpha = 0.14f), tint.copy(alpha = 0.04f))))
                 .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.05f))), shape)
                 .pointerInput(Unit) {
                     var total = 0f
@@ -232,10 +242,14 @@ private fun MiniBody(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .height(3.dp)
-                    .background(Color.White.copy(alpha = 0.08f))
+                    .padding(start = 22.dp, end = 22.dp, bottom = 3.dp)
+                    .height(4.dp)
             ) {
-                Box(Modifier.fillMaxHeight().fillMaxWidth(frac).background(accent))
+                val bar = Modifier.align(Alignment.CenterStart).fillMaxWidth().clip(RoundedCornerShape(50))
+                Box(bar.height(2.dp).background(Color.White.copy(alpha = 0.10f)))
+                val done = Modifier.align(Alignment.CenterStart).fillMaxWidth(frac).clip(RoundedCornerShape(50))
+                Box(done.height(4.dp).background(glow.copy(alpha = 0.25f)))
+                Box(done.height(2.dp).background(glow))
             }
         }
     }

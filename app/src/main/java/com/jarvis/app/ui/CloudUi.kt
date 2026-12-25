@@ -246,7 +246,8 @@ fun CloudScreen(
                     Box(
                         Modifier
                             .clip(RoundedCornerShape(50))
-                            .background(if (sel) Color(0xFFEFFBF5) else Color.White.copy(alpha = 0.07f))
+                            .background(if (sel) j.accent.copy(alpha = 0.18f) else Color(0xFF111519).copy(alpha = 0.82f))
+                                    .border(1.dp, if (sel) j.accent.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.08f), RoundedCornerShape(50))
                             .clickable { marketTab = t }
                             .padding(horizontal = 18.dp, vertical = 10.dp)
                     ) {
@@ -272,7 +273,7 @@ fun CloudScreen(
                                 .clickable { category = label }
                                 .padding(horizontal = 14.dp, vertical = 9.dp)
                         ) {
-                            Text(label, color = if (sel) Color(0xFF04140D) else Color.White.copy(alpha = 0.75f), fontSize = 13.sp, maxLines = 1)
+                            Text(label, color = if (sel) j.accent else Color.White.copy(alpha = 0.75f), fontSize = 13.sp, maxLines = 1)
                         }
                     }
                 }

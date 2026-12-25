@@ -693,7 +693,7 @@ class IslandView(ctx: Context, private val host: IslandHost) : View(ctx) {
             when (season) {
                 SeasonKind.WINTER -> wy[i] += dt * (0.07f + 0.06f * v)
                 SeasonKind.SPRING -> { wy[i] += dt * (0.09f + 0.07f * v); wx[i] += dt * 0.04f }
-                SeasonKind.AUTUMN -> { wy[i] += dt * (0.55f + 0.3f * v); wx[i] -= dt * 0.08f }
+                SeasonKind.AUTUMN, SeasonKind.RAIN -> { wy[i] += dt * (0.55f + 0.3f * v); wx[i] -= dt * 0.08f }
                 else -> { wx[i] += dt * 0.02f * sway; wy[i] += dt * 0.015f * sin(t + i * 2f) }
             }
             wx[i] = (wx[i] + 1f) % 1f
@@ -717,7 +717,7 @@ class IslandView(ctx: Context, private val host: IslandHost) : View(ctx) {
                     c.drawOval(petal, p)
                     c.restoreToCount(s)
                 }
-                SeasonKind.AUTUMN -> {
+                SeasonKind.AUTUMN, SeasonKind.RAIN -> {
                     p.color = 0x668FC8FF
                     p.strokeWidth = dp(0.9f)
                     c.drawLine(x, y, x - dp(2f), y + dp(7f + 3f * v), p)
@@ -2495,7 +2495,8 @@ class IslandView(ctx: Context, private val host: IslandHost) : View(ctx) {
     /** Тап: мгновенно раскрывает/сворачивает; второй тап за 320 мс отменяет это и запускает действие двойного тапа. */
     private fun tapOrDouble(it: IslandItem, x: Float, y: Float) {
         val now = SystemClock.uptimeMillis()
-        if (dblAction != "none" && lastTapToggled && now - lastTapAt < 320L) {
+        val onButton = (0 until hitN).any { i -> hits[i].action != null && inside(x, y, hits[i].l, hits[i].t, hits[i].r, hits[i].b) }
+        if (!onButton && dblAction != "none" && lastTapToggled && now - lastTapAt < 320L) {
             lastTapAt = 0L
             lastTapToggled = false
             if (dblAction == "expand") {

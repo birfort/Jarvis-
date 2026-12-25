@@ -1,5 +1,8 @@
 package com.jarvis.app.ui.dotify
 
+import com.jarvis.app.ui.SeasonSettingsControls
+import com.jarvis.app.ui.SeasonKind
+import com.jarvis.app.ui.SeasonPrefs
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -672,19 +675,6 @@ private fun LoopingVideoLayer(uri: String, onError: () -> Unit, modifier: Modifi
     )
 }
 
-private data class Petal(
-    val x0: Float,
-    val phase: Float,
-    val size: Float,
-    val speed: Int,
-    val amp: Float,
-    val swayK: Int,
-    val rot0: Float,
-    val rotSpeed: Int,
-    val alpha: Float,
-    val tint: Int
-)
-
 private data class Particle(
     val x0: Float,
     val y0: Float,
@@ -695,10 +685,6 @@ private data class Particle(
     val radius: Float
 )
 
-private val PetalColors = listOf(
-    Color(0xFFFFB3C7), Color(0xFFFF8FB1), Color(0xFFFFC9D9), Color(0xFFF77FA6)
-)
-
 @Composable
 private fun AnimatedCanvasLayer(
     mode: Int,
@@ -707,7 +693,8 @@ private fun AnimatedCanvasLayer(
     secondary: Color,
     modifier: Modifier = Modifier
 ) {
-    if (mode == 0) return
+    // режим 1 (бывшие лепестки) не рисуется; точки не накладываются на погоду
+    if (mode <= 1 || (mode == 3 && SeasonPrefs.effectiveSeason() != SeasonKind.OFF)) return
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var isActive by remember { mutableStateOf(true) }
@@ -735,23 +722,6 @@ private fun AnimatedCanvasLayer(
         0.25f
     }
 
-    val petals = remember {
-        val r = Random(7)
-        List(30) {
-            Petal(
-                x0 = r.nextFloat(),
-                phase = r.nextFloat(),
-                size = 9f + r.nextFloat() * 16f,
-                speed = 1 + r.nextInt(3),
-                amp = 0.02f + r.nextFloat() * 0.055f,
-                swayK = 1 + r.nextInt(3),
-                rot0 = r.nextFloat() * 360f,
-                rotSpeed = 1 + r.nextInt(3),
-                alpha = 0.55f + r.nextFloat() * 0.38f,
-                tint = r.nextInt(PetalColors.size)
-            )
-        }
-    }
     val particles = remember {
         val r = Random(21)
         List(32) {
@@ -774,33 +744,6 @@ private fun AnimatedCanvasLayer(
         val w = size.width
         val h = size.height
         when (mode) {
-            1 -> {
-                val count = if (ecoMode) 16 else petals.size
-                for (i in 0 until count) {
-                    val p = petals[i]
-                    val prog = (p.phase + t * p.speed) % 1f
-                    val y = -0.1f * h + prog * 1.2f * h
-                    val x = (p.x0 + sin(TAU * (t * p.swayK + p.phase)) * p.amp) * w
-                    val sz = p.size.dp.toPx()
-                    val rot = p.rot0 + t * 360f * p.rotSpeed
-                    val col = PetalColors[p.tint].copy(alpha = p.alpha * 0.22f)
-                    rotate(degrees = rot, pivot = Offset(x, y)) {
-                        drawOval(
-                            color = col,
-                            topLeft = Offset(x - sz / 2f, y - sz * 0.3f),
-                            size = Size(sz, sz * 0.6f)
-                        )
-                        if (!ecoMode) {
-                            drawOval(
-                                color = Color.White.copy(alpha = 0.18f * p.alpha),
-                                topLeft = Offset(x - sz * 0.35f, y - sz * 0.18f),
-                                size = Size(sz * 0.5f, sz * 0.22f)
-                            )
-                        }
-                    }
-                }
-            }
-
             2 -> {
                 val horizon = h * 0.52f
                 drawCircle(
@@ -895,8 +838,8 @@ fun GlassCard(
         modifier = modifier
             .clip(shape)
             .then(if (effectiveBlur > 0.dp) Modifier.blur(effectiveBlur) else Modifier)
-            .background(preset.glassBg.copy(alpha = glassAlpha))
-            .border(1.dp, preset.glassBorder.copy(alpha = borderAlpha), shape),
+            .background(androidx.compose.ui.graphics.lerp(preset.glassBg, Color(0xFF111519), 0.7f).copy(alpha = glassAlpha))
+            .border(1.dp, Brush.verticalGradient(listOf(preset.glassBorder.copy(alpha = borderAlpha), preset.glassBorder.copy(alpha = borderAlpha * 0.25f))), shape),
         content = content
     )
 }
@@ -1304,7 +1247,6 @@ fun ThemeSettingsSheet(
                     Spacer(Modifier.height(8.dp))
                     val labels = listOf(
                         Triple(0, "Нет", Tier.FREE),
-                        Triple(1, "Лепестки", Tier.FREE),
                         Triple(2, "Сетка", Tier.CORE),
                         Triple(3, "Частицы", Tier.APEX)
                     )
@@ -1347,6 +1289,8 @@ fun ThemeSettingsSheet(
                 }
             }
 
+            SectionTitle("Атмосфера и погода")
+            SeasonSettingsControls()
             Spacer(Modifier.height(24.dp))
         }
     }

@@ -1,5 +1,6 @@
 package com.jarvis.app.ui.catalog
 
+import com.jarvis.app.ui.obsidian
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -182,7 +183,7 @@ fun SourceCapsule(sources: List<MusicSource>, onClick: () -> Unit, modifier: Mod
         modifier
             .animateContentSize()
             .height(52.dp)
-            .glass(shape, dark = true, tint = j.accent.al(0.06f), strength = 0.45f)
+            .obsidian(shape)
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp)
             .semantics { contentDescription = "Источники: " + sources.joinToString { it.shortLabel() } },

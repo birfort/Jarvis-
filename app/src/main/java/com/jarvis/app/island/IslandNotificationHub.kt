@@ -8,6 +8,8 @@ import android.media.AudioManager
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.service.notification.StatusBarNotification
 import android.telecom.TelecomManager
@@ -29,9 +31,11 @@ object IslandNotificationHub {
 
     fun isMessenger(pkg: String): Boolean = pkg in messengers
 
-    private val answerWords = Regex("(?i)отв|прин|answer|accept")
-    private val declineWords = Regex("(?i)сброс|откл|declin|reject|dismiss")
-    private val hangUpWords = Regex("(?i)заверш|end|hang|отбой|положить")
+    // Отказ проверяется раньше приёма; английские слова только целиком («end» не ловит «send»).
+    private val answerWords = Regex("(?iu)ответить|принять|відповісти|прийняти|аудио|аудіо|видео|відео|\\b(answer|accept|pick up|video|audio)\\b")
+    private val videoWords = Regex("(?iu)видео|відео|video")
+    private val declineWords = Regex("(?iu)отклонить|сбросить|відхилити|\\b(decline|reject|cancel|dismiss)\\b")
+    private val hangUpWords = Regex("(?iu)заверш|отбой|положить|\\b(hang ?up|end)\\b")
 
     @Volatile private var callKey: String? = null
     private val lock = Any() // защищает seen, groups, groupAt, prunedAt
@@ -77,7 +81,6 @@ object IslandNotificationHub {
             when {
                 isIncomingCall(n, callType) -> showCall(ctx, sbn)
                 isActiveCall(n, callType) -> showActiveCall(ctx, sbn)
-                sbn.key == callKey -> clearCall()
             }
             return
         }
@@ -87,7 +90,12 @@ object IslandNotificationHub {
 
     fun onRemoved(sbn: StatusBarNotification) {
         CallWatcher.notifRemoved(sbn.key)
-        if (sbn.key == callKey) clearCall()
+        if (sbn.key == callKey) {
+            clearCall()
+            // если у приложения осталось другое уведомление звонка — показываем его
+            val other = fresh(sbn.key, sbn.packageName)
+            if (other != null && other.key != sbn.key) BirfortMediaListenerService.instance?.let { onPosted(it, other, true) }
+        }
         chipJobs.remove("msg:" + sbn.key)?.cancel()
         synchronized(lock) {
             groups.remove(sbn.key)
@@ -103,34 +111,51 @@ object IslandNotificationHub {
     private fun isMedia(n: Notification): Boolean =
         n.category == Notification.CATEGORY_TRANSPORT || n.extras?.containsKey(Notification.EXTRA_MEDIA_SESSION) == true
 
-    private class CallIntents(val answer: PendingIntent?, val decline: PendingIntent?, val hangUp: PendingIntent?)
+    private class CallIntents(
+        val answer: PendingIntent?, val decline: PendingIntent?, val hangUp: PendingIntent?,
+        val answerSrc: String, val declineSrc: String, val hangUpSrc: String
+    )
 
     @Suppress("DEPRECATION")
     private fun extraIntent(n: Notification, key: String): PendingIntent? = try {
-        n.extras?.getParcelable<PendingIntent>(key)
+        if (Build.VERSION.SDK_INT >= 33) n.extras?.getParcelable(key, PendingIntent::class.java)
+        else n.extras?.getParcelable<PendingIntent>(key)
     } catch (_: Exception) {
         null
     }
 
-    /** Кнопки звонка: CallStyle-extras, затем действия по словам, затем по позиции (ColorOS отдаёт кнопки без текста). */
+    /** CallStyle-extras, затем кнопки по словам (включая wearable), затем по позиции (ColorOS без текста). */
     private fun callIntents(n: Notification): CallIntents {
         var ans = extraIntent(n, "android.answerIntent")
         var dec = extraIntent(n, "android.declineIntent")
         var hang = extraIntent(n, "android.hangUpIntent")
-        val acts = n.actions?.filter { it.actionIntent != null }.orEmpty()
-        if (ans == null) ans = acts.firstOrNull { answerWords.containsMatchIn(it.title ?: "") }?.actionIntent
-        if (dec == null) dec = acts.firstOrNull { declineWords.containsMatchIn(it.title ?: "") }?.actionIntent
-        if (hang == null) hang = acts.firstOrNull { hangUpWords.containsMatchIn(it.title ?: "") }?.actionIntent
-        if (ans == null && dec == null && acts.size >= 2) {
-            val swap = IslandPrefs.b("callSwap")
-            // по умолчанию как в системном звонилке: первой «Отклонить», второй «Ответить»
-            dec = (if (swap) acts[1] else acts[0]).actionIntent
-            ans = (if (swap) acts[0] else acts[1]).actionIntent
-        } else if (acts.size == 1 && hang == null && dec == null && ans == null) {
-            hang = acts[0].actionIntent
+        val ansSrc = if (ans != null) "EXTRA_ANSWER_INTENT" else "actionIntent"
+        val decSrc = if (dec != null) "EXTRA_DECLINE_INTENT" else "actionIntent"
+        val hangSrc = if (hang != null) "EXTRA_HANG_UP_INTENT" else "actionIntent"
+        val main = n.actions?.filter { it.actionIntent != null }.orEmpty()
+        val wear = try {
+            Notification.WearableExtender(n).actions.filter { it.actionIntent != null }
+        } catch (_: Exception) {
+            emptyList<Notification.Action>()
         }
-        if (hang == null) hang = dec
-        return CallIntents(ans, dec, hang)
+        val acts = main + wear
+        fun title(a: Notification.Action) = a.title?.toString().orEmpty()
+        val negative = { a: Notification.Action -> declineWords.containsMatchIn(title(a)) || hangUpWords.containsMatchIn(title(a)) }
+        if (ans == null) ans = acts.filter { !negative(it) && answerWords.containsMatchIn(title(it)) }
+            .minByOrNull { if (videoWords.containsMatchIn(title(it))) 1 else 0 }?.actionIntent
+        if (dec == null) dec = acts.firstOrNull { declineWords.containsMatchIn(title(it)) }?.actionIntent
+        if (hang == null) hang = acts.firstOrNull { hangUpWords.containsMatchIn(title(it)) }?.actionIntent
+        // по позиции — только если у кнопок нет подписей, иначе можно нажать чужое действие
+        if (ans == null && dec == null && hang == null && main.all { title(it).isBlank() }) {
+            if (main.size >= 2) {
+                val swap = IslandPrefs.b("callSwap")
+                dec = main[if (swap) 1 else 0].actionIntent
+                ans = main[if (swap) 0 else 1].actionIntent
+            } else if (main.size == 1) {
+                hang = main[0].actionIntent
+            }
+        }
+        return CallIntents(ans, dec, hang, ansSrc, decSrc, hangSrc)
     }
 
     private fun isIncomingCall(n: Notification, callType: Int): Boolean {
@@ -151,7 +176,6 @@ object IslandNotificationHub {
 
     private fun showCall(ctx: Context, sbn: StatusBarNotification) {
         val n = sbn.notification
-        val c = callIntents(n)
         callKey = sbn.key
         val sub = n.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty().ifBlank { "Входящий вызов" }
         IslandBus.post(IslandItem(CALL_ID, Kind.CALL).apply {
@@ -160,23 +184,24 @@ object IslandNotificationHub {
             pkg = sbn.packageName
             icon = IslandUtil.iconBitmap(ctx, n.getLargeIcon())
             actions = listOf(
-                IslandAction("Сбросить", Tone.DANGER) { rejectCall(ctx, c) },
-                IslandAction("Ответить", Tone.POSITIVE) { acceptCall(ctx, c) }
+                IslandAction("Сбросить", Tone.DANGER, dismissAfter = false) { callAction(ctx, sbn, CallOp.DECLINE) },
+                IslandAction("Ответить", Tone.POSITIVE, dismissAfter = false) { callAction(ctx, sbn, CallOp.ACCEPT) }
             )
         })
     }
 
     private fun showActiveCall(ctx: Context, sbn: StatusBarNotification) {
         val n = sbn.notification
-        val c = callIntents(n)
         val first = callKey != sbn.key || IslandBus.get(CALL_ID)?.kind != Kind.CALL_ACTIVE
         callKey = sbn.key
         val started = if (n.`when` > 0) n.`when` else System.currentTimeMillis()
         if (first && IslandPrefs.b("autoSpeaker")) setSpeaker(ctx, true)
-        postActive(ctx, n, sbn.packageName, c, started)
+        postActive(ctx, sbn, started)
     }
 
-    private fun postActive(ctx: Context, n: Notification, pkg: String, c: CallIntents, started: Long) {
+    private fun postActive(ctx: Context, sbn: StatusBarNotification, started: Long) {
+        val n = sbn.notification
+        val pkg = sbn.packageName
         val speaker = isSpeaker(ctx)
         IslandBus.post(IslandItem(CALL_ID, Kind.CALL_ACTIVE).apply {
             title = callerName(n)
@@ -187,9 +212,9 @@ object IslandNotificationHub {
             actions = listOf(
                 IslandAction(if (speaker) "Громкая: вкл" else "Громкая", if (speaker) Tone.ACCENT else Tone.NEUTRAL, dismissAfter = false) {
                     setSpeaker(ctx, !isSpeaker(ctx))
-                    postActive(ctx, n, pkg, c, started)
+                    postActive(ctx, sbn, started)
                 },
-                IslandAction("Завершить", Tone.DANGER) { hangUp(ctx, c) }
+                IslandAction("Завершить", Tone.DANGER, dismissAfter = false) { callAction(ctx, sbn, CallOp.HANG_UP) }
             )
         })
     }
@@ -207,31 +232,81 @@ object IslandNotificationHub {
         }
     }
 
-    private fun acceptCall(ctx: Context, c: CallIntents) {
-        var ok = IslandUtil.send(c.answer)
-        try {
-            // прямой системный резерв: работает и когда PendingIntent заблокирован фоном
-            if (!ok && ctx.checkSelfPermission(android.Manifest.permission.ANSWER_PHONE_CALLS) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                ctx.getSystemService(TelecomManager::class.java)?.acceptRingingCall()
+    private enum class CallOp { ACCEPT, DECLINE, HANG_UP }
+
+    private val main = Handler(Looper.getMainLooper())
+    private var lastCallTap = 0L
+
+    /** Берём уведомление заново в момент нажатия: закэшированный PendingIntent может протухнуть. */
+    private fun fresh(key: String, pkg: String): StatusBarNotification? = try {
+        val all = BirfortMediaListenerService.instance?.activeNotifications.orEmpty()
+        all.firstOrNull { it.key == key }
+            ?: all.firstOrNull { it.packageName == pkg && it.notification.category == Notification.CATEGORY_CALL }
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun callAction(ctx: Context, sbn: StatusBarNotification, op: CallOp) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastCallTap < 500L) return
+        lastCallTap = now
+        val pkg = sbn.packageName
+        val c = callIntents((fresh(sbn.key, pkg) ?: sbn).notification)
+        val pi: PendingIntent?
+        val src: String
+        val label: String
+        when (op) {
+            CallOp.ACCEPT -> { pi = c.answer; src = c.answerSrc; label = "Принять" }
+            CallOp.DECLINE -> {
+                pi = c.decline ?: c.hangUp
+                src = if (c.decline != null) c.declineSrc else c.hangUpSrc
+                label = "Отклонить"
             }
-        } catch (_: Exception) {
+            CallOp.HANG_UP -> {
+                pi = c.hangUp ?: c.decline
+                src = if (c.hangUp != null) c.hangUpSrc else c.declineSrc
+                label = "Завершить"
+            }
         }
+        var result = safeSendPendingIntent(ctx, pi, label = label)
+        IslandActionLog.add(ctx, "звонок", pkg, src, result)
+        if (!result.ok) {
+            result = telecom(ctx, op)
+            IslandActionLog.add(ctx, "звонок", pkg, "TelecomManager", result)
+        } else if (op == CallOp.ACCEPT) {
+            // intent ушёл, но телефон всё ещё звонит — добиваем системным вызовом
+            main.postDelayed({
+                val audio = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                if (callKey == sbn.key && audio.mode == AudioManager.MODE_RINGTONE) {
+                    val r = telecom(ctx, CallOp.ACCEPT)
+                    IslandActionLog.add(ctx, "звонок", pkg, "TelecomManager", r)
+                    if (r is ActionResult.Error) IslandActionLog.toast(ctx, r.message)
+                }
+            }, 1500L)
+        }
+        val error = result as? ActionResult.Error ?: return
+        lastCallTap = 0L // после ошибки повтор разрешён сразу
+        IslandActionLog.toast(ctx, error.message)
     }
 
-    private fun rejectCall(ctx: Context, c: CallIntents) {
-        val ok = IslandUtil.send(c.decline ?: c.hangUp)
-        if (!ok) endViaTelecom(ctx)
-    }
-
-    private fun hangUp(ctx: Context, c: CallIntents) {
-        val ok = IslandUtil.send(c.hangUp ?: c.decline)
-        if (!ok) endViaTelecom(ctx)
-    }
-
-    private fun endViaTelecom(ctx: Context) {
-        try {
-            if (Build.VERSION.SDK_INT >= 28) ctx.getSystemService(TelecomManager::class.java)?.endCall()
-        } catch (_: Exception) {
+    @Suppress("DEPRECATION")
+    private fun telecom(ctx: Context, op: CallOp): ActionResult {
+        if (ctx.checkSelfPermission(android.Manifest.permission.ANSWER_PHONE_CALLS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            return ActionResult.Error("Нужно разрешение на вызовы")
+        }
+        return try {
+            val tm = ctx.getSystemService(TelecomManager::class.java)
+                ?: return ActionResult.Error("Телефония недоступна")
+            if (op == CallOp.ACCEPT) {
+                tm.acceptRingingCall()
+                ActionResult.Ok
+            } else if (Build.VERSION.SDK_INT >= 28 && tm.endCall()) {
+                ActionResult.Ok
+            } else {
+                ActionResult.Error("Не удалось завершить вызов")
+            }
+        } catch (e: Exception) {
+            ActionResult.Error("Вызов: ${e.message ?: e.javaClass.simpleName}")
         }
     }
 
@@ -289,7 +364,7 @@ object IslandNotificationHub {
         com.jarvis.app.v8.ConvBuffer.add(chatKey, text)
 
         val reply = n.actions?.firstOrNull { a ->
-            a.remoteInputs?.isNotEmpty() == true &&
+            a.actionIntent != null && a.remoteInputs?.any { it.allowFreeFormInput } == true &&
                 (Build.VERSION.SDK_INT < 28 || a.semanticAction == Notification.Action.SEMANTIC_ACTION_REPLY ||
                     a.semanticAction == Notification.Action.SEMANTIC_ACTION_NONE)
         }
@@ -460,9 +535,12 @@ object IslandNotificationHub {
             val bundle = Bundle()
             for (input in target.inputs) bundle.putCharSequence(input.resultKey, clean)
             RemoteInput.addResultsToIntent(target.inputs, fill, bundle)
-            target.action.actionIntent.send(ctx, 0, fill)
-            true
-        } catch (_: Exception) {
+            val result = safeSendPendingIntent(ctx, target.action.actionIntent, fill, "Ответ")
+            IslandActionLog.add(ctx, "сообщение", target.action.actionIntent?.creatorPackage.orEmpty(), "RemoteInput", result)
+            if (result is ActionResult.Error) IslandActionLog.toast(ctx, result.message)
+            result.ok
+        } catch (e: Exception) {
+            IslandActionLog.toast(ctx, "Ответ не отправлен: ${e.message}")
             false
         }
     }

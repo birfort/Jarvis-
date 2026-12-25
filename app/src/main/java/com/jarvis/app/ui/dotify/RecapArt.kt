@@ -1,5 +1,6 @@
 package com.jarvis.app.ui.dotify
 
+import android.graphics.RadialGradient
 import android.content.Context
 import android.graphics.*
 import android.net.Uri
@@ -65,29 +66,31 @@ internal object RecapArt {
         open()?.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = s }) }
     }.getOrNull()
 
-    /** Замена отсутствующей картинки: градиент по хэшу имени, кольца винила и монограмма. */
+    /** Замена отсутствующей обложки: mesh-градиент, винил и нота. Оттенок от изумрудного до фиолетового. */
     fun fallback(name: String): Bitmap {
         val bmp = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
-        val hue = abs(name.lowercase().hashCode() % 360).toFloat()
+        val hue = 150f + abs(name.lowercase().hashCode() % 140)
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
-        p.shader = LinearGradient(
-            0f, 0f, 512f, 512f, Color.HSVToColor(floatArrayOf(hue, 0.7f, 0.75f)),
-            Color.HSVToColor(floatArrayOf((hue + 70f) % 360f, 0.8f, 0.22f)), Shader.TileMode.CLAMP
-        )
-        c.drawRect(0f, 0f, 512f, 512f, p)
+        c.drawColor(Color.HSVToColor(floatArrayOf(hue, 0.6f, 0.18f)))
+        listOf(Triple(90f, 80f, hue), Triple(450f, 420f, (hue + 80f) % 360f)).forEach { (x, y, h) ->
+            p.shader = RadialGradient(x, y, 380f, Color.HSVToColor(floatArrayOf(h, 0.7f, 0.85f)), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+            c.drawRect(0f, 0f, 512f, 512f, p)
+        }
         p.shader = null
+        p.color = 0xCC0A0B0F.toInt()
+        c.drawCircle(256f, 256f, 170f, p)
         p.style = Paint.Style.STROKE
         p.strokeWidth = 2f
-        p.color = 0x22FFFFFF
-        for (r in 120..240 step 24) c.drawCircle(256f, 256f, r.toFloat(), p)
-        p.style = Paint.Style.FILL
+        p.color = 0x26FFFFFF
+        for (r in 80..160 step 20) c.drawCircle(256f, 256f, r.toFloat(), p)
+        p.strokeWidth = 14f
+        p.strokeCap = Paint.Cap.ROUND
         p.color = Color.WHITE
-        p.textSize = 190f
-        p.typeface = Typeface.DEFAULT_BOLD
-        p.textAlign = Paint.Align.CENTER
-        val letter = name.firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "♪"
-        c.drawText(letter, 256f, 256f - (p.ascent() + p.descent()) / 2f, p)
+        c.drawLine(280f, 190f, 280f, 300f, p)
+        c.drawLine(280f, 190f, 320f, 210f, p)
+        p.style = Paint.Style.FILL
+        c.drawCircle(252f, 302f, 30f, p)
         return bmp
     }
 }

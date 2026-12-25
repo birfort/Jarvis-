@@ -1,5 +1,6 @@
 package com.jarvis.app.ui.catalog
 
+import com.jarvis.app.ui.edgeFade
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.DragInteraction
@@ -263,8 +264,9 @@ private fun SearchHeader(
 private fun SearchTabsRow(tab: State<SearchTab>, onSelect: (SearchTab) -> Unit) {
     val tabs = remember { SearchTab.values().toList() }
     val current = tab.value
+    val scroll = rememberScrollState()
     Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
+        Modifier.fillMaxWidth().edgeFade(scroll).horizontalScroll(scroll).padding(horizontal = 16.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         tabs.forEach { t -> FilterPill(t.label, current == t) { onSelect(t) } }

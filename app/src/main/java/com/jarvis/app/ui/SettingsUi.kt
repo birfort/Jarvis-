@@ -1,5 +1,20 @@
 package com.jarvis.app.ui
 
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.HealthAndSafety
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.SmartToy
+import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.PermMedia
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.AutoAwesome
 import android.widget.Toast
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
@@ -82,7 +97,7 @@ fun SettingsScreen(state: UiState, vm: JarvisViewModel, modifier: Modifier) {
             // ключ по странице: у каждой своя позиция прокрутки
             androidx.compose.runtime.key(state.page) {
                 Column(
-                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 40.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Header(state.page, vm)
@@ -105,7 +120,6 @@ fun SettingsScreen(state: UiState, vm: JarvisViewModel, modifier: Modifier) {
                 }
             }
         }
-        SeasonOverlay(Modifier.matchParentSize())
     }
 }
 
@@ -147,29 +161,29 @@ private fun Header(page: SettingsPage, vm: JarvisViewModel) {
     }
 }
 
-private class Entry(val page: SettingsPage, val badge: String, val color: Long, val desc: String, val keys: String)
+private class Entry(val page: SettingsPage, val icon: androidx.compose.ui.graphics.vector.ImageVector, val color: Long, val desc: String, val keys: String)
 
 private val Categories = listOf(
     "ИИ и голос" to listOf(
-        Entry(SettingsPage.BRAIN, "ИИ", 0xFF3EE0FF, "Модель, ключ, персона", "модель ключ ии персона"),
-        Entry(SettingsPage.VOICE, "Гл", 0xFFE85DFF, "Озвучка, сигналы, вибрация", "голос озвучка звук вибрация"),
-        Entry(SettingsPage.WAKE, "Ок", 0xFF39FF6A, "Слово активации и фон", "слово фон прослушка"),
-        Entry(SettingsPage.IMAGES, "Мд", 0xFFFFC857, "Чат, сайты, музыка, картинки", "картинки сайт музыка чат"),
-        Entry(SettingsPage.V6, "v6", 0xFF7C8CFF, "Ядро и генераторы", "память характер бип crm")
+        Entry(SettingsPage.BRAIN, Icons.Rounded.AutoAwesome, 0xFF3EE0FF, "Модель, ключ, персона", "модель ключ ии персона"),
+        Entry(SettingsPage.VOICE, Icons.Rounded.RecordVoiceOver, 0xFFE85DFF, "Озвучка, сигналы, вибрация", "голос озвучка звук вибрация"),
+        Entry(SettingsPage.WAKE, Icons.Rounded.Mic, 0xFF39FF6A, "Слово активации и фон", "слово фон прослушка"),
+        Entry(SettingsPage.IMAGES, Icons.Rounded.PermMedia, 0xFFFFC857, "Чат, сайты, музыка, картинки", "картинки сайт музыка чат"),
+        Entry(SettingsPage.V6, Icons.Rounded.Memory, 0xFF7C8CFF, "Ядро и генераторы", "память характер бип crm")
     ),
     "Остров и автоматизация" to listOf(
-        Entry(SettingsPage.ISLAND, "Ос", 0xFF3EE0FF, "Звонки, тревоги, рамка", "остров звонок тревога рамка будильник"),
-        Entry(SettingsPage.AGENT, "Аг", 0xFFFF8A5C, "Действия на экране", "агент телеграм экран"),
-        Entry(SettingsPage.V8, "v8", 0xFF39FF6A, "Сценарии, профиль, бэкап", "сценарий пресет бэкап профиль")
+        Entry(SettingsPage.ISLAND, Icons.Rounded.Call, 0xFF3EE0FF, "Звонки, тревоги, рамка", "остров звонок тревога рамка будильник"),
+        Entry(SettingsPage.AGENT, Icons.Rounded.SmartToy, 0xFFFF8A5C, "Действия на экране", "агент телеграм экран"),
+        Entry(SettingsPage.V8, Icons.Rounded.Bolt, 0xFF39FF6A, "Сценарии, профиль, бэкап", "сценарий пресет бэкап профиль")
     ),
     "Оформление и данные" to listOf(
-        Entry(SettingsPage.LOOK, "Вд", 0xFFE85DFF, "Темы, шрифт, погода", "тема цвет шрифт анимация снег погода сакура дождь"),
-        Entry(SettingsPage.DATA, "Дн", 0xFFFFC857, "Имя и алиасы", "имя алиас приветствие"),
-        Entry(SettingsPage.PRIVACY, "Пр", 0xFFFF5C7A, "Запреты и очистка", "пакеты журнал очистить")
+        Entry(SettingsPage.LOOK, Icons.Rounded.Palette, 0xFFE85DFF, "Темы, шрифт, погода", "тема цвет шрифт анимация снег погода сакура дождь"),
+        Entry(SettingsPage.DATA, Icons.Rounded.Person, 0xFFFFC857, "Имя и алиасы", "имя алиас приветствие"),
+        Entry(SettingsPage.PRIVACY, Icons.Rounded.Lock, 0xFFFF5C7A, "Запреты и очистка", "пакеты журнал очистить")
     ),
     "Система" to listOf(
-        Entry(SettingsPage.DIAG, "Дг", 0xFF39FF6A, "Разрешения и ошибки", "разрешения ошибки диагностика"),
-        Entry(SettingsPage.ABOUT, "i", 0xFF9AA8BC, "Обновления и перенос настроек", "обновление экспорт импорт версия")
+        Entry(SettingsPage.DIAG, Icons.Rounded.HealthAndSafety, 0xFF39FF6A, "Разрешения и ошибки", "разрешения ошибки диагностика"),
+        Entry(SettingsPage.ABOUT, Icons.Rounded.Info, 0xFF9AA8BC, "Обновления и перенос настроек", "обновление экспорт импорт версия")
     )
 )
 
@@ -182,10 +196,21 @@ private fun Root(vm: JarvisViewModel) {
             query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
             shape = RoundedCornerShape(16.dp),
             placeholder = { Text("Поиск по настройкам") },
+            leadingIcon = { Icon(Icons.Rounded.Search, null, tint = j.muted) },
             trailingIcon = if (query.isEmpty()) null else {
                 { IconButton(onClick = { query = "" }) { Icon(Icons.Rounded.Close, "Очистить", tint = j.muted) } }
             },
-            colors = fieldColors()
+            colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = Color(0xFF14191F).copy(alpha = if (j.dark) 0.88f else 0f),
+                unfocusedContainerColor = Color(0xFF111519).copy(alpha = if (j.dark) 0.82f else 0f),
+                focusedBorderColor = j.accent.copy(alpha = 0.8f),
+                unfocusedBorderColor = j.text.copy(alpha = 0.10f),
+                focusedTextColor = j.text,
+                unfocusedTextColor = j.text,
+                cursorColor = j.accent,
+                focusedPlaceholderColor = j.muted,
+                unfocusedPlaceholderColor = j.muted
+            )
         )
     }
     val q = query.trim()
@@ -199,9 +224,9 @@ private fun Root(vm: JarvisViewModel) {
     shown.forEachIndexed { index, (name, list) ->
         Box(Modifier.seasonDrift(enabled = index < 3)) {
             SectionCard {
-                Text(name, color = j.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(name, color = j.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.6.sp)
                 list.forEachIndexed { i, e ->
-                    if (i > 0) Box(Modifier.fillMaxWidth().height(0.5.dp).background(j.text.copy(alpha = 0.12f)))
+                    if (i > 0) Box(Modifier.fillMaxWidth().padding(start = 50.dp).height(0.5.dp).background(j.text.copy(alpha = 0.07f)))
                     Row(
                         Modifier.fillMaxWidth().clickable { vm.openPage(e.page) }.padding(vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -209,16 +234,15 @@ private fun Root(vm: JarvisViewModel) {
                     ) {
                         val c = Color(e.color)
                         Box(
-                            Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).background(c.copy(alpha = 0.14f))
-                                .border(1.dp, c.copy(alpha = 0.55f), RoundedCornerShape(12.dp)),
+                            Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(c.copy(alpha = 0.14f))
+                                .border(1.dp, c.copy(alpha = 0.28f), RoundedCornerShape(12.dp)),
                             contentAlignment = Alignment.Center
-                        ) { Text(e.badge, color = c, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                        ) { Icon(e.icon, null, tint = c, modifier = Modifier.size(21.dp)) }
                         Column(Modifier.weight(1f)) {
                             Text(titles.getValue(e.page), color = j.text, fontSize = 15.sp)
                             Text(e.desc, color = j.muted, fontSize = 12.sp)
                         }
-                        // ChevronRight нет в базовом наборе иконок
-                        Text("›", color = j.muted, fontSize = 22.sp)
+                        Icon(Icons.Rounded.ChevronRight, null, tint = j.muted.copy(alpha = 0.7f), modifier = Modifier.size(20.dp))
                     }
                 }
             }
@@ -598,7 +622,7 @@ private fun DataPage(state: UiState, vm: JarvisViewModel) {
 }
 
 @Composable
-private fun SettingsPill(text: String, color: Color) {
+private fun SettingsStatusPill(text: String, color: Color) {
     Text(
         text, color = color, fontSize = 11.sp, fontWeight = FontWeight.Bold,
         modifier = Modifier.clip(CircleShape).background(color.copy(alpha = 0.14f))
@@ -616,9 +640,9 @@ private fun DiagPage(state: UiState, vm: JarvisViewModel) {
         SectionCard {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 when (row.level) {
-                    "ok" -> SettingsPill("ОК", j.ok)
-                    "warn" -> SettingsPill("Внимание", j.warn)
-                    else -> SettingsPill("Ошибка", j.bad)
+                    "ok" -> SettingsStatusPill("ОК", j.ok)
+                    "warn" -> SettingsStatusPill("Внимание", j.warn)
+                    else -> SettingsStatusPill("Ошибка", j.bad)
                 }
                 Text(row.title, color = j.text, modifier = Modifier.weight(1f))
             }
@@ -642,7 +666,7 @@ private fun AboutPage(state: UiState, vm: JarvisViewModel) {
     Box(Modifier.seasonDrift()) {
         SectionCard {
             Text("Birfort $version", color = j.accent, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-            SettingsPill("Запросов за сессию: ${state.sessionReqs}", j.accent2)
+            SettingsStatusPill("Запросов за сессию: ${state.sessionReqs}", j.accent2)
             Text("Чат, картинки, темы, голос и системный «Динамический остров» (настройки: Настройки → Динамический остров). Текст уходит в облако выбранного ИИ. Команды вроде фонарика и громкости выполняются на телефоне. Фон и агент экрана в этой сборке есть, но работают только с выданными разрешениями и не изображают успех.", color = j.text, fontSize = 14.sp)
         }
     }

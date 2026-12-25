@@ -74,6 +74,8 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         AppForeground.isForeground = true
+        // после обновления APK система не всегда сама переподключает слушатель уведомлений
+        com.jarvis.app.island.BirfortMediaListenerService.ensureBound(this)
         if ((application as? JarvisApp)?.secure?.onboardingDone() == true) {
             com.jarvis.app.island.OverlayIslandService.start(this)
         }

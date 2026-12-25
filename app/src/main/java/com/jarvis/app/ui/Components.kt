@@ -1,5 +1,6 @@
 package com.jarvis.app.ui
 
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
@@ -161,6 +162,8 @@ fun FeedCard(item: FeedItem) {
 fun fieldColors() = OutlinedTextFieldDefaults.colors(
     focusedBorderColor = J().accent,
     unfocusedBorderColor = J().line,
+    focusedContainerColor = if (J().dark) Color(0xFF14191F).copy(alpha = 0.88f) else Color.Transparent,
+    unfocusedContainerColor = if (J().dark) Color(0xFF111519).copy(alpha = 0.82f) else Color.Transparent,
     focusedTextColor = J().text,
     unfocusedTextColor = J().text,
     cursorColor = J().accent,

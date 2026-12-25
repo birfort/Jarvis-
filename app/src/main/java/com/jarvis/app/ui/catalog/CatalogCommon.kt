@@ -1,5 +1,7 @@
 package com.jarvis.app.ui.catalog
 
+import androidx.compose.ui.graphics.luminance
+import com.jarvis.app.ui.theme.LocalJColors
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
@@ -60,7 +62,14 @@ val LocalCatalogFont = staticCompositionLocalOf<FontFamily?> { null }
 fun CatalogHost(content: @Composable () -> Unit) {
     val theme = LocalThemeController.current
     val font = if (theme != null) rememberFontFamily(theme) else null
-    CompositionLocalProvider(LocalCatalogFont provides font, content = content)
+    val base = J()
+    val preset = theme?.currentPreset?.collectAsState()?.value
+    val colors = if (preset == null) base else base.copy(
+        accent = preset.accent,
+        accent2 = preset.secondary,
+        onAccent = if (preset.accent.luminance() > 0.5f) Color(0xFF04140D) else Color.White
+    )
+    CompositionLocalProvider(LocalCatalogFont provides font, LocalJColors provides colors, content = content)
 }
 
 @Composable
