@@ -114,8 +114,9 @@ fun ChatBody(state: UiState, vm: JarvisViewModel, modifier: Modifier) {
         }.start()
     }
 
+    Box(modifier.fillMaxSize()) {
     Column(
-        modifier
+        Modifier
             .fillMaxSize()
             .statusBarsPadding()
             .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -195,6 +196,7 @@ fun ChatBody(state: UiState, vm: JarvisViewModel, modifier: Modifier) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .seasonDrift(cornerRadiusDp = 26.dp, driftHeightDp = 9.dp)
                 .clip(RoundedCornerShape(26.dp))
                 .background(Color(0xFF0B0E12).copy(alpha = 0.82f))
                 .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(26.dp))
@@ -268,6 +270,8 @@ fun ChatBody(state: UiState, vm: JarvisViewModel, modifier: Modifier) {
                 }
             }
         }
+    }
+    SeasonOverlay(Modifier.matchParentSize())
     }
 
     if (confirmClear) {

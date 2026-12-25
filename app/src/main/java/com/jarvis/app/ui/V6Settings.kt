@@ -1,5 +1,26 @@
 package com.jarvis.app.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import kotlinx.coroutines.isActive
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withContext
 import android.content.Intent
 import android.provider.Settings
 import androidx.compose.foundation.horizontalScroll
@@ -64,10 +85,8 @@ import kotlin.math.roundToInt
 /** Раздел настроек «ИИ-Ядро, Генераторы и Агент v6.0». */
 @Composable
 fun V6SettingsPage(vm: JarvisViewModel) {
-    val j = J()
-    Text("ИИ-Ядро, Генераторы и Агент v6.0", color = j.accent, fontSize = 18.sp)
-    ProviderBlock(vm)
-    CharacterBlock()
+    Box(Modifier.seasonDrift(driftHeightDp = 8.dp)) { ProviderBlock(vm) }
+    Box(Modifier.seasonDrift(driftHeightDp = 8.dp)) { CharacterBlock() }
     VoiceBlock(vm)
     MemoryBlock()
     AgentBusinessBlock()
@@ -89,10 +108,11 @@ private fun ProviderBlock(vm: JarvisViewModel) {
     var suno by remember { mutableStateOf("") }
     var sunoUrl by remember { mutableStateOf(cfg.sunoUrl()) }
     var localUrl by remember { mutableStateOf(cfg.localUrl()) }
+    var isProbing by remember { mutableStateOf(false) }
 
     SectionCard {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Провайдер и API-ключи", color = j.accent)
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            BlockHead("Провайдер и API-ключи", if (provider != null) "Активно" else "Старый ИИ", provider != null)
             Text("Пока провайдер не выбран, работает прежний ИИ из раздела «Мозг». Ключи хранятся в зашифрованном хранилище.", color = j.muted, fontSize = 12.sp)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 FilterChip(selected = provider == null, onClick = {
@@ -108,6 +128,7 @@ private fun ProviderBlock(vm: JarvisViewModel) {
                     }, label = { Text(p.title) })
                 }
             }
+            SoftLine()
             provider?.let { p ->
                 OutlinedTextField(model, { model = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Модель (${p.title})") }, colors = fieldColors())
             }
@@ -144,18 +165,24 @@ private fun ProviderBlock(vm: JarvisViewModel) {
                     suno = ""
                     vm.showBanner(if (cfg.active()) "Сохранено. Ядро v6.0 включено." else "Сохранено. Для выбранного провайдера ещё нет ключа или адреса.")
                 }, colors = neonButton()) { Text("Сохранить") }
-                JOutlinedButton(onClick = {
+                JOutlinedButton(enabled = !isProbing, onClick = {
                     val p = provider
                     if (p == null || !cfg.ready(p)) {
                         vm.showBanner("Выберите провайдера и сохраните ключ.")
                     } else {
+                        isProbing = true
                         scope.launch(Dispatchers.IO) {
-                            LlmGate.begin()
-                            try {
+                            val message = try {
+                                LlmGate.begin()
                                 JarvisBrain.complete(cfg, "Ответь одним словом: ок.", listOf(ChatTurn("user", "ping")), 8, temperature = 0.0, readTimeoutSec = 30)
-                                vm.showBanner("Связь есть: ${p.title}, модель ${cfg.model(p)}.")
-                            } catch (e: LlmException) {
-                                vm.showBanner(e.message ?: "Не удалось связаться.")
+                                "Связь есть: ${p.title}, модель ${cfg.model(p)}."
+                            } catch (e: Exception) {
+                                if (e is CancellationException) throw e
+                                e.message ?: "Не удалось связаться."
+                            }
+                            withContext(Dispatchers.Main) {
+                                isProbing = false
+                                vm.showBanner(message)
                             }
                         }
                     }
@@ -175,7 +202,7 @@ private fun CharacterBlock() {
     var profanity by remember { mutableStateOf(cfg.allowProfanity()) }
     var sass by remember { mutableStateOf(cfg.sassLevel()) }
     SectionCard {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Характер и личность Джарвиса", color = j.accent)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Mood.entries.forEach { m ->
@@ -212,7 +239,7 @@ private fun VoiceBlock(vm: JarvisViewModel) {
     var rate by remember { mutableStateOf(cfg.edgeRate()) }
     var pitch by remember { mutableStateOf(cfg.edgePitch()) }
     SectionCard {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Голос (Edge-TTS)", color = j.accent)
             SettingSwitch("Нейроголос Edge", "Текст ответа уходит в Microsoft Edge TTS. Без сети включится системный голос. Работает при включённом ядре v6.0.", on) {
                 on = it
@@ -249,8 +276,9 @@ private fun MemoryBlock() {
     val j = J()
     var open by remember { mutableStateOf(false) }
     SectionCard {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Долговременная память ИИ", color = j.accent)
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            val count by MemoryManager.observe().collectAsState(initial = emptyList())
+            BlockHead("Долговременная память ИИ", "Фактов: ${count.size}", count.isNotEmpty())
             Text("Джарвис сам запоминает факты о вас из разговоров и подмешивает их в ответы. Пароли и номера карт не сохраняются.", color = j.muted, fontSize = 12.sp)
             JOutlinedButton(onClick = { open = true }) { Text("Управление памятью") }
         }
@@ -265,18 +293,24 @@ private fun MemoryDialog(onClose: () -> Unit) {
     val facts by MemoryManager.observe().collectAsState(initial = emptyList())
     AlertDialog(
         onDismissRequest = onClose,
+        containerColor = j.bg,
+        titleContentColor = j.text,
+        textContentColor = j.text,
         confirmButton = { TextButton(onClick = onClose) { Text("Закрыть") } },
         dismissButton = {
             TextButton(onClick = { scope.launch(Dispatchers.IO) { MemoryManager.clear() } }) { Text("Очистить всё") }
         },
-        title = { Text("Память (${facts.size})") },
+        title = { DialogTitle("Память (${facts.size})", onClose) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (facts.isEmpty()) Text("Пока ничего не запомнено.", color = j.muted)
                 facts.forEach { f ->
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    SoftLine()
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(f.text, color = j.text, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                        TextButton(onClick = { scope.launch(Dispatchers.IO) { MemoryManager.delete(f.id) } }) { Text("✕") }
+                        IconButton(onClick = { scope.launch(Dispatchers.IO) { MemoryManager.delete(f.id) } }, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Rounded.Close, "Удалить", tint = j.muted)
+                        }
                     }
                 }
             }
@@ -294,15 +328,19 @@ private fun AgentBusinessBlock() {
     var confirm by remember { mutableStateOf(cfg.confirmDanger()) }
     var biz by remember { mutableStateOf(cfg.bizAssistant()) }
     var crm by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            a11y = JarvisA11yService.instance != null
-            delay(1500)
+    val owner = LocalLifecycleOwner.current
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { a11y = JarvisA11yService.instance != null }
+    LaunchedEffect(owner) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                a11y = JarvisA11yService.instance != null
+                delay(4500)
+            }
         }
     }
     SectionCard {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("UI-Агент и Бизнес", color = j.accent)
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            BlockHead("UI-Агент и Бизнес", if (a11y) "Вкл" else "Выкл", a11y)
             Text(
                 if (a11y) "Служба доступности: включена" else "Служба доступности: выключена. Без неё агент не управляет экраном.",
                 color = if (a11y) j.text else j.warn
@@ -340,16 +378,20 @@ private fun CrmDialog(onClose: () -> Unit) {
         }
         value = kotlinx.coroutines.withContext(Dispatchers.IO) { db.crm().earned(c.timeInMillis, System.currentTimeMillis()) }
     }
-    val fmt = remember { SimpleDateFormat("d MMM HH:mm", Locale("ru")) }
+    val fmt = remember { SimpleDateFormat("d MMM HH:mm", Locale.forLanguageTag("ru")) }
     AlertDialog(
         onDismissRequest = onClose,
+        containerColor = j.bg,
+        titleContentColor = j.text,
+        textContentColor = j.text,
         confirmButton = { TextButton(onClick = onClose) { Text("Закрыть") } },
-        title = { Text("Мои проекты") },
+        title = { DialogTitle("Мои проекты", onClose) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Заработано за месяц: ${CrmEngine.money(earned)}", color = j.accent)
                 if (projects.isEmpty()) Text("Заказов пока нет. Скажите: «Запиши заказ на лендинг за 15 000, сдать в пятницу».", color = j.muted, fontSize = 13.sp)
                 projects.forEach { p ->
+                    SoftLine()
                     Column {
                         Text(p.title, color = j.text)
                         Text("${CrmEngine.money(p.amount)} · ${CrmEngine.statusTitle(p.status)} · ${CrmEngine.deadlineLabel(p.deadline)}", color = j.muted, fontSize = 12.sp)
@@ -368,6 +410,7 @@ private fun CrmDialog(onClose: () -> Unit) {
                 Text("Слежение за сайтами", color = j.accent)
                 if (sites.isEmpty()) Text("Пока нет. Скажите: «Следи за этим сайтом» и дайте ссылку.", color = j.muted, fontSize = 13.sp)
                 sites.forEach { s ->
+                    SoftLine()
                     Column {
                         Text(s.title.ifBlank { s.url }, color = j.text)
                         Text(
@@ -403,15 +446,23 @@ private fun BipBlock(vm: JarvisViewModel) {
     var preview by remember { mutableStateOf<BipSkin?>(null) }
     var vmodel by remember { mutableStateOf("") }
     var stats by remember { mutableStateOf(BipSkinManager.progressText(app)) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            stats = BipSkinManager.progressText(app)
-            delay(2000)
+    val owner = LocalLifecycleOwner.current
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        on = BipPrefs.enabled(app)
+        stats = BipSkinManager.progressText(app)
+    }
+    LaunchedEffect(owner) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                on = BipPrefs.enabled(app)
+                stats = BipSkinManager.progressText(app)
+                delay(4500)
+            }
         }
     }
     SectionCard {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Маскот Bip (Экранный друг)", color = j.accent)
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            BlockHead("Маскот Bip (Экранный друг)", if (on) "Вкл" else "Выкл", on)
             Text(
                 "Бип читает текст экрана через службу доступности и тратит запросы ИИ только по событиям: новое сообщение в чате, задержка на ролике дольше 4 секунд или ваш тап. " +
                     "В режиме «Карман» (смахните его за край экрана) и в Острове он ничего не читает и никуда не отправляет. Банки и экраны безопасности он не трогает.",
@@ -480,6 +531,10 @@ private fun BipBlock(vm: JarvisViewModel) {
                 label = { Text("Запасная при лимите 429 (сейчас: ${BipPrefs.bgFallback(app)})") }, colors = fieldColors()
             )
             TextButton(onClick = {
+                if (bgMain.isBlank() && bgFallback.isBlank()) {
+                    vm.showBanner("Ничего не изменено.")
+                    return@TextButton
+                }
                 BipPrefs.setBgModels(app, bgMain.ifBlank { BipPrefs.bgModel(app) }, bgFallback.ifBlank { BipPrefs.bgFallback(app) })
                 bgMain = ""
                 bgFallback = ""
@@ -512,11 +567,12 @@ private fun BipPreviewDialog(start: BipSkin, onPick: (BipSkin?) -> Unit, onClose
     val emotions = remember { BipEmotion.entries.toList() }
     var emoName by remember { mutableStateOf("") }
     LaunchedEffect(view) {
+        val v = view ?: return@LaunchedEffect
         var i = 0
         while (true) {
             val e = emotions[i % emotions.size]
             emoName = e.name
-            view?.react(e, 1500)
+            v.react(e, 1500)
             i++
             delay(1700)
         }
@@ -524,9 +580,12 @@ private fun BipPreviewDialog(start: BipSkin, onPick: (BipSkin?) -> Unit, onClose
     LaunchedEffect(phones, view) { view?.setHeadphones(phones) }
     AlertDialog(
         onDismissRequest = onClose,
+        containerColor = j.bg,
+        titleContentColor = j.text,
+        textContentColor = j.text,
         confirmButton = { TextButton(onClick = onClose) { Text("Закрыть") } },
         dismissButton = { TextButton(onClick = { phones = !phones }) { Text(if (phones) "Снять наушники" else "Надеть наушники") } },
-        title = { Text(start.title) },
+        title = { DialogTitle(start.title, onClose) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 AndroidView(
@@ -550,3 +609,42 @@ private fun BipPreviewDialog(start: BipSkin, onPick: (BipSkin?) -> Unit, onClose
         }
     )
 }
+
+@Composable
+internal fun StatusPill(text: String, color: Color) {
+    Text(
+        text, color = color, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+        modifier = Modifier.clip(CircleShape).background(color.copy(alpha = 0.14f))
+            .border(1.dp, color.copy(alpha = 0.55f), CircleShape).padding(horizontal = 10.dp, vertical = 3.dp)
+    )
+}
+
+@Composable
+internal fun BlockHead(title: String, status: String, ok: Boolean) {
+    val j = J()
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(title, color = j.accent, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        StatusPill(status, if (ok) j.ok else j.muted)
+    }
+}
+
+@Composable
+internal fun SoftLine() {
+    Box(Modifier.fillMaxWidth().height(0.5.dp).background(J().text.copy(alpha = 0.12f)))
+}
+
+@Composable
+internal fun DialogTitle(title: String, onClose: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, modifier = Modifier.weight(1f))
+        IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
+            Icon(Icons.Rounded.Close, "Закрыть", tint = J().muted)
+        }
+    }
+}
+
+internal fun Modifier.softTile(color: Color, active: Boolean = false): Modifier = this
+    .clip(RoundedCornerShape(16.dp))
+    .background(color.copy(alpha = if (active) 0.14f else 0.05f))
+    .border(1.dp, color.copy(alpha = if (active) 0.75f else 0.2f), RoundedCornerShape(16.dp))
+    .padding(10.dp)

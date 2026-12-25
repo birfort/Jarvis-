@@ -1,5 +1,23 @@
 package com.jarvis.app.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import kotlinx.coroutines.isActive
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import com.jarvis.app.island.QuickTiles
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -58,8 +76,6 @@ import kotlinx.coroutines.withContext
 /** Страница настроек v8.0: сценарии, пресеты, шаблоны агента, отклик, профиль, резервная копия. */
 @Composable
 fun V8SettingsPage() {
-    val j = J()
-    Text("Автоматизация, профиль и бэкап v8.0", color = j.accent, fontSize = 18.sp)
     PresetsBlock()
     ScenariosBlock()
     AgentTemplatesBlock()
@@ -73,12 +89,13 @@ private fun PresetsBlock() {
     val j = J()
     val app = LocalContext.current.applicationContext as JarvisApp
     var active by remember { mutableStateOf(Presets.active(app)) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { active = Presets.active(app) }
     SectionCard {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Пресеты в 1 тап", color = j.accent)
             Text("Повторное нажатие выключает пресет и возвращает прежние настройки. Работают и голосом: «игровой режим», «выключи ночной режим».", color = j.muted, fontSize = 12.sp)
             Presets.list.forEach { p ->
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().softTile(j.accent, active == p.id), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(p.title, color = j.text)
                         Text(p.blurb, color = j.muted, fontSize = 12.sp)
@@ -103,10 +120,13 @@ private fun ScenariosBlock() {
     var creating by remember { mutableStateOf(false) }
     var logTick by remember { mutableStateOf(0) }
     var showLog by remember { mutableStateOf(false) }
+    val owner = LocalLifecycleOwner.current
+    var tileMsg by remember { mutableStateOf("") }
     fun reload() {
         items = UserScenarios.list(app.prefs)
         TimeScheduler.reschedule(app)
     }
+    fun saveTiles(ids: List<String>) = IslandPrefs.set(app, "quickTiles", ids.joinToString(","), refresh = false)
     if (creating || editing != null) {
         ScenarioEditor(
             initial = editing,
@@ -126,7 +146,7 @@ private fun ScenariosBlock() {
             Text("Сценарии: триггер → условие → действия", color = j.accent)
             Text("Шаги идут по порядку, между ними можно ставить паузы и проверки. Запуск: голосом по имени, плиткой в быстрой панели Острова, по событию или по времени.", color = j.muted, fontSize = 12.sp)
             items.forEach { s ->
-                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(Modifier.fillMaxWidth().softTile(j.accent), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(s.name.replaceFirstChar { it.uppercase() }, color = j.text)
                     val meta = buildList {
                         add("шагов: " + s.steps.size)
@@ -134,7 +154,9 @@ private fun ScenariosBlock() {
                         s.conditions.forEach { add("если " + it.label()) }
                         if (s.quick) add("в быстрой панели")
                     }
-                    Text(meta.joinToString(" · "), color = j.muted, fontSize = 12.sp)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        meta.forEach { StatusPill(it, j.accent2) }
+                    }
                     Row(Modifier.horizontalScroll(rememberScrollState())) {
                         TextButton(onClick = {
                             ScenarioEngine.run(app, Automations.byRef(app, "scenario", s.id) ?: return@TextButton, "manual")
@@ -142,33 +164,56 @@ private fun ScenariosBlock() {
                         }) { Text("Запустить") }
                         TextButton(onClick = { editing = s }) { Text("Изменить") }
                         TextButton(onClick = {
+                            val id = "sc:" + s.id
+                            val cur = QuickTiles.enabled()
+                            tileMsg = ""
+                            if (!s.quick) {
+                                if (id !in cur && cur.size >= 6) {
+                                    tileMsg = "Максимум 6 плиток. Сначала уберите другую."
+                                    return@TextButton
+                                }
+                                if (id !in cur) saveTiles(cur + id)
+                            } else if (id in cur) {
+                                if (cur.size <= 2) {
+                                    tileMsg = "Нужно минимум 2 плитки. Сначала добавьте другую."
+                                    return@TextButton
+                                }
+                                saveTiles(cur - id)
+                            }
                             UserScenarios.setQuick(app.prefs, s.id, !s.quick)
                             reload()
-                            if (!s.quick) {
-                                val cur = IslandPrefs.s("quickTiles").split(',').filter { it.isNotBlank() }
-                                val id = "sc:" + s.id
-                                if (id !in cur && cur.size < 6) IslandPrefs.set(app, "quickTiles", (cur + id).joinToString(","), refresh = false)
-                            } else {
-                                val cur = IslandPrefs.s("quickTiles").split(',').filter { it.isNotBlank() && it != "sc:" + s.id }
-                                if (cur.size >= 2) IslandPrefs.set(app, "quickTiles", cur.joinToString(","), refresh = false)
-                            }
                         }) { Text(if (s.quick) "Убрать из панели" else "В панель Острова") }
                         TextButton(onClick = {
+                            val id = "sc:" + s.id
+                            val cur = QuickTiles.enabled()
+                            tileMsg = ""
+                            if (id in cur) {
+                                var next = cur - id
+                                if (next.size < 2) {
+                                    // добираем стандартными, чтобы плиток осталось две
+                                    next = (next + QuickTiles.DEFAULT.split(',')).distinct().take(2)
+                                    tileMsg = "Удалённую плитку заменила стандартная."
+                                }
+                                saveTiles(next)
+                            }
                             UserScenarios.remove(app.prefs, s.id)
                             reload()
                         }) { Text("Удалить") }
                     }
                 }
             }
+            if (tileMsg.isNotBlank()) Text(tileMsg, color = j.text, fontSize = 12.sp)
             Row {
                 JOutlinedButton(onClick = { creating = true }) { Text("Новый сценарий") }
                 TextButton(onClick = { showLog = !showLog; logTick++ }) { Text(if (showLog) "Скрыть журнал" else "Журнал") }
             }
             if (showLog) {
-                LaunchedEffect(logTick) {
-                    while (true) {
-                        delay(1500)
-                        logTick++
+                LaunchedEffect(showLog, owner) {
+                    owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                        while (isActive) {
+                            logTick++
+                            delay(1500)
+                        }
                     }
                 }
                 val entries = remember(logTick) { MacroLog.recent(25) }
@@ -195,15 +240,22 @@ private fun ScenarioEditor(initial: UserScenario?, onSave: (UserScenario) -> Uni
     var err by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "Новый сценарий" else "Сценарий") },
+        containerColor = j.bg,
+        titleContentColor = j.text,
+        textContentColor = j.text,
+        title = { DialogTitle(if (initial == null) "Новый сценарий" else "Сценарий", onDismiss) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedTextField(name, { name = it }, label = { Text("Название (фраза запуска)") }, singleLine = true)
-                OutlinedTextField(steps, { steps = it }, label = { Text("Шаги, по строке") }, minLines = 4)
+                Text("Основное", color = j.accent, fontWeight = FontWeight.SemiBold)
+                OutlinedTextField(name, { name = it }, label = { Text("Название (фраза запуска)") }, singleLine = true, colors = fieldColors())
+                OutlinedTextField(steps, { steps = it }, label = { Text("Шаги, по строке") }, minLines = 4, colors = fieldColors())
                 Text(StepParser.HELP, color = j.muted, fontSize = 11.sp)
-                OutlinedTextField(condText, { condText = it }, label = { Text("Условия запуска, по строке («если …»)") }, minLines = 2)
-                OutlinedTextField(voice, { voice = it }, label = { Text("Другие голосовые фразы, через запятую") })
-                Text("Автозапуск по событию", color = j.accent, fontSize = 13.sp)
+                SoftLine()
+                Text("Условия", color = j.accent, fontWeight = FontWeight.SemiBold)
+                OutlinedTextField(condText, { condText = it }, label = { Text("Условия запуска, по строке («если …»)") }, minLines = 2, colors = fieldColors())
+                OutlinedTextField(voice, { voice = it }, label = { Text("Другие голосовые фразы, через запятую") }, colors = fieldColors())
+                SoftLine()
+                Text("Автозапуск", color = j.accent, fontWeight = FontWeight.SemiBold)
                 autos.forEachIndexed { i, t ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(t.label(), color = j.text, fontSize = 13.sp)
@@ -223,12 +275,12 @@ private fun ScenarioEditor(initial: UserScenario?, onSave: (UserScenario) -> Uni
                     "time" -> "Время ЧЧ:ММ"
                     else -> ""
                 }
-                if (hint.isNotBlank()) OutlinedTextField(arg, { arg = it }, label = { Text(hint) }, singleLine = true)
-                if (pickType == "time") OutlinedTextField(arg2, { arg2 = it }, label = { Text("Дни 1–7 через запятую (1 — воскресенье), пусто — каждый день") }, singleLine = true)
+                if (hint.isNotBlank()) OutlinedTextField(arg, { arg = it }, label = { Text(hint) }, singleLine = true, colors = fieldColors())
+                if (pickType == "time") OutlinedTextField(arg2, { arg2 = it }, label = { Text("Дни 1–7 через запятую (1 — воскресенье), пусто — каждый день") }, singleLine = true, colors = fieldColors())
                 TextButton(onClick = {
                     val bad = when (pickType) {
-                        "battery_below" -> arg.toIntOrNull() == null
-                        "time" -> !Regex("""^\d{1,2}:\d{2}$""").matches(arg.trim())
+                        "battery_below" -> arg.trim().toIntOrNull() !in 1..100
+                        "time" -> !Regex("""^([01]?\d|2[0-3]):[0-5]\d$""").matches(arg.trim())
                         else -> false
                     }
                     if (bad) {
@@ -316,19 +368,39 @@ private fun ProfileBlock() {
     val app = LocalContext.current.applicationContext as JarvisApp
     var p by remember { mutableStateOf(Profiles.get()) }
     var nick by remember { mutableStateOf(p.nickname) }
-    SectionCard {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Локальный профиль", color = j.accent)
-            Text("ID: ${p.id} · роль: ${p.role.name.lowercase()} · серия: ${p.streakDays} дн.", color = j.text, fontSize = 13.sp)
-            Text("Скин: ${CosmeticRegistry.skin(p.activeSkinId).title} · рамка: ${CosmeticRegistry.frame(p.activeFrameId).title}" +
-                (if (p.partnerId.isNotBlank()) " · партнёр: ${p.partnerId}" else ""), color = j.muted, fontSize = 12.sp)
-            OutlinedTextField(nick, { nick = it.take(24) }, label = { Text("Ник") }, singleLine = true)
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { p = Profiles.get() }
+    val role = p.role.name.lowercase()
+    Box(Modifier.seasonDrift(driftHeightDp = 8.dp)) {
+        SectionCard {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(
+                    Modifier.size(56.dp).clip(CircleShape).background(j.accent.copy(alpha = 0.18f))
+                        .border(2.dp, j.accent, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) { Text(p.nickname.trim().take(1).uppercase().ifBlank { "?" }, color = j.accent, fontSize = 24.sp, fontWeight = FontWeight.Bold) }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(p.nickname.ifBlank { "Без ника" }, color = j.text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        StatusPill(role, j.accent2)
+                        StatusPill("Серия: ${p.streakDays} дн.", j.ok)
+                    }
+                }
+            }
+            SoftLine()
+            Text("Скин: ${CosmeticRegistry.skin(p.activeSkinId).title}", color = j.text, fontSize = 13.sp)
+            Text("Рамка: ${CosmeticRegistry.frame(p.activeFrameId).title}", color = j.text, fontSize = 13.sp)
+            if (p.partnerId.isNotBlank()) Text("Партнёр: ${p.partnerId}", color = j.text, fontSize = 13.sp)
+            Text("ID: ${p.id}", color = j.muted, fontSize = 11.sp)
+            OutlinedTextField(nick, { nick = it.take(24) }, Modifier.fillMaxWidth(), label = { Text("Ник") }, singleLine = true, colors = fieldColors())
             TextButton(onClick = {
                 Profiles.setNickname(app, nick)
                 p = Profiles.get()
             }) { Text("Сохранить ник") }
             Text("Профиль хранится только на телефоне. Онлайн-синхронизация появится позже.", color = j.muted, fontSize = 11.sp)
         }
+    }
+    if (role.contains("admin") || role.contains("owner") || role.contains("creator") || role.contains("dev")) {
+        SeasonAdminOverrideCard()
     }
 }
 
@@ -341,37 +413,57 @@ private fun BackupBlock() {
     var withKeys by remember { mutableStateOf(false) }
     var pass by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf("") }
+    var isBusy by remember { mutableStateOf(false) }
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri != null) scope.launch {
-            val r = withContext(Dispatchers.IO) { JarvisBackup.export(app, uri, if (withKeys) pass else null) }
-            msg = r.message
+        if (uri == null) isBusy = false
+        else scope.launch {
+            try {
+                val r = withContext(Dispatchers.IO) { JarvisBackup.export(app, uri, if (withKeys) pass else null) }
+                msg = r.message
+            } finally {
+                isBusy = false
+            }
         }
     }
     val opener = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) scope.launch {
-            val r = withContext(Dispatchers.IO) { JarvisBackup.restore(app, uri, pass.ifBlank { null }) }
-            msg = r.message
+        if (uri == null) isBusy = false
+        else scope.launch {
+            try {
+                val r = withContext(Dispatchers.IO) { JarvisBackup.restore(app, uri, pass.ifBlank { null }) }
+                msg = r.message
+            } finally {
+                isBusy = false
+            }
         }
     }
     SectionCard {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Резервная копия", color = j.accent)
             Text("Один .json: ИИ-ядро, Остров (геометрия), Бип, макросы и сценарии, профиль. API-ключи по умолчанию не выгружаются.", color = j.muted, fontSize = 12.sp)
+            SoftLine()
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Зашифрованные ключи в файле", color = j.text, modifier = Modifier.weight(1f))
                 Switch(checked = withKeys, onCheckedChange = { withKeys = it })
             }
             OutlinedTextField(
                 pass, { pass = it }, singleLine = true, visualTransformation = PasswordVisualTransformation(),
-                label = { Text(if (withKeys) "Фраза-пароль для шифрования" else "Фраза-пароль (для файла с ключами)") }
+                label = { Text(if (withKeys) "Фраза-пароль для шифрования" else "Фраза-пароль (для файла с ключами)") },
+                modifier = Modifier.fillMaxWidth(), colors = fieldColors()
             )
             if (withKeys) Text("Фразу не восстановить. Забудете — ключи из файла вернуть нельзя.", color = j.muted, fontSize = 11.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                JOutlinedButton(onClick = {
+            SoftLine()
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                JOutlinedButton(enabled = !isBusy, onClick = {
                     if (withKeys && pass.length < 6) msg = "Фраза должна быть не короче 6 символов."
-                    else saver.launch("jarvis-backup.json")
+                    else {
+                        isBusy = true
+                        saver.launch("jarvis-backup.json")
+                    }
                 }) { Text("Сохранить полный бэкап") }
-                JOutlinedButton(onClick = { opener.launch(arrayOf("application/json", "text/plain", "*/*")) }) { Text("Восстановить из файла") }
+                JOutlinedButton(enabled = !isBusy, onClick = {
+                    isBusy = true
+                    opener.launch(arrayOf("application/json", "text/plain", "*/*"))
+                }) { Text("Восстановить из файла") }
             }
             if (msg.isNotBlank()) Text(msg, color = j.text, fontSize = 12.sp)
         }
@@ -384,10 +476,14 @@ fun PermissionHealthPanel() {
     val j = J()
     val ctx = LocalContext.current
     var tick by remember { mutableStateOf(0) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(1500)
-            tick++
+    val owner = LocalLifecycleOwner.current
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { tick++ }
+    LaunchedEffect(owner) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                delay(5000)
+                tick++
+            }
         }
     }
     val rows = remember(tick) { Diagnostics.permissionHealth(ctx) }
@@ -395,7 +491,12 @@ fun PermissionHealthPanel() {
     SectionCard {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             val okCount = rows.count { it.ok }
-            Text("Центр здоровья разрешений: $okCount из ${rows.size}", color = j.accent)
+            BlockHead("Центр здоровья разрешений", "$okCount из ${rows.size}", okCount == rows.size)
+            Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(j.text.copy(alpha = 0.12f))) {
+                val part = if (rows.isEmpty()) 0f else okCount.toFloat() / rows.size
+                Box(Modifier.fillMaxWidth(part).fillMaxHeight().background(j.ok))
+            }
+            TextButton(onClick = { tick++ }) { Text("Обновить") }
             rows.forEach { r ->
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {

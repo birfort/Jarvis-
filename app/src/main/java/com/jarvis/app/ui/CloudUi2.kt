@@ -362,12 +362,13 @@ fun AdminPage(st: CloudState) {
     if (st.me?.isRoot != true) return
     var section by remember { mutableStateOf("Пользователи") }
     Column(Modifier.background(Color.Black).padding(4.dp)) {
-        Chips(listOf("Пользователи", "Заявки", "Промокоды", "Казна"), section) { section = it }
+        Chips(listOf("Пользователи", "Заявки", "Промокоды", "Казна", "Погода"), section) { section = it }
         Spacer(Modifier.height(8.dp))
         when (section) {
             "Пользователи" -> AdminUsers(st)
             "Заявки" -> AdminRequests(st)
             "Промокоды" -> AdminPromo(st.busy)
+            "Погода" -> SeasonAdminOverrideCard()
             else -> AdminTreasury(st)
         }
     }
@@ -537,17 +538,20 @@ private fun AdminTreasury(st: CloudState) {
                 Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                     Column {
                         Head("КАЗНА")
-                        Text("◈ $total · %.2f ₴".format(totalUah), color = j.warn, fontSize = 22.sp)
-                        Text("по ${st.treasury.size} последним записям", color = j.muted, fontSize = 12.sp)
+                        Text(if (st.treasuryLoaded) "◈ $total · %.2f ₴".format(totalUah) else "◈ —", color = j.warn, fontSize = 22.sp)
+                        Text(if (st.treasuryLoaded) "по ${st.treasury.size} последним записям" else "данные не получены", color = j.muted, fontSize = 12.sp)
                     }
                     TextButton(onClick = { Cloud.adminLoadTreasury() }) { Text("Обновить") }
                 }
             }
         }
         st.loadErrors["treasury"]?.let { err ->
-            item { Text("Не загрузилось: $err", color = j.bad, fontSize = 12.sp) }
+            item { Text(err, color = j.bad, fontSize = 12.sp) }
         }
-        if (st.treasury.isEmpty() && !st.busy && st.loadErrors["treasury"] == null) {
+        if (!st.treasuryLoaded && st.loadErrors["treasury"] == null) {
+            item { Text("Загружаю казну…", color = j.muted, fontSize = 13.sp) }
+        }
+        if (st.treasuryLoaded && st.treasury.isEmpty() && st.loadErrors["treasury"] == null) {
             item { Text("Записей в казне нет.", color = j.muted, fontSize = 13.sp) }
         }
         items(st.treasury, key = { "tr" + it.id + it.createdAt }) { t ->

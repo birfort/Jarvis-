@@ -69,6 +69,7 @@ object MediaIslandController {
     /** Якорь позиции — тот же тип, что у основного плеера (LyricsClock): позиция + метка времени замера + скорость. */
     private var anchor = PlaybackAnchor(0L, SystemClock.elapsedRealtimeNanos(), 1f, true)
     private var lyricsKey = ""
+    private var coverKey = ""
 
     private val sessionsListener = MediaSessionManager.OnActiveSessionsChangedListener { list ->
         pick(list.orEmpty())
@@ -147,6 +148,7 @@ object MediaIslandController {
         title = ""
         artist = ""
         cover = null
+        coverKey = ""
         lyrics = null
         lyricsKey = ""
         lyricsJob?.cancel()
@@ -173,14 +175,17 @@ object MediaIslandController {
             ?: m.getBitmap(MediaMetadata.METADATA_KEY_ART)
             ?: m.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
         if (art != null) {
-            // v8.0: миниатюра обложки берётся из LRU-кэша, а не пересоздаётся при каждом обновлении метаданных
-            val thumb = com.jarvis.app.v8.BitmapCache.getOrPut("cover|$t|$a|${art.width}x${art.height}") { squareThumb(art) } ?: squareThumb(art)
-            cover = thumb
-            coverColor = try { CoverColor.dominant(thumb) } catch (_: Exception) { 0 }
-            coverPalette = try { CoverColor.palette(thumb) } catch (_: Exception) { IntArray(0) }
-            coverVersion++
+            val key = "$t|$a|${art.width}x${art.height}|${art.generationId}"
+            val old = cover?.takeIf { !it.isRecycled }
+            if (old == null || key != coverKey) {
+                coverKey = key
+                val thumb = squareThumb(art)
+                // плееры часто присылают ту же картинку новым объектом (другой generationId) — сверяем пиксели
+                if (old == null || !old.sameAs(thumb)) applyCover("cover|$t|$a|${art.width}x${art.height}", thumb)
+            }
         } else if (t != title) {
             cover = null
+            coverKey = ""
             coverColor = 0
             coverPalette = IntArray(0)
             coverVersion++
@@ -188,6 +193,15 @@ object MediaIslandController {
         title = t
         artist = a
         requestLyrics()
+    }
+
+    private fun applyCover(cacheKey: String, thumb: Bitmap) {
+        // v8.0: миниатюра хранится в общем LRU-кэше
+        if (!thumb.isRecycled) com.jarvis.app.v8.BitmapCache.put(cacheKey, thumb)
+        cover = thumb
+        coverColor = try { CoverColor.dominant(thumb) } catch (_: Exception) { 0 }
+        coverPalette = try { CoverColor.palette(thumb) } catch (_: Exception) { IntArray(0) }
+        coverVersion++
     }
 
     private fun readState(s: PlaybackState?) {
@@ -207,6 +221,9 @@ object MediaIslandController {
         val a = PlaybackAnchor.fromSession(s, 0L)
         // playing и буферизация считаются «идёт» (как и раньше): якорь всегда бежит, останавливает его флаг playing
         anchor = PlaybackAnchor(a.posMs, a.atNs, speed, true)
+        // на паузе повтор A-B спит; будим, когда воспроизведение пошло
+        loopHandler.removeCallbacks(loopTick)
+        if (playing && loopA >= 0 && loopB > loopA) loopHandler.post(loopTick)
     }
 
     private fun squareThumb(src: Bitmap): Bitmap {
@@ -389,9 +406,9 @@ object MediaIslandController {
         override fun run() {
             val b = loopB
             val a = loopA
-            if (a >= 0 && b > a) {
-                if (playing && positionMs() >= b) seekTo(a)
-                loopHandler.postDelayed(this, 80L)
+            if (a >= 0 && b > a && playing) {
+                if (positionMs() >= b) seekTo(a)
+                loopHandler.postDelayed(this, (b - positionMs()).coerceIn(40L, 250L))
             }
         }
     }

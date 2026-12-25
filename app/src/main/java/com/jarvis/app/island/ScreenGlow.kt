@@ -83,13 +83,15 @@ object ScreenGlow {
 
     fun hide() {
         val v = view ?: return
-        v.fadeOut {
+        val remove: () -> Unit = {
             try {
                 wm?.removeViewImmediate(v)
             } catch (_: Exception) {
             }
             if (view === v) view = null
         }
+        // при погашенном экране анимировать нечего: убираем окно сразу
+        if (com.jarvis.app.v8.PowerGate.screenOn) v.fadeOut(remove) else remove()
     }
 
     private class GlowView(ctx: Context) : View(ctx) {
@@ -110,6 +112,12 @@ object ScreenGlow {
         private val pos = FloatArray(2)
         private val tan = FloatArray(2)
         private val matrix = Matrix()
+        private val widths = FloatArray(3)
+        private val rainbowAlphas = intArrayOf(40, 70, 110)
+        private val cyberAlphas = intArrayOf(36, 66, 120)
+        private val rgb = intArrayOf(0xFFFF2A55.toInt(), 0xFF00FF9C.toInt(), 0xFF2A7BFF.toInt())
+        private val random = java.util.Random()
+        private val spawnRandom = java.util.Random()
 
         // геометрия
         private var gw = 0f
@@ -350,11 +358,12 @@ object ScreenGlow {
             matrix.setRotate(tp * 90f, cw / 2f, ch / 2f)
             sh.setLocalMatrix(matrix)
             paint.shader = sh
-            val widths = floatArrayOf(thick * 4f * gk, thick * 2.8f * gk, thick * 1.6f * pulse)
-            val alphas = intArrayOf(40, 70, 110)
+            widths[0] = thick * 4f * gk
+            widths[1] = thick * 2.8f * gk
+            widths[2] = thick * 1.6f * pulse
             for (i in 0..2) {
                 paint.strokeWidth = widths[i]
-                paint.alpha = alphas[i]
+                paint.alpha = rainbowAlphas[i]
                 canvas.drawPath(perim, paint)
             }
             paint.strokeWidth = thick * pulse
@@ -370,11 +379,12 @@ object ScreenGlow {
             matrix.setRotate(tp * 40f, cw / 2f, ch / 2f)
             sh.setLocalMatrix(matrix)
             paint.shader = sh
-            val widths = floatArrayOf(thick * 4f * gk, thick * 2.6f * gk, thick * 1.5f * pulse)
-            val alphas = intArrayOf(36, 66, 120)
+            widths[0] = thick * 4f * gk
+            widths[1] = thick * 2.6f * gk
+            widths[2] = thick * 1.5f * pulse
             for (i in 0..2) {
                 paint.strokeWidth = widths[i]
-                paint.alpha = alphas[i]
+                paint.alpha = cyberAlphas[i]
                 canvas.drawPath(perim, paint)
             }
             paint.strokeWidth = thick * 0.9f * pulse
@@ -405,7 +415,8 @@ object ScreenGlow {
         // ---------- 4. Глитч / Матрица ----------
 
         private fun regenGlitch(slot: Int) {
-            val rnd = java.util.Random(slot * 7919L + 17L)
+            val rnd = random
+            rnd.setSeed(slot * 7919L + 17L)
             gCount = (3 + voice * 4f * vPow.coerceAtMost(1.5f)).toInt().coerceIn(2, 8)
             for (i in 0 until gCount) {
                 gStart[i] = rnd.nextFloat() * len
@@ -450,11 +461,10 @@ object ScreenGlow {
                     else -> {
                         // RGB-расщепление сегмента
                         val s = 2.5f * d
-                        val cols = intArrayOf(0xFFFF2A55.toInt(), 0xFF00FF9C.toInt(), 0xFF2A7BFF.toInt())
                         for (c in 0..2) {
                             canvas.save()
                             canvas.translate(inx * s * (c - 1), iny * s * (c - 1))
-                            setCol(cols[c], 190, thick * 0.9f)
+                            setCol(rgb[c], 190, thick * 0.9f)
                             canvas.drawPath(seg, paint)
                             canvas.restore()
                         }
@@ -487,7 +497,7 @@ object ScreenGlow {
         // ---------- 6. Звёздный след ----------
 
         private fun spawnParticle(i: Int, hx: Float, hy: Float, inx: Float, iny: Float) {
-            val r = java.util.Random(System.nanoTime() + i)
+            val r = spawnRandom
             px[i] = hx + (r.nextFloat() - 0.5f) * 4f * d
             py[i] = hy + (r.nextFloat() - 0.5f) * 4f * d
             val v = (14f + r.nextFloat() * 36f) * d
@@ -558,7 +568,7 @@ object ScreenGlow {
                     break
                 }
                 if (free >= 0) {
-                    val r = java.util.Random(System.nanoTime())
+                    val r = spawnRandom
                     bStart[free] = r.nextFloat() * len
                     bLen[free] = len * (0.08f + 0.18f * r.nextFloat())
                     bBorn[free] = tr
@@ -570,7 +580,8 @@ object ScreenGlow {
                 val age = tr - bBorn[k]
                 if (age < 0f || age > bLife[k]) continue
                 val frac = 1f - age / bLife[k]
-                val rnd = java.util.Random(bSeed[k] + (tr * 18f).toLong())
+                val rnd = random
+                rnd.setSeed(bSeed[k] + (tr * 18f).toLong())
                 val steps = max(4, (bLen[k] / (14f * d)).toInt())
                 val amp = (5f + 9f * voice * vPow.coerceAtMost(1.5f)) * d
                 tmp.reset()

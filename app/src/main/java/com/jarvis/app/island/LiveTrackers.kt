@@ -22,6 +22,19 @@ object LiveTrackers {
     private val timeRe = Regex("""(?:к|до|в|at|by)\s*(\d{1,2}):(\d{2})""", RegexOption.IGNORE_CASE)
     private val starts = HashMap<String, Pair<Long, Int>>()
     private val keys = HashMap<String, String>()
+    private val seenAt = HashMap<String, Long>()
+    private val taxiRe = Regex("(?i)такси|taxi|водител|driver|uklon|bolt|uber|yango")
+    private const val STALE_MS = 3 * 3600_000L
+
+    /** Забывает трекеры без обновлений дольше 3 часов (вместе с их карточками). */
+    private fun prune(now: Long) {
+        seenAt.filterValues { now - it > STALE_MS }.keys.toList().forEach {
+            seenAt.remove(it)
+            keys.remove(it)
+            starts.remove(it)
+            IslandBus.remove(it)
+        }
+    }
 
     fun onPosted(ctx: Context, sbn: StatusBarNotification): Boolean {
         val n = sbn.notification ?: return false
@@ -47,13 +60,15 @@ object LiveTrackers {
         if (eta == null && !ongoing) return false
         val id = "trk:$pkg"
         val now = System.currentTimeMillis()
+        prune(now)
+        seenAt[id] = now
         var st = starts[id]
-        if (st == null || now - st.first > 3 * 3600_000L || (eta != null && eta > st.second)) {
+        if (st == null || now - st.first > STALE_MS || (eta != null && eta > st.second)) {
             st = now to (eta ?: 0)
             starts[id] = st
         }
         val progress = if (eta != null && st.second > 0) (1f - eta.toFloat() / st.second).coerceIn(0f, 1f) else -1f
-        val taxi = Regex("(?i)такси|taxi|водител|driver|uklon|bolt|uber|yango").containsMatchIn(all + pkg)
+        val taxi = taxiRe.containsMatchIn("$all $pkg")
         val label = IslandUtil.appLabel(ctx, pkg)
         keys[id] = sbn.key
         IslandBus.post(IslandItem(id, Kind.TRACKER).apply {
@@ -80,6 +95,7 @@ object LiveTrackers {
         if (keys[id] == sbn.key) {
             keys.remove(id)
             starts.remove(id)
+            seenAt.remove(id)
             IslandBus.remove(id)
         }
     }
@@ -87,14 +103,18 @@ object LiveTrackers {
 
 /** Умный режим батареи: предупреждение при низком заряде с оценкой оставшегося времени. */
 object BatteryWatch {
-    /** Заряд ниже 15% без зарядки: остров держит тонкую пульсирующую красную кромку. */
+    /** Заряд не выше порога batTh без зарядки: остров держит тонкую пульсирующую красную кромку. */
     @Volatile var low: Boolean = false
         private set
     private var warned = false
     private val samples = ArrayList<Pair<Long, Int>>()
 
     fun onBattery(ctx: Context, i: Intent) {
-        if (!IslandPrefs.b("battery")) return
+        if (!IslandPrefs.b("battery")) {
+            low = false
+            warned = false
+            return
+        }
         val level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
         val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
         if (level < 0) return
@@ -103,8 +123,8 @@ object BatteryWatch {
         val now = System.currentTimeMillis()
         if (samples.isEmpty() || now - samples.last().first > 120_000L) samples += now to pct
         samples.removeAll { now - it.first > 2 * 3600_000L }
-        low = pct <= 15 && i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) == 0
         val th = IslandPrefs.i("batTh")
+        low = pct <= th && plugged == 0
         if (plugged != 0 || pct > th + 3) {
             warned = false
             return

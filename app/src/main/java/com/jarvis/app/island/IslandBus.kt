@@ -11,9 +11,11 @@ import android.os.SystemClock
  * 4 ответ ИИ / сайт, 5 постоянные Live-виджеты.
  */
 enum class Kind(val priority: Int) {
+    /** Воздушная тревога: перебивает всё. */
+    AIRALERT(0),
     VOICE(1), CONFIRM(1),
     CALL(2), CALL_ACTIVE(2), ALARM(2),
-    MESSAGE(3), CHARGE(3), BLUETOOTH(3), TEST(3), HOOK(3), BATTERY(3), CLIP(3), AIRALERT(3), OTP(3), PULSE(3),
+    MESSAGE(3), CHARGE(3), BLUETOOTH(3), TEST(3), HOOK(3), BATTERY(3), CLIP(3), OTP(3), PULSE(3),
     ANSWER(4), SITE_PROGRESS(4), SITE_READY(4), LOOKUP(4), TRACKID(4), QUICK(4), QR(4),
     MUSIC(5), TIMER(5), RECORD(5), DOWNLOAD(5), TRACKER(5), BUILD(5), SPEED(5), NEXT_ALARM(5),
     /** «Ядро Джарвиса» в ожидании: показывается, только когда больше ничего нет. */
@@ -75,46 +77,69 @@ object IslandBus {
     private val items = LinkedHashMap<String, IslandItem>()
     private var seqCounter = 0L
     private var pageId: String? = null
-    private var lastVoiceAt = 0L
+    @Volatile private var lastVoiceAt = 0L
+    /** Копия [items] для чтения из любых потоков; сама [items] — только на Main. */
+    private val index = java.util.concurrent.ConcurrentHashMap<String, IslandItem>()
+    @Volatile private var hasVoice = false
 
     @Volatile var listener: Listener? = null
     @Volatile var voiceLevel: Float = 0f
     @Volatile var voicePartial: String = ""
 
-    private val ticker = object : Runnable {
-        override fun run() {
-            val now = SystemClock.elapsedRealtime()
-            val cur = current()
-            if (cur != null && cur.ttlMs > 0) {
-                if (cur.shownAt == 0L) cur.shownAt = now
-                if (now - cur.shownAt >= cur.ttlMs) {
-                    items.remove(cur.id)
-                    changed()
-                    return
-                }
-            }
-            val v = items[VOICE_ID]
-            if (v != null && now - lastVoiceAt > 9000) {
-                items.remove(VOICE_ID)
+    private val ticker: Runnable = Runnable {
+        val now = SystemClock.elapsedRealtime()
+        val cur = current()
+        when {
+            cur != null && cur.ttlMs > 0 && cur.shownAt != 0L && now - cur.shownAt >= cur.ttlMs -> {
+                drop(cur.id)
                 changed()
-                return
             }
-            if (needsTick()) main.postDelayed(this, 150)
+            items.containsKey(VOICE_ID) && now - lastVoiceAt >= VOICE_TIMEOUT_MS -> {
+                drop(VOICE_ID)
+                changed()
+            }
+            // срок продлили (shownAt, lastVoiceAt) — досыпаем остаток
+            else -> schedule()
         }
+    }
+
+    private const val VOICE_TIMEOUT_MS = 9000L
+
+    /** Один точный будильник на ближайший срок; если сроков нет — ничего не планируем. */
+    private fun schedule() {
+        main.removeCallbacks(ticker)
+        val now = SystemClock.elapsedRealtime()
+        var delay = Long.MAX_VALUE
+        val cur = current()
+        if (cur != null && cur.ttlMs > 0) {
+            if (cur.shownAt == 0L) cur.shownAt = now
+            delay = (cur.ttlMs - (now - cur.shownAt)).coerceAtLeast(50L)
+        }
+        // голос может быть перекрыт подтверждением, но его таймаут всё равно идёт
+        if (items.containsKey(VOICE_ID)) {
+            delay = minOf(delay, (VOICE_TIMEOUT_MS - (now - lastVoiceAt)).coerceAtLeast(100L))
+        }
+        if (delay != Long.MAX_VALUE) main.postDelayed(ticker, delay)
+    }
+
+    private fun drop(id: String): Boolean {
+        index.remove(id)
+        if (id == VOICE_ID) hasVoice = false
+        return items.remove(id) != null
     }
 
     private fun onMain(block: () -> Unit) {
         if (Looper.myLooper() == Looper.getMainLooper()) block() else main.post(block)
     }
 
-    private fun needsTick(): Boolean = items.values.any { it.ttlMs > 0 || it.kind == Kind.VOICE }
-
     private fun changed() {
+        // shownAt ставится до отрисовки; после listener планируем заново
         val cur = current()
+        // перебитые тревогой карточки потом отсчитывают свой ttl заново
+        if (cur?.kind == Kind.AIRALERT) items.values.forEach { if (it !== cur) it.shownAt = 0L }
         if (cur != null && cur.ttlMs > 0 && cur.shownAt == 0L) cur.shownAt = SystemClock.elapsedRealtime()
         listener?.onIslandChanged()
-        main.removeCallbacks(ticker)
-        if (needsTick()) main.postDelayed(ticker, 150)
+        schedule()
     }
 
     fun post(item: IslandItem) = onMain {
@@ -123,25 +148,27 @@ object IslandBus {
         if (old == null) IslandHaptics.onShow(item.kind)
         item.seq = old?.seq ?: ++seqCounter
         items[item.id] = item
+        index[item.id] = item
+        if (item.id == VOICE_ID) hasVoice = true
         if (item.kind.priority == 4) pageId = item.id
         changed()
     }
 
     fun remove(id: String) = onMain {
-        if (items.remove(id) != null) changed()
+        if (drop(id)) changed()
     }
 
     fun removeKind(kind: Kind) = onMain {
         val ids = items.values.filter { it.kind == kind }.map { it.id }
         if (ids.isNotEmpty()) {
-            ids.forEach { items.remove(it) }
+            ids.forEach { drop(it) }
             changed()
         }
     }
 
-    fun get(id: String): IslandItem? = items[id]
+    fun get(id: String): IslandItem? = index[id]
 
-    fun has(kind: Kind): Boolean = items.values.any { it.kind == kind }
+    fun has(kind: Kind): Boolean = index.values.any { it.kind == kind }
 
     fun touch() = onMain { changed() }
 
@@ -191,6 +218,8 @@ object IslandBus {
 
     fun clearAll() = onMain {
         items.clear()
+        index.clear()
+        hasVoice = false
         changed()
     }
 
@@ -206,11 +235,11 @@ object IslandBus {
     fun voiceLevel(level: Float) {
         voiceLevel = level
         com.jarvis.app.bip.BipHost.voiceLevel(level)
-        if (items.containsKey(VOICE_ID)) lastVoiceAt = SystemClock.elapsedRealtime()
+        if (hasVoice) lastVoiceAt = SystemClock.elapsedRealtime()
     }
 
     fun voicePartial(text: String) {
-        if (!items.containsKey(VOICE_ID)) return
+        if (!hasVoice) return
         voicePartial = text
         lastVoiceAt = SystemClock.elapsedRealtime()
     }

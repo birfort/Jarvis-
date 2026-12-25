@@ -2,6 +2,7 @@ package com.jarvis.app.island
 
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import com.jarvis.app.JarvisApp
 import com.jarvis.app.brain.ChatTurn
 import com.jarvis.app.brain.JarvisBrain
@@ -25,6 +26,10 @@ object IslandAi {
     private val scope = CoroutineScope(job + Dispatchers.IO)
     private val main = Handler(Looper.getMainLooper())
 
+    private const val TAG = "IslandAi"
+    /** Не больше двух LLM-запросов одновременно. */
+    private val slots = java.util.concurrent.Semaphore(2, true)
+
     /** Хоть один провайдер ядра настроен. */
     fun hasProvider(app: JarvisApp): Boolean = V6Provider.entries.any { app.v6.ready(it) }
 
@@ -34,13 +39,18 @@ object IslandAi {
     /** Блокирующий вызов: только из фонового потока. */
     fun ask(app: JarvisApp, system: String, user: String, maxTokens: Int = 450): String {
         val text = user.take(8000)
-        if (hasProvider(app)) {
-            LlmGate.begin()
-            return JarvisBrain.complete(
-                app.v6, system, listOf(ChatTurn("user", text)), maxTokens, temperature = 0.7, readTimeoutSec = 45
-            ).trim()
+        slots.acquire() // прерывается при отмене внутри runInterruptible
+        try {
+            if (hasProvider(app)) {
+                LlmGate.begin()
+                return JarvisBrain.complete(
+                    app.v6, system, listOf(ChatTurn("user", text)), maxTokens, temperature = 0.7, readTimeoutSec = 45
+                ).trim()
+            }
+            return legacy.complete(app.secure.config(), system, text, maxTokens).trim()
+        } finally {
+            slots.release()
         }
-        return legacy.complete(app.secure.config(), system, text, maxTokens).trim()
     }
 
     fun launch(block: suspend () -> Unit): Job = scope.launch {
@@ -48,6 +58,7 @@ object IslandAi {
             block()
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
+            Log.w(TAG, "Фоновый запрос не выполнен", e)
         }
     }
 

@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
@@ -46,10 +48,10 @@ object IslandHost : IslandBus.Listener {
     fun fullscreen(): Boolean = fullscreenApp
 
     /** Тонкая строка у самой кромки экрана (поверх видео и игр). */
-    fun setThin(on: Boolean) {
-        if (thin == on) return
+    fun setThin(on: Boolean): Unit = onMain {
+        if (thin == on) return@onMain
         thin = on
-        val lp = params ?: return
+        val lp = params ?: return@onMain
         applyPosition(lp)
         try {
             wm?.updateViewLayout(view, lp)
@@ -68,14 +70,16 @@ object IslandHost : IslandBus.Listener {
     /** v8.0: экран включился — Остров снова рисует кадры. */
     fun sleep() {
         view?.pauseForScreenOff()
+        ctx?.let { SpectrumTap.suspendForScreenOff(it) }
     }
 
     fun wake() {
+        SpectrumTap.resumeAfterScreenOn()
         view?.resumeFrames()
     }
 
-    fun recomputeFullscreen() {
-        val c = ctx ?: return
+    fun recomputeFullscreen(): Unit = onMain {
+        val c = ctx ?: return@onMain
         val fs = IslandPrefs.b("thinFs") && FullscreenWatch.isFullscreen(c, lastPkg, isLandscape(c))
         if (fs != fullscreenApp) {
             fullscreenApp = fs
@@ -113,7 +117,15 @@ object IslandHost : IslandBus.Listener {
         }
     }
 
-    fun ensure(context: Context) {
+    private val main = Handler(Looper.getMainLooper())
+
+    private fun onMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) block() else main.post { block() }
+    }
+
+    fun ensure(context: Context): Unit = onMain {
+        val starting = !active
+        retries = 0
         val app = context.applicationContext
         ctx = app
         if (wm == null) wm = app.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -122,48 +134,97 @@ object IslandHost : IslandBus.Listener {
         active = true
         CallWatcher.start(app)
         syncIdle()
+        if (starting) {
+            BuildTracker.sync()
+            RoadMode.sync(app)
+        }
         onIslandChanged()
     }
 
     /** v7.0: пересчитать режим неоновой рамки (смена состояния звонка, тест, настройки). */
-    fun syncGlow() {
-        val c = ctx ?: return
-        if (!active) return
+    fun syncGlow(): Unit = onMain {
+        val c = ctx ?: return@onMain
+        if (!active) return@onMain
         try {
             ScreenGlow.sync(c, EdgeLight.mode(c))
         } catch (_: Exception) {
         }
     }
 
-    /** Применить изменённые настройки: окно пересоздаётся с новыми размерами. */
-    fun refresh() {
+    private val refreshTask = Runnable {
         syncIdle()
         recomputeFullscreen()
-        BuildTracker.sync()
-        ctx?.let { RoadMode.sync(it) }
-        if (!active) return
-        detach()
+        if (active) {
+            detach()
+            onIslandChanged()
+        }
+    }
+
+    /** Пересоздать окно с новыми размерами. Пакет вызовов схлопывается в один. */
+    fun refresh(): Unit = onMain {
+        main.removeCallbacks(refreshTask)
+        main.postDelayed(refreshTask, 24L)
+    }
+
+    /** Применяет только то, что требуют изменённые ключи; пустой набор — изменились модули. */
+    internal fun onSettingsChanged(context: Context, keys: Set<String>): Unit = onMain {
+        val effects = keys.mapTo(HashSet()) { IslandPrefs.effectOf(it) }
+        if (IslandPrefs.Effect.BUILD in effects) BuildTracker.sync()
+        if (IslandPrefs.Effect.ROAD in effects) RoadMode.sync(context)
+        if (IslandPrefs.Effect.IDLE in effects) syncIdle()
+        if (IslandPrefs.Effect.FULLSCREEN in effects) recomputeFullscreen()
+        if (IslandPrefs.Effect.LANDSCAPE in effects) updateGeometry()
+        if (IslandPrefs.Effect.GLOW in effects) syncGlow()
+        // thinFs кэшируется во view, поэтому тоже требует пересоздания
+        if (IslandPrefs.Effect.VIEW in effects || IslandPrefs.Effect.FULLSCREEN in effects) refresh()
+        // дешёвое обновление: фильтры карточек (battery, trackers, модули…) без пересоздания view
+        else onIslandChanged()
+    }
+
+    /** Поворот экрана или смена landscape: только положение окна, без пересоздания view. */
+    fun updateGeometry(): Unit = onMain {
+        val v = view
+        val lp = params
+        if (v != null && lp != null) {
+            readCutout(v)
+            applyPosition(lp)
+            try {
+                wm?.updateViewLayout(v, lp)
+            } catch (_: Exception) {
+            }
+            v.onCutoutChanged()
+        }
+        recomputeFullscreen()
         onIslandChanged()
     }
 
-    fun shutdown() {
+    fun shutdown(): Unit = onMain {
         active = false
+        main.removeCallbacks(refreshTask)
+        main.removeCallbacks(retryTask)
         CallWatcher.stop()
+        SpectrumTap.stop(true)
         ScreenGlow.hide()
         IslandBus.listener = null
         detach()
+        retries = 0
+        thin = false
+        imeVisible = false
+        fullscreenApp = false
+        lastPkg = ""
     }
 
     private var retries = 0
+    private val retryTask: Runnable = Runnable { onIslandChanged() }
 
-    override fun onIslandChanged() {
+    override fun onIslandChanged(): Unit = onMain {
         try {
             update()
             retries = 0
         } catch (_: Exception) {
             // защита от сбоев: убираем view и пересоздаём через полторы секунды
             detach()
-            if (retries++ < 3) android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ onIslandChanged() }, 1500L)
+            if (retries++ < 3) main.postDelayed(retryTask, 1500L)
         }
     }
 

@@ -1,6 +1,8 @@
 package com.jarvis.app.ui
 
 import android.Manifest
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.text.font.FontWeight
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -17,12 +19,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -35,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,6 +78,9 @@ private fun runtimePerms(): Array<String> {
     return list.toTypedArray()
 }
 
+private fun granted(ctx: Context, perm: String): Boolean =
+    ctx.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
+
 private fun openSafe(ctx: Context, intent: Intent, fallback: Intent? = null) {
     try {
         ctx.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -112,88 +116,107 @@ fun IslandPanel(aliases: List<AliasEntry>, vm: JarvisViewModel, showSettingsButt
     var tick by remember { mutableIntStateOf(0) }
     var open by remember { mutableStateOf(false) }
     var enabled by remember { mutableStateOf(IslandPrefs.enabled(ctx)) }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { tick++ }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        tick++
+        enabled = IslandPrefs.enabled(ctx)
+    }
 
     val overlay = remember(tick) { Settings.canDrawOverlays(ctx) }
     val listener = remember(tick) { NotificationManagerCompat.getEnabledListenerPackages(ctx).contains(ctx.packageName) }
     val a11y = remember(tick) { a11yEnabled(ctx) }
     val perms = remember(tick) { runtimePerms().all { ctx.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED } }
+    var hadLocation by rememberSaveable { mutableStateOf(false) }
+    var hadPhone by rememberSaveable { mutableStateOf(false) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         tick++
-        // служба заново берёт тип «геолокация», когда разрешение выдано
-        OverlayIslandService.stop(ctx)
-        OverlayIslandService.start(ctx)
+        // только новые разрешения геолокации/телефона требуют реакции службы, без её перезапуска
+        val gained = (!hadLocation && granted(ctx, Manifest.permission.ACCESS_FINE_LOCATION)) ||
+            (!hadPhone && granted(ctx, Manifest.permission.READ_PHONE_STATE))
+        if (gained && IslandPrefs.enabled(ctx)) OverlayIslandService.refreshForegroundType(ctx)
     }
 
-    GlassCard {
-        Row(
-            Modifier.fillMaxWidth().clickable { open = !open },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text("Динамический остров", color = j.accent, fontSize = 14.sp, modifier = Modifier.weight(1f))
-            StatusDot(overlay)
-            StatusDot(listener)
-            StatusDot(a11y)
-            Text(if (open) "▲" else "▼", color = j.muted, fontSize = 12.sp)
-        }
-        if (open) {
-            Column(
-                Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+    Box(Modifier.seasonDrift(cornerRadiusDp = 18.dp, driftHeightDp = 7.dp)) {
+        GlassCard {
+            Row(
+                Modifier.fillMaxWidth().clickable { open = !open },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (showSettingsButton) {
-                    JButton(onClick = {
-                        vm.selectTab(com.jarvis.app.model.Tab.SETTINGS)
-                        vm.openPage(com.jarvis.app.model.SettingsPage.ISLAND)
-                    }, colors = neonButton()) { Text("⚙ Настроить остров") }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Остров включён", color = j.text, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                    Switch(checked = enabled, onCheckedChange = {
-                        enabled = it
-                        IslandPrefs.setEnabled(ctx, it)
-                        if (it) OverlayIslandService.start(ctx) else {
-                            OverlayIslandService.stop(ctx)
-                            IslandHost.shutdown()
-                        }
-                    })
-                }
-                PermRow("Остров поверх всех окон", overlay, "Разрешить") {
-                    openSafe(ctx, Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + ctx.packageName)))
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    JButton(onClick = { (ctx.applicationContext as? JarvisApp)?.let { IslandApi.test(it) } }, colors = neonButton()) {
-                        Text("Тест острова")
+                Text("Динамический остров", color = j.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                val ready = listOf(overlay, listener, a11y, perms)
+                Text("${ready.count { it }}/4", color = j.text, fontSize = 12.sp)
+                ready.forEach { StatusDot(it) }
+                Text(if (open) "▲" else "▼", color = j.muted, fontSize = 12.sp)
+            }
+            if (open) {
+                Column(
+                    Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (showSettingsButton) {
+                        JButton(onClick = {
+                            vm.selectTab(com.jarvis.app.model.Tab.SETTINGS)
+                            vm.openPage(com.jarvis.app.model.SettingsPage.ISLAND)
+                        }, colors = neonButton()) { Text("⚙ Настроить остров") }
                     }
-                }
-                PermRow("Музыка, тексты, звонки и таймеры", listener, "Включить") {
-                    val detail = Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(
-                        Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
-                        ComponentName(ctx, BirfortMediaListenerService::class.java).flattenToString()
+                    Divider()
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Остров включён", color = j.text, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        Switch(checked = enabled, onCheckedChange = {
+                            enabled = it
+                            IslandPrefs.setEnabled(ctx, it)
+                            if (it) OverlayIslandService.start(ctx) else {
+                                OverlayIslandService.stop(ctx)
+                                IslandHost.shutdown()
+                            }
+                        })
+                    }
+                    Divider()
+                    PermRow("Остров поверх всех окон", overlay, "Разрешить") {
+                        openSafe(ctx, Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + ctx.packageName)))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        JButton(onClick = { (ctx.applicationContext as? JarvisApp)?.let { IslandApi.test(it) } }, colors = neonButton()) {
+                            Text("Тест острова")
+                        }
+                    }
+                    PermRow("Музыка, тексты, звонки и таймеры", listener, "Включить") {
+                        val detail = Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(
+                            Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
+                            ComponentName(ctx, BirfortMediaListenerService::class.java).flattenToString()
+                        )
+                        openSafe(
+                            ctx,
+                            if (Build.VERSION.SDK_INT >= 30) detail else Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS),
+                            Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                        )
+                    }
+                    PermRow("Зрение и управление экраном", a11y, "Включить") {
+                        openSafe(ctx, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    }
+                    Text(
+                        "Для APK: Настройки → Приложения → birfort → ⋮ → Разрешить ограниченные настройки",
+                        color = j.muted, fontSize = 12.sp
                     )
-                    openSafe(
-                        ctx,
-                        if (Build.VERSION.SDK_INT >= 30) detail else Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS),
-                        Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
-                    )
+                    PermRow("Контакты, звонки, Bluetooth, микрофон, геолокация", perms, "Разрешить") {
+                        hadLocation = granted(ctx, Manifest.permission.ACCESS_FINE_LOCATION)
+                        hadPhone = granted(ctx, Manifest.permission.READ_PHONE_STATE)
+                        launcher.launch(runtimePerms())
+                    }
+                    Divider()
+                    QuickAliasEditor(aliases, vm)
                 }
-                PermRow("Зрение и управление экраном", a11y, "Включить") {
-                    openSafe(ctx, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                }
-                Text(
-                    "Для APK: Настройки → Приложения → birfort → ⋮ → Разрешить ограниченные настройки",
-                    color = j.muted, fontSize = 12.sp
-                )
-                PermRow("Контакты, звонки, Bluetooth, микрофон, геолокация", perms, "Разрешить") {
-                    launcher.launch(runtimePerms())
-                }
-                QuickAliasEditor(aliases, vm)
             }
         }
     }
 }
 
+@Composable
+private fun Divider() {
+    Box(Modifier.fillMaxWidth().height(0.5.dp).background(J().text.copy(alpha = 0.12f)))
+}
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 private fun QuickAliasEditor(aliases: List<AliasEntry>, vm: JarvisViewModel) {
     val j = J()
@@ -203,21 +226,26 @@ private fun QuickAliasEditor(aliases: List<AliasEntry>, vm: JarvisViewModel) {
     Text("«Позвони папе», «напиши маме привет». Укажите номер или @username.", color = j.muted, fontSize = 12.sp)
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         listOf("папа", "мама", "брат", "сестра", "друг").forEach {
-            JOutlinedButton(onClick = { alias = it }) { Text(it) }
+            androidx.compose.material3.FilterChip(selected = alias == it, onClick = { alias = it }, label = { Text(it) })
         }
     }
     OutlinedTextField(alias, { alias = it }, Modifier.fillMaxWidth(), label = { Text("Как говорю (папа, Вася…)") }, colors = fieldColors(), singleLine = true)
     OutlinedTextField(value, { value = it }, Modifier.fillMaxWidth(), label = { Text("Номер или @username") }, colors = fieldColors(), singleLine = true)
     JButton(onClick = {
-        vm.addAlias("contact", alias, value)
-        alias = ""
-        value = ""
+        if (alias.isNotBlank() && value.isNotBlank()) {
+            vm.addAlias("contact", alias, value)
+            alias = ""
+            value = ""
+        }
     }, colors = neonButton()) { Text("Добавить") }
     aliases.filter { it.kind == "contact" }.forEach { item ->
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(item.alias + " → " + item.value, color = j.text, fontSize = 13.sp, modifier = Modifier.weight(1f))
-            TextButton(onClick = { vm.removeAlias(item) }) { Text("✕") }
+            TextButton(
+                onClick = { vm.removeAlias(item) },
+                modifier = Modifier.size(36.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
+            ) { Text("✕") }
         }
     }
-    Spacer(Modifier.width(1.dp))
 }

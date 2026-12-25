@@ -4,8 +4,8 @@ import android.content.Context
 
 /**
  * Все настройки острова. Значения лежат в одной карте: числа как Float, переключатели как Boolean,
- * варианты как String, цвет как Int. Окно острова пересоздаётся после каждого изменения,
- * поэтому отрисовка читает значения один раз при создании.
+ * варианты как String, цвет как Int. Отрисовка читает значения один раз при создании,
+ * поэтому окно пересоздаётся только для ключей, влияющих на вид (см. [effectOf]).
  */
 object IslandPrefs {
     val defaults: Map<String, Any> = mapOf(
@@ -70,6 +70,29 @@ object IslandPrefs {
 
     private fun sp(ctx: Context) = ctx.applicationContext.getSharedPreferences("birfort_island", Context.MODE_PRIVATE)
 
+    /** Что нужно сделать после изменения ключа. */
+    internal enum class Effect { LOGIC, GLOW, BUILD, ROAD, IDLE, FULLSCREEN, LANDSCAPE, VIEW }
+
+    private val logicKeys = setOf(
+        "xrayFmt", "msgSec", "auddKey", "autoSpeaker", "callSwap", "callIsland", "alarmIsland", "alarmGuard", "sunrise",
+        "airMode", "otp", "trackers", "battery", "batTh", "roadReply", "roadKind", "roadTemplate", "roadSend", "roadRead",
+        "sfx", "videoTrans", "vocalSync", "quickTiles", "quickApp", "swipeDownAct", "imeCollapse", "stealth",
+        "blockPopups", "aiPause", "pocket", "edgePulse", "beatTh"
+    )
+
+    // неизвестный или новый ключ по умолчанию пересоздаёт вид: это безопаснее, чем не применить настройку
+    internal fun effectOf(k: String): Effect = when {
+        k == "ghOn" || k == "ghRepo" -> Effect.BUILD
+        k == "roadManual" || k == "roadAuto" || k == "roadTh" -> Effect.ROAD
+        k == "idleCore" -> Effect.IDLE
+        k == "thinFs" -> Effect.FULLSCREEN
+        k == "landscape" -> Effect.LANDSCAPE
+        k == "screenGlow" || (k.startsWith("glow") && k != "glowI") -> Effect.GLOW
+        k in logicKeys || listOf("lk", "clip", "ai", "id", "hap").any { k.startsWith(it) && k != "idleShow" } -> Effect.LOGIC
+        else -> Effect.VIEW
+    }
+
+    @Synchronized
     fun load(ctx: Context) {
         val p = sp(ctx)
         val m = HashMap<String, Any>()
@@ -104,22 +127,50 @@ object IslandPrefs {
     }
 
     fun setAll(ctx: Context, values: Map<String, Any>, refresh: Boolean = true) {
+        val changed = commit(ctx, values)
+        // побочные эффекты вне блокировки
+        if (refresh && changed.isNotEmpty()) IslandHost.onSettingsChanged(ctx.applicationContext, changed)
+    }
+
+    /** Сохраняет значения и возвращает только реально изменившиеся ключи. */
+    @Synchronized
+    private fun commit(ctx: Context, values: Map<String, Any>): Set<String> {
         ensureLoaded(ctx)
         val e = sp(ctx).edit()
         val next = HashMap(map)
-        for ((k, v) in values) {
-            if (!defaults.containsKey(k)) continue
+        val changed = HashSet<String>()
+        for ((k, raw) in values) {
+            val v = coerce(k, raw) ?: continue
+            val old: Any = when (defaults[k]) {
+                is Boolean -> b(k)
+                is String -> s(k)
+                is Int -> i(k)
+                else -> f(k)
+            }
+            if (old == v) continue
             when (v) {
                 is Boolean -> e.putBoolean(k, v)
                 is String -> e.putString(k, v)
                 is Int -> e.putInt(k, v)
-                is Number -> e.putFloat(k, v.toFloat())
+                is Float -> e.putFloat(k, v)
             }
             next[k] = v
+            changed += k
         }
-        e.apply()
-        map = next
-        if (refresh) IslandHost.refresh()
+        if (changed.isNotEmpty()) {
+            e.apply()
+            map = next
+        }
+        return changed
+    }
+
+    /** Приводит значение к типу ключа; null — ключ неизвестен или значение кривое. */
+    private fun coerce(k: String, raw: Any): Any? = when (defaults[k]) {
+        is Boolean -> raw as? Boolean
+        is String -> raw as? String
+        is Int -> (raw as? Number)?.toInt()
+        is Float -> (raw as? Number)?.toFloat()?.takeIf { !it.isNaN() && !it.isInfinite() }
+        else -> null
     }
 
     fun module(key: String): Boolean = key !in off
@@ -133,45 +184,62 @@ object IslandPrefs {
         return o.toString()
     }
 
-    fun importJson(ctx: Context, json: String): Boolean = try {
-        val o = org.json.JSONObject(json.trim())
+    fun importJson(ctx: Context, json: String): Boolean {
+        val o = try {
+            org.json.JSONObject(json.trim())
+        } catch (_: Exception) {
+            return false
+        }
         val vals = HashMap<String, Any>()
         for (k in defaults.keys) {
-            if (!o.has(k)) continue
-            val raw = o.get(k)
-            vals[k] = when (defaults[k]) {
-                is Boolean -> raw as Boolean
-                is String -> raw.toString()
-                is Int -> (raw as Number).toInt()
-                else -> (raw as Number).toFloat()
-            }
+            val raw = o.opt(k) ?: continue
+            vals[k] = raw // тип проверяет coerce(): кривое поле пропускается
         }
-        setAll(ctx, vals, false)
+        val changed = commit(ctx, vals)
         val arr = o.optJSONArray("off")
-        val offNew = HashSet<String>()
-        if (arr != null) for (i in 0 until arr.length()) offNew += arr.getString(i)
-        sp(ctx).edit().putStringSet("off_modules", offNew).apply()
-        off = offNew
-        IslandHost.refresh()
-        true
-    } catch (_: Exception) {
-        false
+        // нет поля — все модули включены; поле кривого типа — не трогаем
+        val modules = if (arr != null || !o.has("off")) {
+            val offNew = HashSet<String>()
+            if (arr != null) for (i in 0 until arr.length()) (arr.opt(i) as? String)?.let { offNew += it }
+            replaceModules(ctx, offNew)
+        } else false
+        if (changed.isNotEmpty() || modules) IslandHost.onSettingsChanged(ctx.applicationContext, changed)
+        return true
     }
 
     fun setModule(ctx: Context, key: String, on: Boolean) {
+        if (toggleModule(ctx, key, on)) IslandHost.onSettingsChanged(ctx.applicationContext, emptySet())
+    }
+
+    @Synchronized
+    private fun toggleModule(ctx: Context, key: String, on: Boolean): Boolean {
         ensureLoaded(ctx)
-        val next = if (on) off - key else off + key
+        return replaceModules(ctx, if (on) off - key else off + key)
+    }
+
+    @Synchronized
+    private fun replaceModules(ctx: Context, next: Set<String>): Boolean {
+        if (next == off) return false
         sp(ctx).edit().putStringSet("off_modules", next).apply()
         off = next
-        IslandHost.refresh()
+        return true
     }
 
     fun reset(ctx: Context) {
+        val (changed, modules) = clearAll(ctx)
+        if (changed.isNotEmpty() || modules) IslandHost.onSettingsChanged(ctx.applicationContext, changed)
+    }
+
+    @Synchronized
+    private fun clearAll(ctx: Context): Pair<Set<String>, Boolean> {
+        ensureLoaded(ctx)
+        val changed = commit(ctx, defaults)
+        val modules = off.isNotEmpty()
         val e = sp(ctx).edit()
         for (k in defaults.keys) e.remove(k)
         e.remove("off_modules").apply()
         load(ctx)
-        IslandHost.refresh()
+        return changed to modules
     }
 
     /** Готовые пресеты стиля. Функции не трогают, кроме пресета «Максимум функций». */

@@ -7,6 +7,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.net.Uri
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import androidx.core.content.ContextCompat
 import com.jarvis.app.JarvisApp
 import kotlinx.coroutines.Job
@@ -24,6 +26,30 @@ object BuildTracker {
     private var lastDoneId = -1L
     private var seenFirst = false
     private var activeRepo = ""
+    private val repoRe = Regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+    private val main = Handler(Looper.getMainLooper())
+    private var dlReceiver: BroadcastReceiver? = null
+    private var dlId = -1L
+    private var dlTimeout: Runnable? = null
+    private val timeFormat = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue() =
+            SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
+    }
+
+    /** Отписывает ожидание загрузки APK. Только Main. */
+    fun cleanup() {
+        dlTimeout?.let { main.removeCallbacks(it) }
+        dlTimeout = null
+        val app = IslandHost.app()
+        dlReceiver?.let {
+            try {
+                app?.unregisterReceiver(it)
+            } catch (_: Exception) {
+            }
+        }
+        dlReceiver = null
+        dlId = -1L
+    }
 
     fun sync() {
         val app = IslandHost.app() ?: return
@@ -32,9 +58,16 @@ object BuildTracker {
             job?.cancel()
             job = null
             IslandBus.remove("build")
+            cleanup()
             return
         }
         val repo = IslandPrefs.s("ghRepo").trim()
+        if (!repoRe.matches(repo)) {
+            job?.cancel()
+            job = null
+            IslandBus.remove("build")
+            return
+        }
         if (job?.isActive == true && repo == activeRepo) return
         job?.cancel()
         activeRepo = repo
@@ -43,18 +76,29 @@ object BuildTracker {
     }
 
     private suspend fun loop(app: JarvisApp, repo: String) {
+        var denied = 0
         while (true) {
             var active = false
+            var status = 0
             try {
-                val run = fetchRun(app, repo)
+                val run = fetchRun(app, repo) { status = it }
                 if (run != null) active = handle(app, repo, run)
             } catch (_: Exception) {
             }
-            delay(if (active) 12_000L else 90_000L)
+            // нет доступа или репозитория: не долбим API каждые 90 с
+            denied = if (status == 401 || status == 403 || status == 404) denied + 1 else 0
+            delay(
+                when {
+                    denied == 1 -> 10 * 60_000L
+                    denied > 1 -> 15 * 60_000L
+                    active -> 12_000L
+                    else -> 90_000L
+                }
+            )
         }
     }
 
-    private fun request(app: JarvisApp, url: String): String? {
+    private fun request(app: JarvisApp, url: String, onStatus: (Int) -> Unit = {}): String? {
         val c = URL(url).openConnection() as HttpURLConnection
         return try {
             c.connectTimeout = 8000
@@ -63,7 +107,9 @@ object BuildTracker {
             c.setRequestProperty("User-Agent", "birfort/4.0")
             val token = app.secure.githubToken()
             if (token.isNotBlank()) c.setRequestProperty("Authorization", "Bearer $token")
-            if (c.responseCode in 200..299) c.inputStream.bufferedReader().use { it.readText() } else null
+            val code = c.responseCode
+            onStatus(code)
+            if (code in 200..299) c.inputStream.bufferedReader().use { it.readText() } else null
         } catch (_: Exception) {
             null
         } finally {
@@ -71,13 +117,13 @@ object BuildTracker {
         }
     }
 
-    private fun fetchRun(app: JarvisApp, repo: String): JSONObject? {
-        val raw = request(app, "https://api.github.com/repos/$repo/actions/runs?per_page=1") ?: return null
+    private fun fetchRun(app: JarvisApp, repo: String, onStatus: (Int) -> Unit): JSONObject? {
+        val raw = request(app, "https://api.github.com/repos/$repo/actions/runs?per_page=1", onStatus) ?: return null
         return JSONObject(raw).optJSONArray("workflow_runs")?.optJSONObject(0)
     }
 
     private fun parseTime(s: String): Long = try {
-        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }.parse(s)?.time ?: 0L
+        timeFormat.get()?.parse(s)?.time ?: 0L
     } catch (_: Exception) {
         0L
     }
@@ -162,15 +208,13 @@ object BuildTracker {
                         .setTitle(name)
                         .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                         .setDestinationInExternalFilesDir(app, Environment.DIRECTORY_DOWNLOADS, name)
+                    cleanup() // прежний receiver не должен остаться висеть
                     val id = dm.enqueue(req)
                     IslandApi.note("Загрузка", "Скачиваю $name…", 4000L)
                     val r = object : BroadcastReceiver() {
                         override fun onReceive(c: Context, i: Intent) {
                             if (i.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L) != id) return
-                            try {
-                                app.unregisterReceiver(this)
-                            } catch (_: Exception) {
-                            }
+                            cleanup()
                             val uri = dm.getUriForDownloadedFile(id) ?: return
                             try {
                                 app.startActivity(
@@ -183,6 +227,11 @@ object BuildTracker {
                         }
                     }
                     ContextCompat.registerReceiver(app, r, IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE), ContextCompat.RECEIVER_EXPORTED)
+                    dlReceiver = r
+                    dlId = id
+                    val timeout = Runnable { if (dlId == id) cleanup() }
+                    dlTimeout = timeout
+                    main.postDelayed(timeout, 15 * 60_000L)
                 } catch (e: Exception) {
                     IslandApi.note("Сборка", "Не удалось скачать: " + (e.message ?: ""))
                     open(app, fallback)

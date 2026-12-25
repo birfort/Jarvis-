@@ -1,5 +1,12 @@
 package com.jarvis.app.ui.dotify
 
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import com.jarvis.app.JarvisApp
+import com.jarvis.app.ui.SeasonKind
+import com.jarvis.app.ui.SeasonOverlay
+import com.jarvis.app.ui.SeasonPrefs
+import com.jarvis.app.ui.seasonDrift
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -72,6 +79,13 @@ private val CardBg = Color(0xFF0F1A17).copy(alpha = 0.90f)
 private val SchemeBg = Color(0xFF1B2A29)
 private val SchemeFg = Color(0xFF5D8E96)
 private val SchemeLine = Color.White.copy(alpha = 0.38f)
+private val GlassRim = Color.White.copy(alpha = 0.08f)
+
+/** Тонкий разделитель по верхнему краю строки внутри Card. */
+private fun Modifier.rowLine(): Modifier = drawBehind {
+    val inset = 16.dp.toPx()
+    drawLine(GlassRim, Offset(inset, 0f), Offset(size.width - inset, 0f), 0.5.dp.toPx())
+}
 
 // Порядок и семантика (ids совпадают с ThemeController, чтобы сохранённые настройки не сломались)
 private val PLAYER_VIEWS = listOf("Стандартный", "Пластинка", "Большой")
@@ -102,6 +116,10 @@ fun DotifyCustomizationHost(controller: ThemeController, tier: Tier, onDismiss: 
     val preset by controller.currentPreset.collectAsState()
     val family = rememberFontFamily(controller)
     val accent = preset.accent
+    SeasonPrefs.init(LocalContext.current.applicationContext as JarvisApp)
+    val canvasMode by controller.canvasBgMode.collectAsState()
+    // свои «Лепестки» Dotify (canvas == 1) и весенняя сакура не накладываются
+    val doublePetals = canvasMode == 1 && SeasonPrefs.effectiveSeason() == SeasonKind.SPRING
 
     val title = when (route) {
         "player" -> "Плеер"
@@ -116,18 +134,23 @@ fun DotifyCustomizationHost(controller: ThemeController, tier: Tier, onDismiss: 
     ) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             LiveGlassBackground(controller = controller, modifier = Modifier.fillMaxSize())
+            if (!doublePetals) SeasonOverlay(Modifier.fillMaxSize(), compact = true)
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         Modifier.size(52.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
+                            .border(1.dp, GlassRim, CircleShape)
                             .clickable { if (route == "home") onDismiss() else route = "home" },
                         contentAlignment = Alignment.Center
                     ) { Icon(Icons.Rounded.ArrowBack, "Назад", tint = Color.White) }
                     Spacer(Modifier.width(12.dp))
-                    Box(
-                        Modifier.weight(1f).height(52.dp).clip(RoundedCornerShape(26.dp)).background(Color.Black.copy(alpha = 0.55f)),
-                        contentAlignment = Alignment.Center
-                    ) { PText(title, size = 20.sp, weight = FontWeight.Bold, family = family, maxLines = 1) }
+                    Box(Modifier.weight(1f).seasonDrift(cornerRadiusDp = 26.dp, driftHeightDp = 7.dp)) {
+                        Box(
+                            Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(26.dp)).background(Color.Black.copy(alpha = 0.55f))
+                                .border(1.dp, GlassRim, RoundedCornerShape(26.dp)),
+                            contentAlignment = Alignment.Center
+                        ) { PText(title, size = 20.sp, weight = FontWeight.Bold, family = family, maxLines = 1) }
+                    }
                 }
                 Column(
                     Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
@@ -152,6 +175,18 @@ fun DotifyCustomizationHost(controller: ThemeController, tier: Tier, onDismiss: 
 }
 
 // ============================ HOME ============================
+
+/** Декодирует картинку уменьшенной: сначала только размеры, затем с inSampleSize. */
+private fun decodeThumb(path: String, target: Int): android.graphics.Bitmap? {
+    val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    android.graphics.BitmapFactory.decodeFile(path, o)
+    if (o.outWidth <= 0 || o.outHeight <= 0) return null
+    var sample = 1
+    while (maxOf(o.outWidth, o.outHeight) / (sample * 2) >= target) sample *= 2
+    o.inJustDecodeBounds = false
+    o.inSampleSize = sample
+    return android.graphics.BitmapFactory.decodeFile(path, o)
+}
 
 @Composable
 private fun HomeScreen(
@@ -225,7 +260,7 @@ private fun HomeScreen(
                         val bmp by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, name) {
                             value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                                 ps.assetPath(name)?.let { p ->
-                                    try { android.graphics.BitmapFactory.decodeFile(p)?.asImageBitmap() } catch (_: Exception) { null }
+                                    try { decodeThumb(p, 128)?.asImageBitmap() } catch (_: Exception) { null }
                                 }
                             }
                         }
@@ -239,11 +274,16 @@ private fun HomeScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             bmp?.let { Image(it, null, contentScale = ContentScale.Fit, modifier = Modifier.size(40.dp)) }
+                            // зона нажатия 36 dp, видимый кружок прежний
                             Box(
-                                Modifier.align(Alignment.TopEnd).size(20.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.6f))
-                                    .clickable { ps.deleteAsset(name) },
-                                contentAlignment = Alignment.Center
-                            ) { Icon(Icons.Rounded.Close, "Удалить", tint = Color.White, modifier = Modifier.size(12.dp)) }
+                                Modifier.align(Alignment.TopEnd).size(36.dp).clickable { ps.deleteAsset(name) },
+                                contentAlignment = Alignment.TopEnd
+                            ) {
+                                Box(
+                                    Modifier.size(20.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.6f)),
+                                    contentAlignment = Alignment.Center
+                                ) { Icon(Icons.Rounded.Close, "Удалить", tint = Color.White, modifier = Modifier.size(12.dp)) }
+                            }
                         }
                     }
                 }
@@ -271,19 +311,22 @@ private fun HomeScreen(
     Card {
         presets.forEach { p ->
             Row(
-                Modifier.fillMaxWidth().clickable {
+                Modifier.fillMaxWidth().rowLine().clickable {
                     try { c.applySnapshot(org.json.JSONObject(p.json), tier) } catch (_: Exception) {}
                     Toast.makeText(ctx, "Пресет «${p.name}» применён", Toast.LENGTH_SHORT).show()
-                }.padding(horizontal = 18.dp, vertical = 14.dp),
+                }.padding(start = 18.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 PText(p.name, size = 16.sp, family = family, modifier = Modifier.weight(1f), maxLines = 1)
-                Icon(Icons.Rounded.Close, "Удалить", tint = Color.White.copy(alpha = 0.6f), modifier = Modifier.size(22.dp).clickable { ps.deletePreset(p.id) })
+                IconButton(onClick = { ps.deletePreset(p.id) }, modifier = Modifier.size(40.dp)) {
+                    Icon(Icons.Rounded.Close, "Удалить", tint = Color.White.copy(alpha = 0.6f), modifier = Modifier.size(22.dp))
+                }
             }
         }
         Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.Center) {
             Pill("Сохранить текущий", accent, family) {
-                val name = "Пресет ${presets.size + 1}"
+                val name = generateSequence(1) { it + 1 }.map { "Пресет $it" }
+                    .first { candidate -> presets.none { it.name == candidate } }
                 if (ps.savePreset(name, c.snapshotAll(), tier)) {
                     Toast.makeText(ctx, "Сохранено: $name", Toast.LENGTH_SHORT).show()
                 } else {
@@ -345,7 +388,7 @@ private fun PlayerScreen(c: ThemeController, tier: Tier, accent: Color, family: 
         InfoRow("Заголовок", "Где стоит название трека", family, { TitleScheme(title) }) { dialog = "title" }
         InfoRow("Ползунок", "Вид полосы перемотки", family, { SeekMini(seek, accent) }, onSeek)
         InfoRow("Кнопка воспроизведения", "Форма кнопки воспроизведения", family, { PlaySchemeBox(play) }) { dialog = "play" }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().rowLine().padding(horizontal = 18.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 PText("Обложка в обложке", size = 16.sp, weight = FontWeight.SemiBold, family = family)
                 PText("Показывать маленькую обложку в плеере", size = 12.sp, color = Color.White.copy(alpha = 0.6f), family = family)
@@ -384,10 +427,10 @@ private fun MiniScreen(c: ThemeController, accent: Color, family: FontFamily?) {
         }
     }
     Card {
-        ValueRow("Фон", "Фон мини-плеера", MINI_BG[bg], family) { dialog = "bg" }
-        ValueRow("Форма обложки", "Форма обложки в нём", MINI_COVER[cover], family) { dialog = "cover" }
-        ValueRow("Скругление границ", "Форма его краёв", MINI_CORNER[corner], family) { dialog = "corner" }
-        ValueRow("Индикаторы прогресса", "Где виден прогресс", MINI_PROGRESS[progress], family) { dialog = "progress" }
+        ValueRow("Фон", "Фон мини-плеера", MINI_BG.getOrElse(bg) { "" }, family) { dialog = "bg" }
+        ValueRow("Форма обложки", "Форма обложки в нём", MINI_COVER.getOrElse(cover) { "" }, family) { dialog = "cover" }
+        ValueRow("Скругление границ", "Форма его краёв", MINI_CORNER.getOrElse(corner) { "" }, family) { dialog = "corner" }
+        ValueRow("Индикаторы прогресса", "Где виден прогресс", MINI_PROGRESS.getOrElse(progress) { "" }, family) { dialog = "progress" }
     }
     when (dialog) {
         "bg" -> ChoiceDialog("Фон", MINI_BG, bg, family, accent, { ps.miniBg.value = it }) { dialog = "" }
@@ -442,7 +485,7 @@ private fun GesturesScreen(c: ThemeController, accent: Color, family: FontFamily
 
 @Composable
 private fun Card(content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(CardBg), content = content)
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(CardBg).border(1.dp, GlassRim, RoundedCornerShape(28.dp)), content = content)
 }
 
 @Composable
@@ -460,7 +503,7 @@ private fun Pill(text: String, accent: Color, family: FontFamily?, onClick: () -
 
 @Composable
 private fun ValueRow(title: String, subtitle: String, value: String, family: FontFamily?, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 18.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().rowLine().clickable(onClick = onClick).padding(horizontal = 18.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             PText(title, size = 16.sp, weight = FontWeight.SemiBold, family = family)
             if (subtitle.isNotBlank()) PText(subtitle, size = 12.sp, color = Color.White.copy(alpha = 0.6f), family = family)
@@ -475,7 +518,7 @@ private fun ValueRow(title: String, subtitle: String, value: String, family: Fon
 @Composable
 private fun SelectRow(name: String, selected: Boolean, lock: Tier?, family: FontFamily?, preview: @Composable () -> Unit, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp)
+        Modifier.fillMaxWidth().rowLine().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp)
             .graphicsLayer { alpha = if (lock == null) 1f else 0.55f },
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -490,7 +533,7 @@ private fun SelectRow(name: String, selected: Boolean, lock: Tier?, family: Font
 
 @Composable
 private fun InfoRow(title: String, subtitle: String, family: FontFamily?, trailing: @Composable () -> Unit, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().rowLine().clickable(onClick = onClick).padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             PText(title, size = 16.sp, weight = FontWeight.SemiBold, family = family)
             PText(subtitle, size = 12.sp, color = Color.White.copy(alpha = 0.6f), family = family)
@@ -513,7 +556,8 @@ private fun ChoiceDialog(title: String, options: List<String>, selected: Int, fa
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 options.forEachIndexed { i, label ->
                     Row(
-                        Modifier.fillMaxWidth().clickable { onPick(i); onDismiss() }.padding(horizontal = 22.dp, vertical = 14.dp),
+                        Modifier.fillMaxWidth().background(if (i == selected) accent.copy(alpha = 0.12f) else Color.Transparent)
+                            .clickable { onPick(i); onDismiss() }.padding(horizontal = 22.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         PText(label, size = 16.sp, family = family, color = if (i == selected) accent else Color.White, weight = if (i == selected) FontWeight.Bold else null, modifier = Modifier.weight(1f))

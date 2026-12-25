@@ -23,6 +23,9 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
 import android.view.Choreographer
+import com.jarvis.app.JarvisApp
+import com.jarvis.app.ui.SeasonKind
+import com.jarvis.app.ui.SeasonPrefs
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
@@ -401,7 +404,18 @@ class IslandView(ctx: Context, private val host: IslandHost) : View(ctx) {
     private var lastTapAt = 0L
     private var lastTapToggled = false
     private val ellChip = Array(3) { Ell() }
-    private var skipFrame = false
+    // мини-погода: всё выделено заранее, в onDraw аллокаций нет
+    private var season = SeasonKind.OFF
+    private var seasonCount = 12
+    private var seasonCheckedAt = 0L
+    private val wx = FloatArray(12) { (it * 0.618f + 0.07f) % 1f }
+    private val wy = FloatArray(12) { (it * 0.377f + 0.13f) % 1f }
+    private val weatherPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val petal = RectF()
+    private val driftPath = Path()
+    private val driftBounds = RectF()
+    private var offsetShown = Long.MIN_VALUE
+    private var offsetLabel = ""
     private var contentFade: ValueAnimator? = null
 
     private var frameQueued = false
@@ -409,12 +423,8 @@ class IslandView(ctx: Context, private val host: IslandHost) : View(ctx) {
         frameQueued = false
         // v8.0: экран выключен — перерисовка стоит (0 FPS), возобновит PowerGate.
         if (!com.jarvis.app.v8.PowerGate.screenOn) return@FrameCallback
-        if (ecoFps) {
-            skipFrame = !skipFrame
-            if (!skipFrame) invalidate()
-        } else {
-            invalidate()
-        }
+        if (SystemClock.uptimeMillis() - seasonCheckedAt > 2000L) refreshSeason()
+        invalidate()
         if (needsFrames()) scheduleFrame()
     }
 
@@ -458,6 +468,7 @@ class IslandView(ctx: Context, private val host: IslandHost) : View(ctx) {
 
     fun onBusChanged() {
         if (released) return
+        refreshSeason()
         val cur = IslandBus.current() ?: return
         themeAccent = host.accent()
         val first = item == null
@@ -643,6 +654,7 @@ class IslandView(ctx: Context, private val host: IslandHost) : View(ctx) {
     /** v8.0: возобновить цикл после пробуждения экрана. */
     fun resumeFrames() {
         if (item?.kind == Kind.IDLE) startSensors()
+        refreshSeason()
         scheduleFrame()
         invalidate()
     }
@@ -650,11 +662,97 @@ class IslandView(ctx: Context, private val host: IslandHost) : View(ctx) {
     private fun scheduleFrame() {
         if (frameQueued || released || !isAttachedToWindow || !com.jarvis.app.v8.PowerGate.screenOn) return
         frameQueued = true
-        val delayMs = if (item?.kind == Kind.IDLE && !ecoFps) 24L else 0L
+        // eco30 по времени, а не через кадр: на 90/120 Гц тоже около 30 FPS
+        val delayMs = if (ecoFps) 28L else if (item?.kind == Kind.IDLE) 24L else if (!busyFrames()) 28L else 0L
         Choreographer.getInstance().postFrameCallbackDelayed(frameCb, delayMs)
     }
 
-    private fun needsFrames(): Boolean {
+    private fun needsFrames(): Boolean = busyFrames() || weatherOn()
+
+    private fun refreshSeason() {
+        seasonCheckedAt = SystemClock.uptimeMillis()
+        val app = context.applicationContext as? JarvisApp ?: return
+        SeasonPrefs.init(app)
+        SeasonPrefs.syncAnim()
+        season = if (SeasonPrefs.island && SeasonPrefs.anim != "off") SeasonPrefs.effectiveSeason() else SeasonKind.OFF
+        seasonCount = if (SeasonPrefs.anim == "save") 8 else 12
+    }
+
+    private fun weatherOn(): Boolean {
+        val it = item ?: return false
+        return season != SeasonKind.OFF && !released && com.jarvis.app.v8.PowerGate.screenOn && expandedFor(it)
+    }
+
+    private fun drawWeather(c: Canvas, dt: Float, t: Float) {
+        val w = rect.width()
+        val h = rect.height()
+        val p = weatherPaint
+        for (i in 0 until seasonCount) {
+            val v = (i % 4) / 3f
+            val sway = sin(t * (0.8f + v) + i)
+            when (season) {
+                SeasonKind.WINTER -> wy[i] += dt * (0.07f + 0.06f * v)
+                SeasonKind.SPRING -> { wy[i] += dt * (0.09f + 0.07f * v); wx[i] += dt * 0.04f }
+                SeasonKind.AUTUMN -> { wy[i] += dt * (0.55f + 0.3f * v); wx[i] -= dt * 0.08f }
+                else -> { wx[i] += dt * 0.02f * sway; wy[i] += dt * 0.015f * sin(t + i * 2f) }
+            }
+            wx[i] = (wx[i] + 1f) % 1f
+            wy[i] = (wy[i] + 1f) % 1f
+            val x = rect.left + wx[i] * w
+            val y = rect.top + wy[i] * h
+            when (season) {
+                SeasonKind.WINTER -> {
+                    val sx = x + sway * dp(3f)
+                    p.color = 0x30FFFFFF
+                    c.drawCircle(sx, y, dp(1.8f + v), p)
+                    p.color = 0xA0FFFFFF.toInt()
+                    c.drawCircle(sx, y, dp(0.8f + 0.6f * v), p)
+                }
+                SeasonKind.SPRING -> {
+                    p.color = 0x99FFB7D0.toInt()
+                    val s = c.save()
+                    c.translate(x + sway * dp(4f), y)
+                    c.rotate(sway * 55f + i * 30f)
+                    petal.set(-dp(2.8f), -dp(1.5f), dp(2.8f), dp(1.5f))
+                    c.drawOval(petal, p)
+                    c.restoreToCount(s)
+                }
+                SeasonKind.AUTUMN -> {
+                    p.color = 0x668FC8FF
+                    p.strokeWidth = dp(0.9f)
+                    c.drawLine(x, y, x - dp(2f), y + dp(7f + 3f * v), p)
+                }
+                else -> if (i % 3 != 2) {
+                    val glow = 0.5f + 0.5f * sin(t * (1.1f + v) + i * 1.9f)
+                    p.color = 0xFFFFD27A.toInt()
+                    p.alpha = (50 * glow).toInt()
+                    c.drawCircle(x, y, dp(4f), p)
+                    p.alpha = (210 * glow).toInt()
+                    c.drawCircle(x, y, dp(1.3f), p)
+                }
+            }
+        }
+        if (season != SeasonKind.WINTER && season != SeasonKind.SPRING) return
+        // мини-сугроб у нижней кромки; путь строится заново только при смене размера
+        if (driftBounds != rect) {
+            driftBounds.set(rect)
+            val b = rect.bottom
+            driftPath.reset()
+            driftPath.moveTo(rect.left, b)
+            driftPath.lineTo(rect.left, b - dp(5f))
+            val step = w / 6f
+            for (k in 0 until 6) {
+                val x = rect.left + step * k
+                driftPath.quadTo(x + step / 2f, b - dp(if (k % 2 == 0) 2f else 6f), x + step, b - dp(if (k % 3 == 0) 3f else 4f))
+            }
+            driftPath.lineTo(rect.right, b)
+            driftPath.close()
+        }
+        p.color = if (season == SeasonKind.WINTER) 0x55FFFFFF else 0x55FFB7D0
+        c.drawPath(driftPath, p)
+    }
+
+    private fun busyFrames(): Boolean {
         val it = item ?: return false
         return when (it.kind) {
             Kind.MUSIC -> MediaIslandController.playing || vinylSpeed > 1f || scratching || scratchCand || kotlin.math.abs(vinylScale - 1f) > 0.002f
@@ -922,6 +1020,7 @@ class IslandView(ctx: Context, private val host: IslandHost) : View(ctx) {
             chargePaint.shader = sh
             canvas.drawRect(rect, chargePaint)
         }
+        if (weatherOn()) drawWeather(canvas, dtF, t)
         val shiftX = left + (curW - tW) / 2f
         originX = shiftX
         originY = top
@@ -944,7 +1043,7 @@ class IslandView(ctx: Context, private val host: IslandHost) : View(ctx) {
         }
 
         canvas.restoreToCount(gs)
-        if (it.kind == Kind.TIMER) postInvalidateDelayed(250)
+        if (it.kind == Kind.TIMER && com.jarvis.app.v8.PowerGate.screenOn) postInvalidateDelayed(250)
         if (needsFrames()) scheduleFrame()
     }
 
@@ -1777,7 +1876,11 @@ class IslandView(ctx: Context, private val host: IslandHost) : View(ctx) {
         c.drawText("+0.5с", plusL + pw / 2f, baseline(pillP, top + h / 2f), pillP)
         val off = MediaIslandController.lyricsOffsetMs
         if (off != 0L) {
-            val label = (if (off > 0) "+" else "\u2212") + "%.1f".format(abs(off) / 1000f) + "с"
+            if (off != offsetShown) {
+                offsetShown = off
+                offsetLabel = (if (off > 0) "+" else "\u2212") + "%.1f".format(abs(off) / 1000f) + "с"
+            }
+            val label = offsetLabel
             pillP.textAlign = Paint.Align.RIGHT
             c.drawText(label, minusL - dp(6f), baseline(pillP, top + h / 2f), pillP)
             pillP.textAlign = Paint.Align.CENTER

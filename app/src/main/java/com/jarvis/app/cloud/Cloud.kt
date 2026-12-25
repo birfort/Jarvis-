@@ -35,6 +35,7 @@ data class CloudState(
     val users: List<Profile> = emptyList(),
     val requests: List<AccessReq> = emptyList(),
     val treasury: List<TreasuryRow> = emptyList(),
+    val treasuryLoaded: Boolean = false,
     val loadErrors: Map<String, String> = emptyMap(),
     val busy: Boolean = false,
     val toast: String = "",
@@ -124,6 +125,7 @@ object Cloud {
                 users = emptyList(),
                 requests = emptyList(),
                 treasury = emptyList(),
+                treasuryLoaded = false,
                 loadErrors = emptyMap(),
                 busy = false
             )
@@ -1012,14 +1014,18 @@ object Cloud {
 
     fun adminLoadTreasury() = act {
         if (!requireRoot()) return@act
-        safe("treasury") {
+        _s.update { it.copy(loadErrors = it.loadErrors - "treasury") }
+        repeat(2) { attempt ->
             try {
                 val rows = Supa.get(Schema.TREASURY, "select" to "*", "order" to "created_at.desc", "limit" to "200").objects()
-                _s.update { it.copy(treasury = rows.map { r -> TreasuryRow.from(r) }) }
-            } catch (e: SupaException) {
-                if (isMissingSchemaError(e.code, e.message)) _s.update { it.copy(treasury = emptyList()) }
+                _s.update { it.copy(treasury = rows.map { r -> TreasuryRow.from(r) }, treasuryLoaded = true) }
+                return@act
+            } catch (e: CancellationException) {
                 throw e
+            } catch (e: Exception) {
+                if (attempt == 0) delay(1500L)
             }
         }
+        _s.update { it.copy(loadErrors = it.loadErrors + ("treasury" to "Не удалось загрузить казну. Нажмите «Обновить».")) }
     }
 }

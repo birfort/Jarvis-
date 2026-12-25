@@ -56,6 +56,8 @@ object SpectrumTap {
     @Volatile private var bpmValid = false
 
     private var viz: Visualizer? = null
+    /** Не null — анализатор нужен, но экран погашен: запустим после включения. */
+    private var pending: Context? = null
     private val beats = ArrayList<Long>()
 
     /** Детектор всплеска: положительный поток энергии полосы выше адаптивного порога. */
@@ -202,8 +204,14 @@ object SpectrumTap {
     fun start(ctx: Context, force: Boolean = false) {
         if (active || (!force && !IslandPrefs.b("spectrum"))) return
         if (ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
+        if (!com.jarvis.app.v8.PowerGate.screenOn) {
+            pending = ctx.applicationContext
+            return
+        }
+        var v0: Visualizer? = null
         try {
             val v = Visualizer(0)
+            v0 = v
             v.enabled = false
             val range = Visualizer.getCaptureSizeRange()
             v.captureSize = min(range[1], 1024).coerceAtLeast(range[0])
@@ -213,17 +221,30 @@ object SpectrumTap {
             active = true
             lastVocalAt = SystemClock.uptimeMillis()
         } catch (_: Exception) {
-            stop()
+            // v ещё не в viz: освобождаем явно, иначе нативный объект утечёт
+            try { v0?.release() } catch (_: Exception) {}
+            stop(true)
         }
+    }
+
+    /** Экран погашен: освобождаем Visualizer и запоминаем, что он был нужен. */
+    fun suspendForScreenOff(ctx: Context) {
+        if (!active) return
+        stop(true)
+        pending = ctx.applicationContext
+    }
+
+    fun resumeAfterScreenOn() {
+        val c = pending ?: return
+        pending = null
+        start(c, force = true)
     }
 
     fun stop(force: Boolean = false) {
         if (hold && !force) return
-        try {
-            viz?.enabled = false
-            viz?.release()
-        } catch (_: Exception) {
-        }
+        pending = null
+        try { viz?.enabled = false } catch (_: Exception) {}
+        try { viz?.release() } catch (_: Exception) {}
         viz = null
         active = false
         bands = FloatArray(6)

@@ -59,6 +59,8 @@ object TrackArtworkCache {
         if (!url.isNullOrBlank()) knownCovers[key(artist, title)] = url
     }
 
+    fun knownUrl(artist: String, title: String): String? = knownCovers[key(artist, title)]
+
     /** Ключ кэша: очищенные исполнитель и название в нижнем регистре. */
     fun key(artist: String, title: String): String =
         (LyricsRepository.cleanArtist(artist) + "|" + LyricsRepository.cleanTitle(title)).lowercase().trim()
@@ -104,8 +106,9 @@ object TrackArtworkCache {
             file.delete()
         }
 
-        val res = withTimeoutOrNull(TIMEOUT_MS) {
-            netGate.withPermit { withContext(Dispatchers.IO) { fetch(artist, title) } }
+        // ожидание своей очереди не входит в таймаут: иначе хвост списка «не находился»
+        val res = netGate.withPermit {
+            withTimeoutOrNull(TIMEOUT_MS * 3) { withContext(Dispatchers.IO) { fetch(artist, title) } }
         } ?: Loaded(null, Outcome.ERROR)
 
         val bmp = res.bitmap

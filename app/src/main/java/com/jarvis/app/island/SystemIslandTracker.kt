@@ -33,6 +33,9 @@ object SystemIslandTracker {
     private val snoozeRe = Regex("(?i)отлож|snooze|позже|ещё|еще")
     private val dismissRe = Regex("(?i)выкл|стоп|dismiss|stop|отключ|off")
     private var receiver: BroadcastReceiver? = null
+    private var showChargingTask: Runnable? = null
+    private val stopRe = Regex("(?i)stop|стоп|останов|сброс|reset|delete|удал")
+    private val alarmTimeFormat by lazy { java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()) }
 
     private fun isClock(pkg: String) =
         pkg in clockExact || pkg.contains("deskclock") || pkg.contains("alarmclock") || pkg.endsWith(".clock") ||
@@ -163,7 +166,7 @@ object SystemIslandTracker {
             if (a.actionIntent == null) continue
             var label = a.title?.toString().orEmpty()
             if (label.isBlank()) label = fallback.getOrNull(idx) ?: "Действие ${idx + 1}"
-            val stop = Regex("(?i)stop|стоп|останов|сброс|reset|delete|удал").containsMatchIn(label)
+            val stop = stopRe.containsMatchIn(label)
             list += IslandAction(label, if (stop) Tone.DANGER else Tone.ACCENT, dismissAfter = false) {
                 IslandUtil.send(a.actionIntent)
             }
@@ -267,7 +270,15 @@ object SystemIslandTracker {
 
     fun stopPolling() {
         main.removeCallbacks(nextAlarmTask)
+        cancelDelayed()
         IslandBus.remove("nextalarm")
+    }
+
+    private fun cancelDelayed() {
+        showChargingTask?.let { main.removeCallbacks(it) }
+        main.removeCallbacks(a11yWatchdog)
+        // без сторожа карточка записи осталась бы навсегда
+        IslandBus.remove("record:a11y")
     }
 
     private val nextAlarmTask = object : Runnable {
@@ -284,7 +295,7 @@ object SystemIslandTracker {
             val info = am.nextAlarmClock
             val mins = if (info == null) -1L else (info.triggerTime - System.currentTimeMillis()) / 60_000L
             if (IslandPrefs.b("sunrise") && info != null && mins in 0..15) {
-                val hhmm = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(info.triggerTime))
+                val hhmm = alarmTimeFormat.format(java.util.Date(info.triggerTime))
                 IslandBus.post(IslandItem("nextalarm", Kind.NEXT_ALARM).apply {
                     title = hhmm
                     subtitle = "Будильник через $mins мин"
@@ -302,10 +313,15 @@ object SystemIslandTracker {
     fun registerReceivers(ctx: Context) {
         if (receiversRegistered) return
         val app = ctx.applicationContext
+        val charging = Runnable { showCharging(app) }
+        showChargingTask = charging
         val r = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 when (intent.action) {
-                    Intent.ACTION_POWER_CONNECTED -> main.postDelayed({ showCharging(app) }, 1200)
+                    Intent.ACTION_POWER_CONNECTED -> {
+                        main.removeCallbacks(charging)
+                        main.postDelayed(charging, 1200)
+                    }
                     Intent.ACTION_USER_PRESENT -> IslandWatchdogWorker.ensure(app)
                     BluetoothDevice.ACTION_ACL_CONNECTED -> showBluetooth(app, intent)
                     Intent.ACTION_BATTERY_CHANGED -> BatteryWatch.onBattery(app, intent)
@@ -329,6 +345,7 @@ object SystemIslandTracker {
     }
 
     fun unregisterReceivers(ctx: Context) {
+        cancelDelayed()
         val r = receiver ?: return
         try {
             ctx.applicationContext.unregisterReceiver(r)

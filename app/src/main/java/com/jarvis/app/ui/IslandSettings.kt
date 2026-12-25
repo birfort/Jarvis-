@@ -1,6 +1,19 @@
 package com.jarvis.app.ui
 
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import android.Manifest
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.text.font.FontWeight
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -55,6 +68,7 @@ private class Ch(val key: String, val label: String, val options: List<Pair<Stri
 private class Tx(val key: String, val label: String, val refresh: Boolean = false) : Row2()
 private class Nt(val text: String) : Row2()
 private object ColorRow : Row2()
+private class Md(val key: String, val label: String) : Row2()
 private class Sec(val title: String, val rows: List<Row2>)
 
 private val sections = listOf(
@@ -92,7 +106,6 @@ private val sections = listOf(
         Sw("bassPulse", "Микро-импульс капсулы в удар баса"),
         Sw("edgeWave", "Бегущая цветная волна по контуру (плеер)"),
         Sl("beatTh", "Порог удара баса", 1.1f, 2.0f, "x", 2),
-        Sw("screenGlow", "Радужная рамка экрана при SMS/сообщениях"),
         Sw("tapFx", "Пружина и неоновый блик при нажатии"),
         Sw("aura", "Edge Aura Pulse при уведомлениях"),
         Sw("edgePulse", "Цветовой импульс контура для фоновых уведомлений"),
@@ -203,67 +216,175 @@ private val modules = listOf(
 
 private val swatches = listOf(0xFF3EE0FF, 0xFFFF2D95, 0xFF30D158, 0xFFFFD60A, 0xFFFF453A, 0xFFBF5AF2, 0xFFFF9F0A, 0xFFFFFFFF)
 
+private fun labelOf(row: Row2): String = when (row) {
+    is Sw -> row.label
+    is Sl -> row.label
+    is Ch -> row.label + " " + row.options.joinToString(" ") { it.second }
+    is Tx -> row.label
+    is Nt -> row.text
+    ColorRow -> "Цвет капсулы"
+    is Md -> row.label
+}
+
+private val allSections = sections + Sec(
+    "Что показывать в острове",
+    modules.map { Md(it.first, it.second) } +
+        Nt("Подтверждение шагов агента («Отмена» / «Сразу») отключить нельзя: это защита.")
+)
+
+private val presets = listOf(
+    "micro" to "Микро-минимал", "cyber" to "Кибер-неон 60 FPS", "mono" to "Строгий монохром",
+    "max" to "Максимум функций", "camCenter" to "Камера по центру", "camLeft" to "Камера слева", "drop" to "Капля"
+)
+
 @Composable
-fun IslandSettingsPage(state: UiState, vm: JarvisViewModel) {
+fun IslandSettingsPage(state: UiState, vm: JarvisViewModel, modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
     val j = J()
-    var ver by remember { mutableIntStateOf(0) }
+    var ver by rememberSaveable { mutableIntStateOf(0) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var openSet by rememberSaveable { mutableStateOf(allSections.first().title) }
+    val q = query.trim()
+    val shown = remember(q) {
+        allSections.mapNotNull { sec ->
+            val rows = if (q.isEmpty() || sec.title.contains(q, true)) sec.rows
+            else sec.rows.filter { labelOf(it).contains(q, true) }
+            if (rows.isEmpty()) null else sec to rows
+        }
+    }
 
-    Text("Динамический остров", color = j.accent, fontSize = 22.sp)
-    Text("Изменения применяются сразу. Цвет по умолчанию берётся из темы birfort.", color = j.muted, fontSize = 12.sp)
-    IslandPanel(state.aliases, vm, showSettingsButton = false)
-
-    SectionCard {
-        Text("Готовые пресеты", color = j.accent)
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("micro" to "Микро-минимал", "cyber" to "Кибер-неон 60 FPS", "mono" to "Строгий монохром", "max" to "Максимум функций", "camCenter" to "Камера по центру", "camLeft" to "Камера слева", "drop" to "Капля").forEach { (k, label) ->
-                JOutlinedButton(onClick = {
-                    IslandPrefs.setAll(ctx, IslandPrefs.preset(k))
-                    ver++
-                }) { Text(label) }
+    Box(modifier.fillMaxWidth()) {
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = 10.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item(key = "title", contentType = "header") {
+                Box(Modifier.seasonDrift()) {
+                    SectionCard {
+                        Text("Динамический остров", color = j.text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Изменения применяются сразу.", color = j.muted, fontSize = 12.sp)
+                        OutlinedTextField(
+                            query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
+                            placeholder = { Text("Поиск по настройкам острова") },
+                            trailingIcon = if (query.isEmpty()) null else {
+                                { IconButton(onClick = { query = "" }) { Icon(Icons.Rounded.Close, "Очистить", tint = j.muted) } }
+                            },
+                            colors = fieldColors()
+                        )
+                    }
+                }
             }
-            JOutlinedButton(onClick = {
-                IslandPrefs.reset(ctx)
-                ver++
-            }) { Text("Сбросить по умолчанию") }
-        }
-    }
+            if (q.isEmpty()) {
+                item(key = "presets", contentType = "presets") {
+                    Box(Modifier.seasonDrift()) {
+                        SectionCard {
+                            Text("Пресеты", color = j.accent, fontWeight = FontWeight.SemiBold)
+                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                presets.forEach { (k, label) ->
+                                    Chip(label, false) {
+                                        IslandPrefs.setAll(ctx, IslandPrefs.preset(k))
+                                        ver++
+                                    }
+                                }
+                                Chip("Сбросить по умолчанию", false) {
+                                    IslandPrefs.reset(ctx)
+                                    ver++
+                                }
+                            }
+                        }
+                    }
+                }
+                item(key = "panel", contentType = "panel") { IslandPanel(state.aliases, vm, showSettingsButton = false) }
+                item(key = "weather", contentType = "weather") { IslandWeatherCard() }
+                item(key = "glowPermission", contentType = "permission") { GlowPermissionCard() }
+            }
+            if (shown.isEmpty()) item(key = "empty", contentType = "empty") { Text("Ничего не найдено", color = j.muted) }
 
-    GlowPermissionCard()
+            items(shown, key = { "sec:" + it.first.title }, contentType = { "section" }) { (sec, rows) ->
+                val opened = q.isNotEmpty() || sec.title in openSet.split('|')
+                val first = sec.title == allSections.first().title
+                Box(Modifier.seasonDrift(enabled = first && opened)) {
+                    SectionCard {
+                        Row(
+                            Modifier.fillMaxWidth().clickable(enabled = q.isEmpty()) {
+                                val list = openSet.split('|')
+                                openSet = (if (sec.title in list) list - sec.title else list + sec.title).joinToString("|")
+                            }.padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(sec.title, color = j.accent, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                            Text(rows.count { it !is Nt }.toString(), color = j.muted, fontSize = 12.sp)
+                            Text(if (opened) "▲" else "▼", color = j.muted, fontSize = 12.sp)
+                        }
+                        if (opened) rows.forEach { row ->
+                            Box(Modifier.fillMaxWidth().height(0.5.dp).background(j.text.copy(alpha = 0.12f)))
+                            RowView(row, ver)
+                        }
+                    }
+                }
+            }
 
-    sections.forEach { sec ->
-        SectionCard {
-            Text(sec.title, color = j.accent)
-            sec.rows.forEach { row -> RowView(row, ver) }
-        }
-    }
-
-    QuickTilesCard()
-    ExchangeCard { ver++ }
-    TrackHistoryCard()
-    ClipHistoryCard()
-
-    SectionCard {
-        Text("Что показывать в острове", color = j.accent)
-        modules.forEach { (key, label) ->
-            var on by remember(key, ver) { mutableStateOf(IslandPrefs.module(key)) }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(label, color = j.text, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                Switch(checked = on, onCheckedChange = {
-                    on = it
-                    IslandPrefs.setModule(ctx, key, it)
-                })
+            if (q.isEmpty()) {
+                item(key = "quickTiles", contentType = "quickTiles") { QuickTilesCard(ver) }
+                item(key = "exchange", contentType = "exchange") { ExchangeCard { ver++ } }
+                item(key = "tracks", contentType = "history") { TrackHistoryCard() }
+                item(key = "clips", contentType = "history") { ClipHistoryCard() }
+            }
+            item(key = "actions", contentType = "actions") {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    JButton(onClick = { (ctx.applicationContext as? JarvisApp)?.let { IslandApi.test(it) } }, colors = neonButton()) {
+                        Text("Тест острова")
+                    }
+                    JOutlinedButton(onClick = { EdgeLight.test(ctx) }) { Text("Тест рамки звонка") }
+                    JOutlinedButton(onClick = vm::backPage) { Text("Назад") }
+                }
             }
         }
-        Text("Подтверждение шагов агента («Отмена» / «Сразу») отключить нельзя: это защита.", color = j.muted, fontSize = 12.sp)
+        SeasonOverlay(Modifier.matchParentSize(), compact = true)
     }
+}
 
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        JButton(onClick = { (ctx.applicationContext as? JarvisApp)?.let { IslandApi.test(it) } }, colors = neonButton()) {
-            Text("Тест острова")
+@Composable
+private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
+    val j = J()
+    val shape = RoundedCornerShape(50)
+    Text(
+        label,
+        color = if (selected) j.accent else j.text,
+        fontSize = 12.sp,
+        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+        modifier = Modifier.clip(shape)
+            .background(if (selected) j.accent.copy(alpha = 0.18f) else Color.Transparent)
+            .border(1.dp, if (selected) j.accent else j.muted.copy(alpha = 0.4f), shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    )
+}
+
+@Composable
+private fun IslandWeatherCard() {
+    val app = LocalContext.current.applicationContext as JarvisApp
+    val j = J()
+    SeasonPrefs.init(app)
+    SectionCard {
+        SettingSwitch("Погода в острове", "", SeasonPrefs.island, SeasonPrefs::setIslandEnabled)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("auto" to "Авто", "off" to "Выкл", "winter" to "Снег", "spring" to "Сакура", "summer" to "Светлячки", "autumn" to "Дождик")
+                .forEach { (id, label) -> Chip(label, SeasonPrefs.mode == id) { SeasonPrefs.setSeasonMode(id) } }
         }
-        JOutlinedButton(onClick = { EdgeLight.test(ctx) }) { Text("Тест рамки звонка") }
-        TextButton(onClick = vm::backPage) { Text("Назад") }
+        Text("Режим общий для всего приложения.", color = j.muted, fontSize = 12.sp)
+        Text("Для самого всплывающего окна капсулы — работает после подключения SeasonOverlay в IslandView.", color = j.warn, fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun SwitchLine(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = J().text, fontSize = 14.sp, modifier = Modifier.weight(1f).padding(end = 8.dp))
+        Switch(checked = checked, onCheckedChange = onChange)
     }
 }
 
@@ -274,18 +395,28 @@ private fun RowView(row: Row2, ver: Int) {
     when (row) {
         is Sw -> {
             var on by remember(row.key, ver) { mutableStateOf(IslandPrefs.b(row.key)) }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(row.label, color = j.text, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                Switch(checked = on, onCheckedChange = {
-                    on = it
-                    IslandPrefs.set(ctx, row.key, it)
-                })
+            SwitchLine(row.label, on) {
+                on = it
+                IslandPrefs.set(ctx, row.key, it)
+            }
+        }
+        is Md -> {
+            var on by remember(row.key, ver) { mutableStateOf(IslandPrefs.module(row.key)) }
+            SwitchLine(row.label, on) {
+                on = it
+                IslandPrefs.setModule(ctx, row.key, it)
             }
         }
         is Sl -> {
             var v by remember(row.key, ver) { mutableFloatStateOf(IslandPrefs.f(row.key)) }
             val shown = if (row.decimals == 0) v.toInt().toString() else "%.${row.decimals}f".format(v)
-            Text(row.label + ": " + shown + row.unit, color = j.text, fontSize = 13.sp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(row.label, color = j.text, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                Text(
+                    shown + row.unit, color = j.accent, fontSize = 12.sp,
+                    modifier = Modifier.clip(CircleShape).background(j.accent.copy(alpha = 0.14f)).padding(horizontal = 10.dp, vertical = 3.dp)
+                )
+            }
             Slider(
                 value = v.coerceIn(row.min, row.max),
                 onValueChange = { v = it },
@@ -300,17 +431,15 @@ private fun RowView(row: Row2, ver: Int) {
             Text(row.label, color = j.text, fontSize = 13.sp)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 row.options.forEach { (value, label) ->
-                    val pick = {
+                    Chip(label, cur == value) {
                         cur = value
                         IslandPrefs.set(ctx, row.key, if (row.numeric) value.toFloat() else value)
                     }
-                    if (cur == value) JButton(onClick = pick, colors = neonButton()) { Text(label) }
-                    else JOutlinedButton(onClick = pick) { Text(label) }
                 }
             }
         }
         is Tx -> {
-            var text by remember(row.key, ver) { mutableStateOf(IslandPrefs.s(row.key)) }
+            var text by rememberSaveable(row.key, ver, key = "tx-${row.key}-$ver") { mutableStateOf(IslandPrefs.s(row.key)) }
             OutlinedTextField(
                 text, { text = it }, Modifier.fillMaxWidth(),
                 label = { Text(row.label) }, colors = fieldColors(), singleLine = false, maxLines = 3
@@ -319,16 +448,29 @@ private fun RowView(row: Row2, ver: Int) {
         }
         is Nt -> Text(row.text, color = j.muted, fontSize = 12.sp)
         ColorRow -> {
+            var custom by remember(ver) { mutableStateOf(IslandPrefs.b("customColorOn")) }
+            var color by remember(ver) { mutableIntStateOf(IslandPrefs.i("customColor")) }
             Text("Цвет капсулы", color = j.text, fontSize = 13.sp)
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                JOutlinedButton(onClick = {
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Chip("Как цвет темы", !custom) {
+                    custom = false
                     IslandPrefs.set(ctx, "customColorOn", false)
-                }) { Text("Как цвет темы") }
+                }
                 swatches.forEach { c ->
+                    val on = custom && color == c.toInt()
                     Box(
-                        Modifier.size(34.dp).clip(CircleShape).background(Color(c)).clickable {
-                            IslandPrefs.setAll(ctx, mapOf("customColor" to c.toInt(), "customColorOn" to true))
-                        }
+                        Modifier.size(40.dp)
+                            .border(2.dp, if (on) j.text else Color.Transparent, CircleShape)
+                            .padding(5.dp).clip(CircleShape).background(Color(c))
+                            .clickable {
+                                custom = true
+                                color = c.toInt()
+                                IslandPrefs.setAll(ctx, mapOf("customColor" to c.toInt(), "customColorOn" to true))
+                            }
                     )
                 }
             }
@@ -352,13 +494,19 @@ private fun writeClipboard(ctx: android.content.Context, text: String) {
     }
 }
 
+private fun Modifier.tile(accent: Color): Modifier = this
+    .clip(RoundedCornerShape(16.dp))
+    .background(accent.copy(alpha = 0.06f))
+    .border(1.dp, accent.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
+    .padding(10.dp)
+
 @Composable
 private fun ExchangeCard(onImported: () -> Unit) {
     val ctx = LocalContext.current
     val j = J()
     var msg by remember { mutableStateOf("") }
     SectionCard {
-        Text("Экспорт и импорт настроек", color = j.accent)
+        Text("Экспорт и импорт настроек", color = j.accent, fontWeight = FontWeight.SemiBold)
         Text("Настройки копируются коротким JSON-кодом через буфер обмена.", color = j.muted, fontSize = 12.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             JOutlinedButton(onClick = {
@@ -382,10 +530,10 @@ private fun TrackHistoryCard() {
     var items by remember { mutableStateOf(com.jarvis.app.island.TrackHistory.all(ctx)) }
     val fmt = remember { java.text.SimpleDateFormat("dd.MM HH:mm", java.util.Locale.getDefault()) }
     SectionCard {
-        Text("История распознанных треков", color = j.accent)
+        Text("История треков · ${items.size}", color = j.accent, fontWeight = FontWeight.SemiBold)
         if (items.isEmpty()) Text("Пока пусто. Двойной тап по острову → «Что играет?».", color = j.muted, fontSize = 12.sp)
         items.take(30).forEach { e ->
-            Column {
+            Column(Modifier.fillMaxWidth().tile(j.accent)) {
                 Text(e.artist + " — " + e.title, color = j.text, fontSize = 14.sp)
                 Text(fmt.format(java.util.Date(e.time)), color = j.muted, fontSize = 11.sp)
                 Row {
@@ -415,11 +563,11 @@ private fun ClipHistoryCard() {
     val j = J()
     var items by remember { mutableStateOf(com.jarvis.app.island.IslandClip.historyItems()) }
     SectionCard {
-        Text("История буфера (только в памяти)", color = j.accent)
+        Text("Буфер (только в памяти) · ${items.size}", color = j.accent, fontWeight = FontWeight.SemiBold)
         Text("Хранится, пока приложение работает, на диск не пишется.", color = j.muted, fontSize = 12.sp)
         if (items.isEmpty()) Text("Пока пусто.", color = j.muted, fontSize = 12.sp)
         items.take(20).forEach { text ->
-            Column {
+            Column(Modifier.fillMaxWidth().tile(j.accent)) {
                 Text(text.replace('\n', ' ').take(90), color = j.text, fontSize = 13.sp)
                 Row {
                     TextButton(onClick = { writeClipboard(ctx, text) }) { Text("Копировать") }
@@ -449,18 +597,25 @@ private fun AppPickerDialog(onPick: (String) -> Unit, onDismiss: () -> Unit) {
             .distinctBy { it.first }
             .sortedBy { it.second.lowercase() }
     }
+    val j = J()
+    var find by remember { mutableStateOf("") }
+    val list = apps.filter { it.second.contains(find.trim(), true) }
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = j.bg,
+        titleContentColor = j.text,
+        textContentColor = j.text,
         confirmButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } },
         title = { Text("Выберите приложение") },
         text = {
-            LazyColumn(Modifier.heightIn(max = 380.dp)) {
-                items(apps, key = { it.first }, contentType = { "app" }) { (pkg, label) ->
-                    Text(
-                        label,
-                        Modifier.fillMaxWidth().clickable { onPick(pkg) }.padding(vertical = 10.dp)
-                    )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(find, { find = it }, Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("Поиск приложения") }, colors = fieldColors())
+                LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                    items(list, key = { it.first }, contentType = { "app" }) { (pkg, label) ->
+                        Text(label, color = j.text, modifier = Modifier.fillMaxWidth().clickable { onPick(pkg) }.padding(vertical = 10.dp))
+                    }
                 }
+                if (list.isEmpty()) Text("Ничего не найдено", color = j.muted)
             }
         }
     )
@@ -468,13 +623,13 @@ private fun AppPickerDialog(onPick: (String) -> Unit, onDismiss: () -> Unit) {
 
 /** Кнопки быстрого управления: включение, порядок (2–6 плиток) и выбор приложения для запуска. */
 @Composable
-private fun QuickTilesCard() {
+private fun QuickTilesCard(ver: Int) {
     val ctx = LocalContext.current
     val j = J()
-    var enabled by remember { mutableStateOf(QuickTiles.enabled()) }
-    var msg by remember { mutableStateOf("") }
+    var enabled by remember(ver) { mutableStateOf(QuickTiles.enabled()) }
+    var msg by remember(ver) { mutableStateOf("") }
     var picker by remember { mutableStateOf(false) }
-    var app by remember { mutableStateOf(IslandPrefs.s("quickApp")) }
+    var app by remember(ver) { mutableStateOf(IslandPrefs.s("quickApp")) }
     fun save(list: List<String>) {
         enabled = list
         IslandPrefs.set(ctx, "quickTiles", list.joinToString(","), refresh = false)
@@ -490,10 +645,11 @@ private fun QuickTilesCard() {
         )
     }
     SectionCard {
-        Text("Кнопки быстрого управления", color = j.accent)
+        Text("Быстрые кнопки · ${enabled.size}/6", color = j.accent, fontWeight = FontWeight.SemiBold)
         Text("Свайп вниз по острову. Включите от 2 до 6 плиток и расположите их по порядку.", color = j.muted, fontSize = 12.sp)
         val appCtx = ctx.applicationContext as com.jarvis.app.JarvisApp
-        QuickTiles.catalogAll(appCtx).sortedBy { (id, _) -> enabled.indexOf(id).let { if (it < 0) 1000 else it } }.forEach { (id, label) ->
+        val catalog = remember(ver) { QuickTiles.catalogAll(appCtx) }
+        catalog.sortedBy { (id, _) -> enabled.indexOf(id).let { if (it < 0) 1000 else it } }.forEach { (id, label) ->
             val on = id in enabled
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(label, color = j.text, fontSize = 14.sp, modifier = Modifier.weight(1f))
@@ -548,6 +704,15 @@ private fun GlowPermissionCard() {
             CallWatcher.stop()
             CallWatcher.start(ctx)
         }
+    }
+    // разрешение могли выдать или отозвать в системных настройках
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        val now = ctx.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
+        if (now && !granted) {
+            CallWatcher.stop()
+            CallWatcher.start(ctx)
+        }
+        granted = now
     }
     if (granted) return
     SectionCard {

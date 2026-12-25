@@ -105,6 +105,7 @@ object YearRecapStore {
             if (title.isNotBlank()) {
                 val t = o.obj("tracks").obj(key)
                 t.put("title", title).put("artist", artist).add("count", 1)
+                TrackArtworkCache.knownUrl(artist, title)?.let { t.put("cover", it) }
             }
             val m = o.arr("months", 12)
             m.put(now.monthValue - 1, m.optInt(now.monthValue - 1) + 1)

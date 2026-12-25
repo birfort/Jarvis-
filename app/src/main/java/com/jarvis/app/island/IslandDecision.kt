@@ -3,7 +3,7 @@ package com.jarvis.app.island
 import android.os.SystemClock
 import com.jarvis.app.agent.AgentControl
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Плашка «Подтвердить действие?» в острове с кнопками «Да» / «Отмена».
@@ -25,11 +25,11 @@ object IslandDecision {
         IslandBus.post(item)
         val end = SystemClock.elapsedRealtime() + total
         try {
-            while (!answer.isCompleted) {
+            while (true) {
                 if (AgentControl.cancel.get() || SystemClock.elapsedRealtime() > end) return false
-                delay(60)
+                // ответ приходит сразу, таймаут нужен только для проверки отмены
+                withTimeoutOrNull(200L) { answer.await() }?.let { return it }
             }
-            return answer.await()
         } finally {
             IslandBus.remove(IslandBus.CONFIRM_ID)
         }
