@@ -14,7 +14,7 @@ android {
         applicationId = "com.jarvis.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1062
+        versionCode = 1090
         versionName = "10.9.0"
     }
 
