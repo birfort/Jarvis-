@@ -1,5 +1,6 @@
 package com.jarvis.app.player
 
+import com.jarvis.app.island.Entitlements
 import android.content.ComponentName
 import android.app.Activity
 import android.content.Context
@@ -166,6 +167,22 @@ object JarvisAudioPlayer {
     val waveLoading: StateFlow<Boolean> = _waveLoading.asStateFlow()
     private val _waveSkipped = MutableStateFlow(0)
     val waveSkipped: StateFlow<Int> = _waveSkipped.asStateFlow()
+    private val _waveLimitReached = MutableStateFlow(false)
+    val waveLimitReached: StateFlow<Boolean> = _waveLimitReached.asStateFlow()
+    private val _sleepMinutes = MutableStateFlow(0)
+    val sleepMinutes: StateFlow<Int> = _sleepMinutes.asStateFlow()
+    private val sleepTask = Runnable {
+        _sleepMinutes.value = 0
+        player?.pause()
+    }
+
+    /** Таймер сна: 0 — выключить. */
+    fun setSleepTimer(minutes: Int) {
+        mainHandler.removeCallbacks(sleepTask)
+        _sleepMinutes.value = minutes
+        if (minutes > 0) mainHandler.postDelayed(sleepTask, minutes * 60_000L)
+    }
+
     private var waveJob: Job? = null
     private var waveSeed: JarvisTrack? = null
     private var waveRetryAt = 0L
@@ -175,9 +192,12 @@ object JarvisAudioPlayer {
     /** Бесконечная волна. С [seedTrack] начинает с него, иначе — с первой подобранной порции. */
     fun startWave(mood: WaveMood, seedTrack: JarvisTrack? = null, ctx: Context? = null) = withPlayer(ctx) { e ->
         val app = appCtx ?: return@withPlayer
+        val resumeAt = if (seedTrack != null && currentTrack.value.id == seedTrack.id) e.currentPosition else 0L
         stopWave()
         WaveEngine.init(app)
-        WaveEngine.setMood(mood)
+        val tier = Entitlements.tier
+        val allowed = if (mood.allowedFor(tier)) mood else WaveMood.ALL
+        WaveEngine.setMood(allowed)
         waveSeed = seedTrack
         _isWaveActive.value = true
         _waveSkipped.value = 0
@@ -186,17 +206,19 @@ object JarvisAudioPlayer {
         e.repeatMode = if (_repeatOn.value) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         if (seedTrack != null) {
             loadQueue(e, listOf(seedTrack), 0)
+            if (resumeAt > 0L) e.seekTo(resumeAt)
             refillWave()
         } else {
             _waveLoading.value = true
             waveJob = scope.launch {
-                val batch = WaveEngine.nextBatch(app, emptyList(), null)
+                val batch = WaveEngine.nextBatch(app, emptyList(), null, count = 8)
                 _waveLoading.value = false
                 if (batch.isEmpty()) {
                     stopWave()
                     toast("Волна: не удалось подобрать треки")
                 } else {
                     loadQueue(e, batch, 0)
+                    mainHandler.post { refillWave() }
                 }
             }
         }
@@ -208,19 +230,32 @@ object JarvisAudioPlayer {
         waveSeed = null
         skipPending = false
         _waveLoading.value = false
+        _waveLimitReached.value = false
         if (!_isWaveActive.value) return@withPlayer
         _isWaveActive.value = false
         e.repeatMode = if (_repeatOn.value) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_ALL
     }
 
-    /** Когда впереди осталось <= 3 треков, добирает очередь минимум до 5. */
+    /** Добирает очередь, когда впереди <= 5 треков; на APEX сначала набирает 50. Соблюдает лимит тарифа. */
     private fun refillWave() {
         val app = appCtx ?: return
         if (!_isWaveActive.value || waveJob?.isActive == true) return
-        if (_queue.value.size - 1 - _index.value > 3 && !skipPending) return
+        val limit = Entitlements.tier.waveLimit
+        val size = _queue.value.size
+        val remaining = size - 1 - _index.value
+        if (size >= limit) {
+            skipPending = false
+            if (remaining <= 0) _waveLimitReached.value = true
+            return
+        }
+        _waveLimitReached.value = false
+        val apex = limit == Int.MAX_VALUE
+        val prefill = apex && size < WAVE_APEX_PREFILL
+        if (!prefill && remaining > 5 && !skipPending) return
+        val count = if (apex) (WAVE_APEX_PREFILL - size).coerceIn(6, 12) else (limit - size).coerceAtMost(12)
         if (SystemClock.elapsedRealtime() < waveRetryAt) return
         waveJob = scope.launch {
-            val batch = WaveEngine.nextBatch(app, _queue.value, waveSeed)
+            val batch = WaveEngine.nextBatch(app, _queue.value, waveSeed, count)
             val e = player ?: return@launch
             if (batch.isEmpty()) {
                 waveRetryAt = SystemClock.elapsedRealtime() + 30_000L
@@ -239,6 +274,7 @@ object JarvisAudioPlayer {
                 skipPending = false
                 jumpTo(e, first)
             }
+            if (apex && _queue.value.size < WAVE_APEX_PREFILL) mainHandler.post { refillWave() }
         }
     }
 

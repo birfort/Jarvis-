@@ -1,5 +1,6 @@
 package com.jarvis.app.ui.dotify
 
+import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Subject
@@ -82,6 +83,7 @@ import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -110,7 +112,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -286,7 +287,7 @@ fun DotifyNowPlayingSheet(
     var showQueue by remember { mutableStateOf(false) }
     var queueInitialTab by remember { mutableIntStateOf(0) }
     var showQuick by remember { mutableStateOf(false) }
-    var showWave by remember { mutableStateOf(false) }
+    var showWave by remember { mutableStateOf(false) } // выбор стиля ползунка, открывается из ⋮
     var showSound by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
     val parallaxOn by ps.lyricsParallax.flow.collectAsState()
@@ -295,6 +296,8 @@ fun DotifyNowPlayingSheet(
     val trackKey = lyricsTrackKey(state.artist, state.title)
     val (shownPlaying, flipPlaying) = rememberOptimistic(state.isPlaying, Unit)
     val (shownLiked, flipLiked) = rememberOptimistic(state.isLiked, trackKey)
+    val (shownRepeat, flipRepeat) = rememberOptimistic(state.repeatOn, Unit)
+    val (shownShuffle, flipShuffle) = rememberOptimistic(state.shuffleOn, Unit)
     var disliked by remember(trackKey) { mutableStateOf(ctl.flag("dis")) }
     var listened by remember(trackKey) { mutableStateOf(ctl.flag("done")) }
     val srcIcon = remember(state.packageName) { ctl.sourceIcon() }
@@ -307,7 +310,7 @@ fun DotifyNowPlayingSheet(
     }
 
     val spin = rememberInfiniteTransition(label = "cover")
-    val angle by spin.animateFloat(
+    val angle = spin.animateFloat(
         initialValue = 0f, targetValue = 360f,
         animationSpec = infiniteRepeatable(tween(14000, easing = LinearEasing), RepeatMode.Restart),
         label = "angle"
@@ -404,38 +407,22 @@ fun DotifyNowPlayingSheet(
                     IconButton(onClick = { showMenu = true }) {
                         Icon(Icons.Rounded.MoreVert, contentDescription = "Меню", tint = Color.White)
                     }
-                    DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
-                        DropdownMenuItem(text = { PText("Библиотека и история", color = Color.Unspecified, family = family) }, onClick = {
-                            showMenu = false; queueInitialTab = 1; showQueue = true
-                        })
-                        DropdownMenuItem(text = { PText("Открыть источник", color = Color.Unspecified, family = family) }, onClick = {
-                            showMenu = false
-                            if (!ctl.openSource()) Toast.makeText(ctx, "Не удалось открыть источник", Toast.LENGTH_SHORT).show()
-                        })
-                        DropdownMenuItem(text = { PText("Поделиться треком", color = Color.Unspecified, family = family) }, onClick = {
-                            showMenu = false
-                            try {
-                                val send = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, if (state.artist.isBlank()) state.title else "${state.artist} — ${state.title}")
-                                }
-                                ctx.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                            } catch (_: Exception) {
-                            }
-                        })
-                        DropdownMenuItem(text = { PText("Итоги года ${YearRecapStore.targetYear()}", color = Color.Unspecified, family = family) }, onClick = {
-                            showMenu = false; YearRecapController.open()
-                        })
-                        DropdownMenuItem(text = { PText("Параллакс текста: ${if (parallaxOn == 1) "вкл" else "выкл"}", color = Color.Unspecified, family = family) }, onClick = {
-                            showMenu = false; ps.lyricsParallax.value = 1 - parallaxOn
-                        })
-                        DropdownMenuItem(text = { PText("Оформление плеера", color = Color.Unspecified, family = family) }, onClick = {
-                            showMenu = false; showQuick = true
-                        })
-                        DropdownMenuItem(text = { PText("Свернуть", color = Color.Unspecified, family = family) }, onClick = {
-                            showMenu = false; onDismiss()
-                        })
-                    }
+                    if (showMenu) com.jarvis.app.ui.TrackSheet(
+                        track = com.jarvis.app.ui.waveSeedTrack(state.artist, state.title),
+                        onDismiss = { showMenu = false },
+                        onArtist = onDismiss,
+                        extra = listOf(
+                            "Библиотека и история" to { queueInitialTab = 1; showQueue = true },
+                            "Открыть источник" to {
+                                if (!ctl.openSource()) Toast.makeText(ctx, "Не удалось открыть источник", Toast.LENGTH_SHORT).show()
+                            },
+                            "Итоги года ${YearRecapStore.targetYear()}" to { YearRecapController.open() },
+                            "Параллакс текста: ${if (parallaxOn == 1) "вкл" else "выкл"}" to { ps.lyricsParallax.value = 1 - parallaxOn },
+                            "Оформление плеера" to { showQuick = true },
+                            "Стиль ползунка" to { showWave = true },
+                            "Свернуть" to { onDismiss() }
+                        )
+                    )
                 }
             }
 
@@ -485,7 +472,7 @@ fun DotifyNowPlayingSheet(
                                     drawCircle(Brush.radialGradient(listOf(glowColor.copy(alpha = 0.5f), Color.Transparent), radius = r), r)
                                 }
                             ) {
-                                CoverArea(state, effPlayerStyle, coverInCover, accentColor, Color.White.copy(alpha = 0.08f), angle, side * 0.92f)
+                                CoverArea(state, effPlayerStyle, coverInCover, accentColor, Color.White.copy(alpha = 0.08f), { angle.value }, side * 0.92f)
                             }
                         }
                         if (!titleOnTop) TrackTitle(state, titleAlign, family)
@@ -531,7 +518,7 @@ fun DotifyNowPlayingSheet(
                     else if (curIdx >= 0) state.queueItems.getOrNull(curIdx + 1) else null
                     val nextArt = rememberTrackArtwork(nextItem?.artist.orEmpty(), nextItem?.title.orEmpty(), nextItem?.art)
                     Row(
-                        Modifier.widthIn(max = 230.dp).clip(pill).background(Color.White.copy(alpha = 0.10f))
+                        Modifier.padding(horizontal = 34.dp).widthIn(max = 190.dp).clip(pill).background(Color.White.copy(alpha = 0.10f))
                             .border(1.dp, edge, pill).clickable { queueInitialTab = 0; showQueue = true }
                             .padding(start = 6.dp, end = 14.dp, top = 5.dp, bottom = 5.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -546,6 +533,16 @@ fun DotifyNowPlayingSheet(
                             size = 14.sp, family = family, maxLines = 1
                         )
                     }
+                    if (state.title.isNotBlank()) IconButton(
+                        onClick = {
+                            com.jarvis.app.player.JarvisAudioPlayer.startWave(
+                                com.jarvis.app.player.WaveMood.ALL,
+                                seedTrack = com.jarvis.app.ui.waveSeedTrack(state.artist, state.title),
+                                ctx = ctx.applicationContext
+                            )
+                        },
+                        modifier = Modifier.align(Alignment.CenterEnd).size(32.dp)
+                    ) { Icon(Icons.Rounded.Waves, "Волна по треку", tint = accentColor, modifier = Modifier.size(20.dp)) }
                 }
                 TimeText(fmtTime(state.durationMs), Color.White.copy(alpha = 0.7f))
             }
@@ -558,8 +555,8 @@ fun DotifyNowPlayingSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = { ctl.setRepeat(!state.repeatOn) }, modifier = Modifier.size(42.dp)) {
-                    Icon(Icons.Rounded.Repeat, "Повтор", tint = if (state.repeatOn) accentColor else Color.White.copy(alpha = 0.55f), modifier = Modifier.size(24.dp))
+                IconButton(onClick = { flipRepeat(); ctl.setRepeat(!shownRepeat) }, modifier = Modifier.size(42.dp)) {
+                    Icon(Icons.Rounded.Repeat, "Повтор", tint = if (shownRepeat) accentColor else Color.White.copy(alpha = 0.55f), modifier = Modifier.size(24.dp))
                 }
                 IconButton(onClick = { ctl.previous() }, modifier = Modifier.size(46.dp)) {
                     Icon(Icons.Rounded.SkipPrevious, "Назад", tint = Color.White, modifier = Modifier.size(34.dp))
@@ -568,8 +565,8 @@ fun DotifyNowPlayingSheet(
                 IconButton(onClick = { ctl.next() }, modifier = Modifier.size(46.dp)) {
                     Icon(Icons.Rounded.SkipNext, "Вперёд", tint = Color.White, modifier = Modifier.size(34.dp))
                 }
-                IconButton(onClick = { ctl.setShuffle(!state.shuffleOn) }, modifier = Modifier.size(42.dp)) {
-                    Icon(Icons.Rounded.Shuffle, "Перемешать", tint = if (state.shuffleOn) accentColor else Color.White.copy(alpha = 0.55f), modifier = Modifier.size(24.dp))
+                IconButton(onClick = { flipShuffle(); ctl.setShuffle(!shownShuffle) }, modifier = Modifier.size(42.dp)) {
+                    Icon(Icons.Rounded.Shuffle, "Перемешать", tint = if (shownShuffle) accentColor else Color.White.copy(alpha = 0.55f), modifier = Modifier.size(24.dp))
                 }
             }
 
@@ -609,7 +606,6 @@ fun DotifyNowPlayingSheet(
                     PlayerTab("Очередь", Icons.Rounded.QueueMusic, showQueue) { queueInitialTab = 0; showQueue = true },
                     PlayerTab("Текст", Icons.Rounded.Subject, page == 1) { page = if (page == 1) 0 else 1 },
                     PlayerTab("Эквалайзер", Icons.Rounded.Tune, soundSettings.isActive) { showSound = true },
-                    PlayerTab("Волна", Icons.Rounded.GraphicEq, showWave) { showWave = true },
                     PlayerTab("Поделиться", Icons.Rounded.Share, false) { shareTrackText(ctx, state.artist, state.title) }
                 ),
                 accentColor
@@ -681,7 +677,7 @@ private fun TrackTitle(state: DotifyMediaState, pos: Int, family: FontFamily?) {
 
 @Composable
 private fun CoverArea(
-    state: DotifyMediaState, style: Int, inCover: Boolean, accent: Color, edge: Color, angle: Float,
+    state: DotifyMediaState, style: Int, inCover: Boolean, accent: Color, edge: Color, angle: () -> Float,
     side: androidx.compose.ui.unit.Dp
 ) {
     val art = state.art
@@ -692,7 +688,7 @@ private fun CoverArea(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .graphicsLayer { rotationZ = if (state.isPlaying) angle else 0f }
+                        .graphicsLayer { rotationZ = if (state.isPlaying) angle() else 0f }
                         .clip(CircleShape)
                         .background(
                             Brush.sweepGradient(
@@ -741,51 +737,16 @@ private fun CoverArea(
                 }
             }
         }
-        2 -> { // большой
-            val shape = RoundedCornerShape(26.dp)
+        else -> { // стандартный и большой: одна чистая обложка с цветной тенью
+            val shape = RoundedCornerShape(24.dp)
             Box(
-                Modifier.size(side).clip(shape).background(Color(0xFF141A26)).border(1.dp, edge, shape),
+                Modifier.size(side)
+                    .shadow(20.dp, shape, ambientColor = accent, spotColor = accent)
+                    .clip(shape).background(Color(0xFF141A26)),
                 contentAlignment = Alignment.Center
             ) {
                 if (art != null) Image(art.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                else Icon(Icons.Rounded.MusicNote, null, tint = accent, modifier = Modifier.size(72.dp))
-            }
-        }
-        else -> { // стандартный; «обложка в обложке» — размытая световая рамка вокруг чёткой обложки
-            val outer = RoundedCornerShape(26.dp)
-            val box = if (inCover) side * 0.90f else side
-            Box(
-                Modifier
-                    .size(box)
-                    .then(
-                        if (inCover) Modifier.drawBehind {
-                            val rad = size.maxDimension * 0.80f
-                            drawCircle(
-                                brush = Brush.radialGradient(
-                                    listOf(accent.copy(alpha = 0.50f), accent.copy(alpha = 0.16f), Color.Transparent),
-                                    center = center, radius = rad
-                                ),
-                                radius = rad, center = center
-                            )
-                        } else Modifier
-                    )
-                    .clip(outer).background(Color(0xFF141A26)).border(1.dp, edge, outer),
-                contentAlignment = Alignment.Center
-            ) {
-                if (inCover) {
-                    if (art != null) {
-                        Image(art.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().blur(18.dp))
-                    }
-                    Box(Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.32f)))
-                    val inner = RoundedCornerShape(22.dp)
-                    Box(Modifier.fillMaxSize(0.72f).clip(inner).background(Color(0xFF1A2030)), contentAlignment = Alignment.Center) {
-                        if (art != null) Image(art.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                        else Icon(Icons.Rounded.MusicNote, null, tint = accent, modifier = Modifier.size(56.dp))
-                    }
-                } else {
-                    if (art != null) Image(art.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                    else Icon(Icons.Rounded.MusicNote, null, tint = accent, modifier = Modifier.size(64.dp))
-                }
+                else Icon(Icons.Rounded.MusicNote, null, tint = accent, modifier = Modifier.size(64.dp))
             }
         }
     }
@@ -846,7 +807,7 @@ private fun QueueSheet(
     else listOfNotNull(state.title.takeIf { it.isNotBlank() }, state.nextTrackHint.takeIf { it.isNotBlank() })
     val current = if (state.queue.isNotEmpty()) state.queueIndex else 0
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = Color(0xFF10141C), contentColor = Color.White) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = Color(0xF5111316), contentColor = Color.White) {
         Column(
             Modifier.fillMaxWidth().dotifySwipe(
                 onLeft = { performGesture(swL, bridge) },
@@ -933,7 +894,7 @@ private fun QuickPlayerSheet(theme: ThemeController, tier: Tier, accent: Color, 
     val playShape by ps.playShape.flow.collectAsState()
     var showSeek by remember { mutableStateOf(false) }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = Color(0xFF10141C), contentColor = Color.White) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = Color(0xF5111316), contentColor = Color.White) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             PText("Быстрые настройки плеера", size = 20.sp, weight = FontWeight.Bold, family = family)
             PText("Вид", size = 13.sp, color = Color.White.copy(alpha = 0.6f), family = family)
@@ -1509,24 +1470,11 @@ private fun TrackRowMenu(
         IconButton(onClick = { open = true }) {
             Icon(Icons.Rounded.MoreVert, "Меню трека", tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(22.dp))
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            DropdownMenuItem(text = { PText("Играть", color = Color.Unspecified, family = family) }, onClick = {
-                open = false
-                onPlay()
-            })
-            if (artist.isNotBlank()) DropdownMenuItem(text = { PText("Профиль артиста", color = Color.Unspecified, family = family) }, onClick = {
-                open = false
-                com.jarvis.app.ui.catalog.ArtistNav.open(artist)
-            })
-            DropdownMenuItem(text = { PText("Поделиться", color = Color.Unspecified, family = family) }, onClick = {
-                open = false
-                shareTrackText(ctx, artist, title)
-            })
-            DropdownMenuItem(text = { PText("Копировать", color = Color.Unspecified, family = family) }, onClick = {
-                open = false
-                copyTrackText(ctx, artist, title)
-            })
-        }
+        if (open) com.jarvis.app.ui.TrackSheet(
+            track = com.jarvis.app.ui.waveSeedTrack(artist, title),
+            onDismiss = { open = false },
+            extra = listOf("Играть" to { onPlay() }, "Копировать" to { copyTrackText(ctx, artist, title) })
+        )
     }
 }
 
@@ -1582,7 +1530,7 @@ private fun TrackListSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheet,
-        containerColor = Color(0xEA0B1210),
+        containerColor = Color(0xF5111316),
         contentColor = Color.White
     ) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
@@ -1654,8 +1602,17 @@ private fun TrackListSheet(
                             modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
                         )
                     }
+                    // ключ не зависит от позиции; повторы одного трека различаются номером
+                    val queueKeys = remember(queueList) {
+                        val seen = HashMap<String, Int>()
+                        queueList.map { q ->
+                            val base = "${q.artist}|${q.title}"
+                            val n = seen.merge(base, 1, Int::plus)
+                            "$base#$n"
+                        }
+                    }
                     LazyColumn(Modifier.fillMaxWidth().height(500.dp)) {
-                        itemsIndexed(queueList, key = { i, t -> "${t.queueId}#$i" }) { _, t ->
+                        itemsIndexed(queueList, key = { i, _ -> queueKeys[i] }, contentType = { _, _ -> "queue" }) { _, t ->
                             var menu by remember { mutableStateOf(false) }
                             val weight = remember(t.artist) { TasteStatsTracker.getWeight(ctx, t.artist) }
                             val dim = weight == TasteWeight.NONE
@@ -1711,43 +1668,25 @@ private fun TrackListSheet(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    if (srcIcon != null) Image(srcIcon.asImageBitmap(), null, modifier = Modifier.size(16.dp).clip(CircleShape))
-                                    else Icon(Icons.Rounded.MusicNote, null, tint = Color.White, modifier = Modifier.size(16.dp))
                                     val dur = if (t.durationMs > 0) t.durationMs else if (t.isCurrent) state.durationMs else 0L
-                                    if (dur > 0) PText(qFmt(dur), size = 13.sp, family = family, maxLines = 1)
+                                    if (dur > 0) Text(qFmt(dur), color = Color.White, maxLines = 1, style = TextStyle(fontSize = 13.sp, fontFamily = FontFamily.Monospace, fontFeatureSettings = "tnum"))
                                 }
                                 Box {
                                     IconButton(onClick = { menu = true }) {
                                         Icon(Icons.Rounded.MoreVert, "Меню трека", tint = Color.White.copy(alpha = 0.7f))
                                     }
-                                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                        DropdownMenuItem(text = { PText("Играть сейчас", color = Color.Unspecified, family = family) }, onClick = {
-                                            menu = false
-                                            if (!t.isCurrent && t.queueId >= 0) skipTo(t)
-                                            onDismiss()
-                                        })
-                                        DropdownMenuItem(text = { PText("Показать текст", color = Color.Unspecified, family = family) }, onClick = {
-                                            menu = false
-                                            if (!t.isCurrent && t.queueId >= 0) skipTo(t)
-                                            onShowLyrics()
-                                            onDismiss()
-                                        })
-                                        DropdownMenuItem(text = { PText("Открыть в источнике", color = Color.Unspecified, family = family) }, onClick = {
-                                            menu = false
-                                            if (!bridge.openSource()) Toast.makeText(ctx, "Не удалось открыть источник", Toast.LENGTH_SHORT).show()
-                                        })
-                                        DropdownMenuItem(text = { PText("Поделиться", color = Color.Unspecified, family = family) }, onClick = {
-                                            menu = false
-                                            try {
-                                                val send = Intent(Intent.ACTION_SEND).apply {
-                                                    type = "text/plain"
-                                                    putExtra(Intent.EXTRA_TEXT, if (t.artist.isBlank()) t.title else "${t.artist} — ${t.title}")
-                                                }
-                                                ctx.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                                            } catch (_: Exception) {
+                                    if (menu) com.jarvis.app.ui.TrackSheet(
+                                        track = com.jarvis.app.ui.waveSeedTrack(t.artist, t.title),
+                                        onDismiss = { menu = false },
+                                        onArtist = onDismiss,
+                                        extra = listOf(
+                                            "Играть сейчас" to { if (!t.isCurrent && t.queueId >= 0) skipTo(t); onDismiss() },
+                                            "Показать текст" to { if (!t.isCurrent && t.queueId >= 0) skipTo(t); onShowLyrics(); onDismiss() },
+                                            "Открыть в источнике" to {
+                                                if (!bridge.openSource()) Toast.makeText(ctx, "Не удалось открыть источник", Toast.LENGTH_SHORT).show()
                                             }
-                                        })
-                                    }
+                                        )
+                                    )
                                 }
                             }
                         }
@@ -1768,7 +1707,7 @@ private fun TrackListSheet(
                         }
                     } else {
                         LazyColumn(Modifier.fillMaxWidth().height(500.dp)) {
-                            itemsIndexed(likedList, key = { i, t -> "${t.artist}|${t.title}#$i" }) { _, item ->
+                            itemsIndexed(likedList, key = { i, t -> "${t.artist}|${t.title}#$i" }, contentType = { _, _ -> "likedList" }) { _, item ->
                                 Row(
                                     Modifier.fillMaxWidth()
                                         .clickable {
@@ -1841,7 +1780,7 @@ private fun TrackListSheet(
                         }
                     } else {
                         LazyColumn(Modifier.fillMaxWidth().height(500.dp)) {
-                            itemsIndexed(historyList, key = { i, e -> "${e.time}_${e.title}#$i" }) { _, e ->
+                            itemsIndexed(historyList, key = { i, e -> "${e.time}_${e.title}#$i" }, contentType = { _, _ -> "historyList" }) { _, e ->
                                 Row(
                                     Modifier.fillMaxWidth()
                                         .clickable {
@@ -1912,7 +1851,7 @@ fun LibraryHistorySheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheet,
-        containerColor = Color(0xFF10141C),
+        containerColor = Color(0xF5111316),
         contentColor = Color.White
     ) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp)) {
@@ -1956,7 +1895,7 @@ fun LibraryHistorySheet(
                     }
                 } else {
                     LazyColumn(Modifier.fillMaxWidth().height(420.dp)) {
-                        itemsIndexed(likedList, key = { i, t -> "${t.artist}|${t.title}#$i" }) { _, item ->
+                        itemsIndexed(likedList, key = { i, t -> "${t.artist}|${t.title}#$i" }, contentType = { _, _ -> "likedList" }) { _, item ->
                             Row(
                                 Modifier.fillMaxWidth().clickable { playTrack(item.artist, item.title) }.padding(vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -2005,7 +1944,7 @@ fun LibraryHistorySheet(
                     }
                 } else {
                     LazyColumn(Modifier.fillMaxWidth().height(420.dp)) {
-                        itemsIndexed(historyList, key = { i, e -> "${e.time}_${e.title}#$i" }) { _, e ->
+                        itemsIndexed(historyList, key = { i, e -> "${e.time}_${e.title}#$i" }, contentType = { _, _ -> "historyList" }) { _, e ->
                             Row(
                                 Modifier.fillMaxWidth().clickable { playTrack(e.artist, e.title) }.padding(vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically

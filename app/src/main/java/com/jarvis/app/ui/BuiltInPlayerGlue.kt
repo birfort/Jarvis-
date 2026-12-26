@@ -158,6 +158,20 @@ internal fun rememberBuiltInMediaState(
 
     val idx = queue.indexOfFirst { it.id == track.id }
     val next = queue.getOrNull(com.jarvis.app.player.JarvisAudioPlayer.upNextIndex())
+    val items = remember(queue, track.id) {
+        queue.mapIndexed { i, q ->
+            QueueTrackUi(
+                queueId = i.toLong(),
+                title = q.title,
+                artist = q.artist,
+                explicit = q.isExplicit,
+                durationMs = q.durationMs,
+                art = null,
+                isCurrent = q.id == track.id
+            )
+        }
+    }
+    val titles = remember(queue) { queue.map { it.title } }
     return DotifyMediaState(
         title = track.title,
         artist = track.artist,
@@ -168,19 +182,9 @@ internal fun rememberBuiltInMediaState(
         packageName = app.packageName,
         art = art,
         nextTrackHint = next?.let { "${it.artist} - ${it.title}" }.orEmpty(),
-        queue = queue.map { it.title },
+        queue = titles,
         queueIndex = idx,
-        queueItems = queue.mapIndexed { i, q ->
-            QueueTrackUi(
-                queueId = i.toLong(),
-                title = q.title,
-                artist = q.artist,
-                explicit = q.isExplicit,
-                durationMs = q.durationMs,
-                art = null,
-                isCurrent = q.id == track.id
-            )
-        },
+        queueItems = items,
         queueTitle = "Jarvis Player",
         repeatOn = repeat,
         shuffleOn = shuffle

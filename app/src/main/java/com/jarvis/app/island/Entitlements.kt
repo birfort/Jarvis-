@@ -23,7 +23,10 @@ enum class Feature {
     /** Пространственный звук 8D / 16D. */
     SPATIAL_AUDIO,
     /** Расширенные AI-функции (сверх базового чата с дневным лимитом). */
-    AI_TOOLS
+    AI_TOOLS,
+    /** Настроения волны уровня CORE и APEX. */
+    WAVE_CORE,
+    WAVE_APEX
 }
 
 object Entitlements {
@@ -44,7 +47,9 @@ object Entitlements {
         Feature.OFFLINE_DOWNLOAD to Tier.CORE,
         Feature.SPATIAL_AUDIO to Tier.CORE,
         Feature.AI_TOOLS to Tier.CORE,
-        Feature.LOSSLESS to Tier.APEX
+        Feature.LOSSLESS to Tier.APEX,
+        Feature.WAVE_CORE to Tier.CORE,
+        Feature.WAVE_APEX to Tier.APEX
     )
 
     /** Какой тариф нужен функции (FREE — если она открыта всем). */

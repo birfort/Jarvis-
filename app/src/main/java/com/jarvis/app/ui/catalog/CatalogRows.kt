@@ -215,31 +215,18 @@ fun TrackMenuButton(track: MusicTrack, inLibrary: Boolean, actions: TrackActions
         IconButton(onClick = { open = true }, modifier = Modifier.size(40.dp)) {
             Icon(Icons.Rounded.MoreVert, "Меню", tint = j.text.al(0.85f))
         }
-        DropdownMenu(
-            expanded = open,
-            onDismissRequest = { open = false },
-            containerColor = Color(0xFF0B0E10).copy(alpha = 0.97f),
-            shape = RoundedCornerShape(18.dp),
-            border = BorderStroke(1.dp, j.accent.al(0.35f))
-        ) {
-            @Composable
-            fun item(text: String, onClick: () -> Unit) = DropdownMenuItem(
-                text = { CText(text, size = 15.sp, maxLines = 1) },
-                onClick = { open = false; onClick() }
-            )
-            item(if (inLibrary) "Убрать из библиотеки" else "Добавить в библиотеку") { actions.toggleLibrary(track, inLibrary) }
-            if (track.artist.isNotBlank()) item("Профиль артиста") { ArtistNav.open(track.artist) }
-            item("В очередь") { actions.enqueue(track) }
-            item("Играть следующим") { actions.playNext(track) }
-            item(
-                when (offline) {
-                    is OfflineState.None -> "Скачать для офлайна"
-                    is OfflineState.Downloading -> "Отменить загрузку"
-                    is OfflineState.Done -> "Удалить из офлайна"
-                }
-            ) { requestDownload(track, offline, actions) }
-            actions.removeLabel?.let { label -> item(label) { actions.remove(track) } }
-        }
+        if (open) com.jarvis.app.ui.TrackSheet(
+            track = track.toJarvisTrack(),
+            onDismiss = { open = false },
+            liked = inLibrary,
+            onLike = { actions.toggleLibrary(track, inLibrary) },
+            onQueue = { actions.enqueue(track) },
+            download = track to actions,
+            extra = buildList {
+                add("Играть следующим" to { actions.playNext(track) })
+                actions.removeLabel?.let { add(it to { actions.remove(track) }) }
+            }
+        )
     }
 }
 

@@ -679,7 +679,8 @@ object TierGate {
 }
 
 private val GATE_FEATURES = listOf(
-    Feature.MULTI_SEARCH, Feature.OFFLINE_DOWNLOAD, Feature.LOSSLESS, Feature.SPATIAL_AUDIO, Feature.AI_TOOLS
+    Feature.MULTI_SEARCH, Feature.OFFLINE_DOWNLOAD, Feature.LOSSLESS, Feature.SPATIAL_AUDIO, Feature.AI_TOOLS,
+    Feature.WAVE_CORE, Feature.WAVE_APEX
 )
 
 private fun Feature.gateTitle(): String = when (this) {
@@ -688,6 +689,8 @@ private fun Feature.gateTitle(): String = when (this) {
     Feature.LOSSLESS -> "Lossless-качество"
     Feature.SPATIAL_AUDIO -> "Пространственный звук 8D/16D"
     Feature.AI_TOOLS -> "Расширенные AI-функции"
+    Feature.WAVE_CORE -> "Волна: Бодрое и Ночное, 50 треков за сессию"
+    Feature.WAVE_APEX -> "Волна: все настроения без лимита"
     else -> "Эта функция"
 }
 

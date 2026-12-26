@@ -3,6 +3,7 @@ package com.jarvis.app.player
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.SystemClock
+import com.jarvis.app.cloud.Tier
 import com.jarvis.app.music.MultiSourceMusicRepository
 import com.jarvis.app.music.MusicDb
 import com.jarvis.app.music.likeKeyOf
@@ -17,6 +18,28 @@ enum class WaveMood(val label: String) {
     ALL("Моя волна"), CHILL("Спокойное"), DRIVE("Бодрое"),
     DARK("Ночное"), FAMILIAR("Любимое"), NEW("Незнакомое")
 }
+
+// ── правила волны по тарифу ──
+
+val WaveMood.requiredTier: Tier
+    get() = when (this) {
+        WaveMood.ALL, WaveMood.CHILL -> Tier.FREE
+        WaveMood.DRIVE, WaveMood.DARK -> Tier.CORE
+        WaveMood.FAMILIAR, WaveMood.NEW -> Tier.APEX
+    }
+
+fun WaveMood.allowedFor(tier: Tier): Boolean = tier.atLeast(requiredTier)
+
+/** Лимит треков за сессию волны; APEX — без лимита. */
+val Tier.waveLimit: Int
+    get() = when (this) {
+        Tier.FREE -> 20
+        Tier.CORE -> 50
+        Tier.APEX -> Int.MAX_VALUE
+    }
+
+/** Стартовая пачка APEX. */
+const val WAVE_APEX_PREFILL = 50
 
 /**
  * Подбор треков «Волны»: сиды, антиповтор (80 последних), анти-артист, временный бан мёртвых треков.
@@ -138,11 +161,15 @@ object WaveEngine {
 
             if (wanted == WaveMood.FAMILIAR) familiar().forEach { offer(it) }
             // «Моя волна»: примерно треть знакомого
-            if (wanted == WaveMood.ALL) familiar().asSequence().filter { offer(it) }.take(count / 3).count()
+            if (wanted == WaveMood.ALL && seed == null) familiar().asSequence().filter { offer(it) }.take(count / 3).count()
 
             if (out.size < count) {
+                // «волна по треку»: сначала артист и название сида, потом остальное
+                val seedArtist = seed?.let { StreamResolver.firstArtist(it.artist).trim() }.orEmpty()
+                val seedQueries = if (seed == null) emptyList() else
+                    listOf(seedArtist, "$seedArtist mix".trim(), "${seed.title} mix").filter { it.isNotBlank() && it != "mix" }
                 val artists = seeds.map { StreamResolver.firstArtist(it.artist).trim() }
-                    .filter { it.isNotBlank() }.distinct().shuffled().take(4)
+                    .filter { it.isNotBlank() }.distinct().shuffled().take(6)
                 val suffix = when (wanted) {
                     WaveMood.CHILL -> listOf("chill", "acoustic", "lofi")
                     WaveMood.DRIVE -> listOf("remix", "energy", "phonk")
@@ -155,7 +182,7 @@ object WaveEngine {
                     WaveMood.DARK -> listOf("dark ambient", "night drive")
                     else -> listOf("новинки музыки", "popular hits", "indie mix")
                 }
-                val queries = artists.map { "$it ${suffix.random()}".trim() } + fallback.shuffled()
+                val queries = seedQueries + artists.map { "$it ${suffix.random()}".trim() } + fallback.shuffled()
                 for (q in queries) {
                     if (out.size >= count) break
                     val found = runCatching { repo.search(q, limit = 15, record = false).tracks }

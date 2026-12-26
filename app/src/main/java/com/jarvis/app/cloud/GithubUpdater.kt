@@ -63,7 +63,7 @@ data class UpdateState(
  */
 object GithubUpdater {
     const val GITHUB_REPO = "birfort/Jarvis-"
-    const val APP_VERSION = "11.2.0"
+    const val APP_VERSION = "11.2.1"
 
     private const val PREFS = "jarvis_updater"
     private const val K_REPO = "repo"
