@@ -157,7 +157,7 @@ internal fun rememberBuiltInMediaState(
     }
 
     val idx = queue.indexOfFirst { it.id == track.id }
-    val next = if (queue.isEmpty()) null else queue[(idx + 1).coerceAtLeast(0) % queue.size]
+    val next = queue.getOrNull(com.jarvis.app.player.JarvisAudioPlayer.upNextIndex())
     return DotifyMediaState(
         title = track.title,
         artist = track.artist,

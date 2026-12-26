@@ -1,5 +1,9 @@
 package com.jarvis.app.ui.profile
 
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.drawBehind
+import com.jarvis.app.ui.theme.J
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.foundation.gestures.detectTapGestures
 import com.jarvis.app.ui.seasonDrift
@@ -157,13 +161,25 @@ private fun MiniBody(
     onNext: () -> Unit,
     onPrevious: () -> Unit
 ) {
-    val shape = RoundedCornerShape(22.dp)
+    val shape = RoundedCornerShape(50)
+    val (playing, flipPlaying) = com.jarvis.app.ui.dotify.rememberOptimistic(state.isPlaying, Unit)
+    val (liked, flipLiked) = com.jarvis.app.ui.dotify.rememberOptimistic(state.isLiked, state.artist + "|" + state.title)
+    val eco = com.jarvis.app.ui.Vibe.eco
+    val colors = J()
+    val glass = androidx.compose.ui.graphics.lerp(colors.card, Color.Black, if (colors.dark) 0.3f else 0.85f)
+    var beat by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    LaunchedEffect(state.isPlaying, eco) {
+        beat = 0f
+        if (state.isPlaying && !eco) while (true) androidx.compose.runtime.withFrameNanos {
+            beat = com.jarvis.app.player.AudioEnergyBus.beatPulse
+        }
+    }
     val frac by animateFloatAsState(state.progress, tween(450, easing = LinearEasing), label = "miniProgress")
     val nextCb by rememberUpdatedState(onNext)
     val prevCb by rememberUpdatedState(onPrevious)
-    val likeTint by animateColorAsState(if (state.isLiked) accent else Color.White.copy(alpha = 0.7f), tween(200), label = "likeTint")
+    val likeTint by animateColorAsState(if (liked) accent else Color.White.copy(alpha = 0.7f), tween(200), label = "likeTint")
     val likeScale by animateFloatAsState(
-        if (state.isLiked) 1.15f else 1f,
+        if (liked) 1.15f else 1f,
         spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
         label = "likeScale"
     )
@@ -175,18 +191,30 @@ private fun MiniBody(
             runCatching { Color(android.graphics.Bitmap.createScaledBitmap(art, 1, 1, true).getPixel(0, 0)).copy(alpha = 1f) }.getOrNull()
         } ?: accent
     }
-    val glow = androidx.compose.ui.graphics.lerp(tint, accent, 0.6f)
+    val glow by animateColorAsState(androidx.compose.ui.graphics.lerp(tint, accent, 0.5f), tween(700), label = "miniGlow")
 
-    Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+    Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
         Box(
             Modifier
+                .widthIn(max = 560.dp)
                 .fillMaxWidth()
                 .height(64.dp)
-                .seasonDrift(cornerRadiusDp = 22.dp, driftHeightDp = 7.dp)
+                .drawBehind {
+                    for (i in 1..3) {
+                        val g = i * 2.dp.toPx()
+                        drawRoundRect(
+                            glow.copy(alpha = 0.10f / i),
+                            topLeft = androidx.compose.ui.geometry.Offset(-g, -g),
+                            size = androidx.compose.ui.geometry.Size(size.width + 2 * g, size.height + 2 * g),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.height / 2f + g)
+                        )
+                    }
+                }
+                .seasonDrift(cornerRadiusDp = 32.dp, driftHeightDp = 7.dp)
                 .clip(shape)
-                .background(Brush.verticalGradient(listOf(Color(0xFF2A2630).copy(alpha = 0.80f), Color(0xFF16131A).copy(alpha = 0.92f))))
+                .background(Brush.verticalGradient(listOf(glass.copy(alpha = 0.82f), glass.copy(alpha = 0.94f))))
                 .background(Brush.horizontalGradient(listOf(tint.copy(alpha = 0.14f), tint.copy(alpha = 0.04f))))
-                .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.05f))), shape)
+                .border(1.dp, Brush.verticalGradient(listOf(glow.copy(alpha = 0.7f), Color.White.copy(alpha = 0.06f))), shape)
                 .pointerInput(Unit) {
                     var total = 0f
                     detectHorizontalDragGestures(
@@ -205,7 +233,9 @@ private fun MiniBody(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
-                    Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)).background(accent.copy(alpha = 0.20f)),
+                    Modifier.size(46.dp)
+                        .graphicsLayer { val k = 1f + 0.08f * beat; scaleX = k; scaleY = k }
+                        .clip(CircleShape).background(accent.copy(alpha = 0.20f)),
                     contentAlignment = Alignment.Center
                 ) {
                     val art = state.art
@@ -224,9 +254,9 @@ private fun MiniBody(
                     }
                 }
                 CassetteHold(accent)
-                IconButton(onClick = onToggleLike, modifier = Modifier.size(42.dp)) {
+                IconButton(onClick = { flipLiked(); onToggleLike() }, modifier = Modifier.size(42.dp)) {
                     Icon(
-                        if (state.isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                         contentDescription = "Лайк",
                         tint = likeTint,
                         modifier = Modifier.size(24.dp).scale(likeScale)
@@ -234,12 +264,12 @@ private fun MiniBody(
                 }
                 Spacer(Modifier.width(2.dp))
                 Box(
-                    Modifier.size(42.dp).clip(CircleShape).background(accent).clickable(onClick = onTogglePlay),
+                    Modifier.size(42.dp).clip(CircleShape).background(accent).clickable { flipPlaying(); onTogglePlay() },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (state.isPlaying) "Пауза" else "Играть",
+                        if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (playing) "Пауза" else "Играть",
                         tint = onAccent,
                         modifier = Modifier.size(26.dp)
                     )

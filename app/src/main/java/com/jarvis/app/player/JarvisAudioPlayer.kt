@@ -1,11 +1,18 @@
 package com.jarvis.app.player
 
 import android.content.ComponentName
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import android.content.ContextWrapper
 import android.media.MediaMetadataRetriever
+import android.net.ConnectivityManager
+import android.media.audiofx.AudioEffect
 import android.net.Uri
+import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -18,6 +25,7 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.ShuffleOrder
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.session.MediaController
@@ -69,6 +77,7 @@ import com.jarvis.app.v101.AudioFxEngine as PlayerFx
 object JarvisAudioPlayer {
 
     private const val XP_AFTER_MS = 25_000L
+    private const val MAX_FAILURES = 5
     private val DEAD_LINK_CODES = setOf(401, 403, 404, 410, 429)
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -148,6 +157,246 @@ object JarvisAudioPlayer {
     private var countedOwner: Any? = null
     private val xpCloud by lazy { com.jarvis.app.v101.JarvisCloudManager() }
     private var countedListener: ((JarvisTrack) -> Unit)? = null
+
+    // ── волна ──
+
+    private val _isWaveActive = MutableStateFlow(false)
+    val isWaveActive: StateFlow<Boolean> = _isWaveActive.asStateFlow()
+    private val _waveLoading = MutableStateFlow(false)
+    val waveLoading: StateFlow<Boolean> = _waveLoading.asStateFlow()
+    private val _waveSkipped = MutableStateFlow(0)
+    val waveSkipped: StateFlow<Int> = _waveSkipped.asStateFlow()
+    private var waveJob: Job? = null
+    private var waveSeed: JarvisTrack? = null
+    private var waveRetryAt = 0L
+    private var skipPending = false
+    private var prefetchedId: String? = null
+
+    /** Бесконечная волна. С [seedTrack] начинает с него, иначе — с первой подобранной порции. */
+    fun startWave(mood: WaveMood, seedTrack: JarvisTrack? = null, ctx: Context? = null) = withPlayer(ctx) { e ->
+        val app = appCtx ?: return@withPlayer
+        stopWave()
+        WaveEngine.init(app)
+        WaveEngine.setMood(mood)
+        waveSeed = seedTrack
+        _isWaveActive.value = true
+        _waveSkipped.value = 0
+        _shuffleOn.value = false
+        e.shuffleModeEnabled = false
+        e.repeatMode = if (_repeatOn.value) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        if (seedTrack != null) {
+            loadQueue(e, listOf(seedTrack), 0)
+            refillWave()
+        } else {
+            _waveLoading.value = true
+            waveJob = scope.launch {
+                val batch = WaveEngine.nextBatch(app, emptyList(), null)
+                _waveLoading.value = false
+                if (batch.isEmpty()) {
+                    stopWave()
+                    toast("Волна: не удалось подобрать треки")
+                } else {
+                    loadQueue(e, batch, 0)
+                }
+            }
+        }
+    }
+
+    fun stopWave() = withPlayer(null) { e ->
+        waveJob?.cancel()
+        waveJob = null
+        waveSeed = null
+        skipPending = false
+        _waveLoading.value = false
+        if (!_isWaveActive.value) return@withPlayer
+        _isWaveActive.value = false
+        e.repeatMode = if (_repeatOn.value) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_ALL
+    }
+
+    /** Когда впереди осталось <= 3 треков, добирает очередь минимум до 5. */
+    private fun refillWave() {
+        val app = appCtx ?: return
+        if (!_isWaveActive.value || waveJob?.isActive == true) return
+        if (_queue.value.size - 1 - _index.value > 3 && !skipPending) return
+        if (SystemClock.elapsedRealtime() < waveRetryAt) return
+        waveJob = scope.launch {
+            val batch = WaveEngine.nextBatch(app, _queue.value, waveSeed)
+            val e = player ?: return@launch
+            if (batch.isEmpty()) {
+                waveRetryAt = SystemClock.elapsedRealtime() + 30_000L
+                return@launch
+            }
+            val loaded = e.mediaItemCount == _queue.value.size
+            val ended = e.playbackState == Player.STATE_ENDED
+            val first = _queue.value.size
+            _queue.value = _queue.value + batch
+            if (loaded) {
+                e.addMediaItems(batch.map(::toMediaItem))
+                insertedToShuffle(e, first, batch.size, playNext = false)
+            }
+            warmArtwork(_queue.value, _index.value)
+            if (skipPending || ended) {
+                skipPending = false
+                jumpTo(e, first)
+            }
+        }
+    }
+
+    private fun jumpTo(e: ExoPlayer, idx: Int) {
+        e.seekToDefaultPosition(idx)
+        e.prepare() // после ошибки плеер в IDLE: prepare + play возвращают аудиофокус
+        e.play()
+        bindService()
+        syncPlaying()
+    }
+
+    /** Следующий незабаненный индекс; вне волны — по кругу. -1, если идти некуда. */
+    private fun nextAlive(from: Int): Int {
+        val q = _queue.value
+        val order = if (_isWaveActive.value) (from + 1 until q.size).toList()
+        else if (_shuffleOn.value && shuffle.size == q.size) shuffle.after(from) + shuffle.toArray().toList()
+        else (1 until q.size).map { (from + it) % q.size }
+        return order.firstOrNull { it != from && !WaveEngine.isBanned(q[it]) } ?: -1
+    }
+
+    /** За 15 с до конца заранее ищет поток следующего трека. */
+    private fun prefetchNext(e: ExoPlayer, pos: Long) {
+        val d = e.duration
+        if (d == C.TIME_UNSET || d <= 0L || d - pos > 15_000L) return
+        val next = _queue.value.getOrNull(e.nextMediaItemIndex) ?: return
+        if (prefetchedId == next.id) return
+        prefetchedId = next.id
+        val uri = next.streamUri ?: StreamResolver.metaUri(next.id, next.artist, next.title)
+        if (!StreamResolver.isResolveUri(uri)) return
+        scope.launch(Dispatchers.IO) {
+            try {
+                StreamResolver.resolveBlocking(uri)
+            } catch (_: NoStreamException) {
+                WaveEngine.ban(next)
+            } catch (_: Exception) {
+                // сеть моргнула: ExoPlayer попробует сам
+            }
+        }
+    }
+
+    // ── shuffle ──
+
+    private val shuffle = ShuffleQueue()
+
+    /** Отдаёт порядок в ExoPlayer: авто-переход, гарнитура и часы идут по нему же. */
+    private fun pushShuffle(e: ExoPlayer, regenerate: Boolean = false) {
+        if (!_shuffleOn.value || e.mediaItemCount == 0) return
+        if (regenerate || shuffle.size != e.mediaItemCount) shuffle.reset(e.mediaItemCount, e.currentMediaItemIndex)
+        e.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(shuffle.toArray(), System.nanoTime()))
+    }
+
+    private fun insertedToShuffle(e: ExoPlayer, at: Int, n: Int, playNext: Boolean) {
+        if (!_shuffleOn.value) return
+        if (shuffle.size + n == e.mediaItemCount) {
+            val cur = e.currentMediaItemIndex
+            // текущий индекс уже новый, старые в порядке сдвинет insert
+            shuffle.insert(at, n, cur, playNext)
+        }
+        pushShuffle(e)
+    }
+
+    /** Что заиграет следующим (для «Далее»). Главный поток. */
+    fun upNextIndex(): Int {
+        val q = _queue.value
+        val e = player
+        if (e != null && _shuffleOn.value && e.mediaItemCount == q.size) return e.nextMediaItemIndex
+        return if (q.isEmpty()) -1 else (_index.value + 1) % q.size
+    }
+
+    // ── системный эквалайзер ──
+
+    private var fxSession = 0
+    private val _externalEq = MutableStateFlow(false)
+    val externalEq: StateFlow<Boolean> = _externalEq.asStateFlow()
+
+    fun setExternalEq(on: Boolean) {
+        _externalEq.value = on
+        appCtx?.getSharedPreferences("jarvis_player", Context.MODE_PRIVATE)?.edit()?.putBoolean("external_eq", on)?.apply()
+    }
+
+    private fun sendFxSession(action: String, session: Int) {
+        val app = appCtx ?: return
+        app.sendBroadcast(
+            Intent(action)
+                .putExtra(AudioEffect.EXTRA_AUDIO_SESSION, session)
+                .putExtra(AudioEffect.EXTRA_PACKAGE_NAME, app.packageName)
+                .putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
+        )
+    }
+
+    private fun openFxSession() {
+        val sid = player?.audioSessionId ?: return
+        if (sid <= 0 || sid == fxSession) return
+        closeEffectSession()
+        fxSession = sid
+        sendFxSession(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION, sid)
+    }
+
+    fun closeEffectSession() {
+        if (fxSession <= 0) return
+        sendFxSession(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION, fxSession)
+        fxSession = 0
+    }
+
+    /** Открывает панель стороннего эквалайзера. false — в системе её нет. */
+    fun openSystemEqualizer(ctx: Context): Boolean {
+        val sid = player?.audioSessionId ?: return false
+        openFxSession()
+        val i = Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL)
+            .putExtra(AudioEffect.EXTRA_AUDIO_SESSION, sid)
+            .putExtra(AudioEffect.EXTRA_PACKAGE_NAME, ctx.packageName)
+            .putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
+        if (i.resolveActivity(ctx.packageManager) == null) return false
+        return runCatching {
+            var c: Context? = ctx
+            while (c is ContextWrapper && c !is Activity) c = c.baseContext
+            val activity = c as? Activity
+            // часть панелей требует startActivityForResult, чтобы узнать вызывающего
+            if (activity != null) activity.startActivityForResult(i, 0)
+            else ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.isSuccess
+    }
+
+    // ── сеть ──
+
+    private var netRetries = 0
+
+    private fun isOnline(): Boolean {
+        val cm = appCtx?.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    /** true — ошибку берём на себя: два тихих повтора, а без сети пауза без бана трека. */
+    private fun handleNetworkError(e: ExoPlayer, error: PlaybackException): Boolean {
+        val item = e.currentMediaItem ?: return false
+        val uri = item.localConfiguration?.uri ?: return false
+        if (StreamResolver.isLocal(uri)) return false
+        val network = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+        val online = isOnline()
+        if (!network && online) return false
+        if (netRetries < 2) {
+            netRetries++
+            val wait = 1_500L * netRetries
+            scope.launch {
+                delay(wait)
+                // пользователь мог переключить трек; паузу не отменяем
+                if (e.currentMediaItem?.mediaId == item.mediaId && e.playbackState == Player.STATE_IDLE) e.prepare()
+            }
+            return true
+        }
+        if (online) return false
+        netRetries = 0
+        e.pause()
+        toast("Нет интернета")
+        return true
+    }
 
     // ── кассета и компас ──
 
@@ -249,6 +498,8 @@ object JarvisAudioPlayer {
             .build()
         exoPlayer.repeatMode = Player.REPEAT_MODE_ALL
         exoPlayer.addListener(listener)
+        WaveEngine.init(app)
+        _externalEq.value = app.getSharedPreferences("jarvis_player", Context.MODE_PRIVATE).getBoolean("external_eq", false)
 
         player = exoPlayer
         fxEngine = engine
@@ -256,7 +507,12 @@ object JarvisAudioPlayer {
         engine.attachToPlayer(exoPlayer)
 
         StreamResolver.onResolved = { id, stream -> mainHandler.post { onStreamResolved(id, stream) } }
-        scope.launch { SharedFx.settingsFlow.collect { engine.applyExternalSettings(it) } }
+        scope.launch {
+            // со сторонним эквалайзером свои полосы обнуляем, чтобы не обрабатывать звук дважды
+            combine(SharedFx.settingsFlow, _externalEq) { s, external ->
+                if (external) s.copy(eq = List(s.eq.size) { 0 }) else s
+            }.collect { engine.applyExternalSettings(it) }
+        }
         startTicker()
     }
 
@@ -273,18 +529,30 @@ object JarvisAudioPlayer {
 
     /** Играет трек из очереди; если его там нет — добавляет сразу после текущего. */
     fun playTrack(track: JarvisTrack, ctx: Context? = null) = withPlayer(ctx) { e ->
+        // трек не из очереди волны — пользователь выбрал своё
+        if (_queue.value.none { it.id == track.id }) stopWave()
         val idx = _queue.value.indexOfFirst { it.id == track.id }.let { if (it >= 0) it else addToQueue(e, track) }
         warmArtwork(_queue.value, idx)
+        if (_shuffleOn.value && shuffle.size == e.mediaItemCount) {
+            shuffle.jump(e.currentMediaItemIndex, idx)
+            pushShuffle(e)
+        }
         startPlayback(e, idx)
     }
 
     /** Заменяет очередь и играет [startIndex]-й трек. */
     fun playQueue(tracks: List<JarvisTrack>, startIndex: Int = 0, ctx: Context? = null) = withPlayer(ctx) { e ->
         if (tracks.isEmpty()) return@withPlayer
+        if (tracks.map { it.id } != _queue.value.map { it.id }) stopWave()
+        loadQueue(e, tracks, startIndex)
+    }
+
+    private fun loadQueue(e: ExoPlayer, tracks: List<JarvisTrack>, startIndex: Int) {
         val start = startIndex.coerceIn(0, tracks.lastIndex)
         _queue.value = tracks
         warmArtwork(tracks, start)
         e.setMediaItems(tracks.map(::toMediaItem), start, 0L)
+        pushShuffle(e, regenerate = true)
         startPlayback(e, start)
     }
 
@@ -304,7 +572,10 @@ object JarvisAudioPlayer {
         val loaded = q.isNotEmpty() && e.mediaItemCount == q.size
         val at = if (playNext && loaded) (e.currentMediaItemIndex + 1).coerceIn(0, q.size) else q.size
         _queue.value = q.toMutableList().also { it.add(at, track) }
-        if (loaded) e.addMediaItem(at, toMediaItem(track))
+        if (loaded) {
+            e.addMediaItem(at, toMediaItem(track))
+            insertedToShuffle(e, at, 1, playNext)
+        }
     }
 
     /** Клик по треку в любом списке: поток ищется по «Артист — Название», окно «Открыть с помощью» не показывается. */
@@ -429,24 +700,46 @@ object JarvisAudioPlayer {
         val q = _queue.value
         if (q.isEmpty()) return@withPlayer
         val cur = _index.value
-        val target = if (_shuffleOn.value && q.size > 1) q.indices.filter { it != cur }.random() else (cur + 1) % q.size
+        if (_isWaveActive.value) {
+            val alive = nextAlive(cur)
+            if (alive >= 0) startPlayback(e, alive) else {
+                skipPending = true
+                waveRetryAt = 0L
+                refillWave()
+            }
+            return@withPlayer
+        }
+        ensureLoaded(e, cur)
+        val target = if (_shuffleOn.value) {
+            e.nextMediaItemIndex.takeIf { it != C.INDEX_UNSET } ?: shuffle.toArray().firstOrNull() ?: 0
+        } else (cur + 1) % q.size
         startPlayback(e, target)
     }
 
     fun previous() = withPlayer(null) { e ->
         val q = _queue.value
         if (q.isEmpty()) return@withPlayer
-        val target = if (_index.value - 1 < 0) q.lastIndex else _index.value - 1
+        ensureLoaded(e, _index.value)
+        val target = if (_shuffleOn.value) {
+            e.previousMediaItemIndex.takeIf { it != C.INDEX_UNSET } ?: shuffle.toArray().lastOrNull() ?: 0
+        } else if (_index.value - 1 < 0) q.lastIndex else _index.value - 1
         startPlayback(e, target)
     }
 
     fun setRepeat(on: Boolean) = withPlayer(null) { e ->
         _repeatOn.value = on
-        e.repeatMode = if (on) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_ALL
+        e.repeatMode = when {
+            on -> Player.REPEAT_MODE_ONE
+            _isWaveActive.value -> Player.REPEAT_MODE_OFF
+            else -> Player.REPEAT_MODE_ALL
+        }
     }
 
     fun setShuffle(on: Boolean) = withPlayer(null) { e ->
+        if (on) stopWave() // у волны свой порядок
         _shuffleOn.value = on
+        // очередь не переставляется: выключение сразу возвращает исходный порядок с текущего трека
+        pushShuffle(e, regenerate = true)
         e.shuffleModeEnabled = on
     }
 
@@ -513,7 +806,10 @@ object JarvisAudioPlayer {
         val loaded = q.isNotEmpty() && e.mediaItemCount == q.size
         val at = if (loaded) (e.currentMediaItemIndex + 1).coerceIn(0, q.size) else q.size
         _queue.value = q.toMutableList().also { it.add(at, track) }
-        if (loaded) e.addMediaItem(at, toMediaItem(track))
+        if (loaded) {
+            e.addMediaItem(at, toMediaItem(track))
+            insertedToShuffle(e, at, 1, playNext = true)
+        }
         return at
     }
 
@@ -522,6 +818,7 @@ object JarvisAudioPlayer {
         val q = _queue.value
         if (q.isNotEmpty() && e.mediaItemCount != q.size) {
             e.setMediaItems(q.map(::toMediaItem), startIndex.coerceIn(0, q.lastIndex), 0L)
+            pushShuffle(e, regenerate = true)
         }
     }
 
@@ -569,6 +866,8 @@ object JarvisAudioPlayer {
                 if (e != null && _isPlaying.value && e.playbackState == Player.STATE_READY) {
                     val pos = e.currentPosition.coerceAtLeast(0L)
                     _positionMs.value = pos
+                    prefetchNext(e, pos)
+                    refillWave()
                     val track = currentTrack.value
                     if (pos >= 5_000L && recoveryStage.isNotEmpty()) recoveryStage.remove(track.id)
                     if (pos >= XP_AFTER_MS && trackCountedFor != track.id) {
@@ -680,18 +979,34 @@ object JarvisAudioPlayer {
 
     private fun handleError(error: PlaybackException) {
         val e = player ?: return
+        if (handleNetworkError(e, error)) return
         if (recoverCurrent(e, error)) return
         e.currentMediaItem?.mediaId?.let { recoveryStage.remove(it) }
-        toast(describe(error))
+        val idx = e.currentMediaItemIndex
+        val q = _queue.value
+        if (!_isWaveActive.value && q.size <= 1) {
+            toast(describe(error))
+            syncPlaying()
+            return
+        }
+        q.getOrNull(idx)?.let(WaveEngine::ban)
+        if (_isWaveActive.value) _waveSkipped.value++
         failures++
-        val n = _queue.value.size
-        if (n > 1 && failures < n) {
-            // битый трек пропускаем; если ломается вся очередь, останавливаемся после полного круга
-            e.seekToDefaultPosition((e.currentMediaItemIndex + 1) % n)
-            e.prepare()
-            e.play()
-        } else {
-            failures = 0
+        val next = nextAlive(idx)
+        when {
+            failures >= MAX_FAILURES -> {
+                // похоже, нет сети: не крутимся по кругу
+                failures = 0
+                e.pause()
+                toast("Нет доступных треков. Проверьте связь")
+            }
+            next >= 0 -> jumpTo(e, next)
+            _isWaveActive.value -> {
+                skipPending = true
+                waveRetryAt = 0L
+                refillWave()
+            }
+            else -> e.pause()
         }
         syncPlaying()
     }
@@ -714,6 +1029,12 @@ object JarvisAudioPlayer {
             _sourceNote.value = resolved[t.id]?.let(::noteOf).orEmpty()
             // обложки следующих треков качаем заранее: переход вперёд не должен показывать ноту
             warmArtwork(_queue.value, idx)
+            refillWave()
+            // сам переход попал на забаненный трек — перешагиваем
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && WaveEngine.isBanned(t)) {
+                val alive = nextAlive(idx)
+                if (alive >= 0) mainHandler.post { jumpTo(e, alive) }
+            }
         }
 
         override fun onPositionDiscontinuity(
@@ -726,7 +1047,9 @@ object JarvisAudioPlayer {
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             syncPlaying()
+            if (playbackState == Player.STATE_ENDED) closeEffectSession()
             if (playbackState == Player.STATE_READY) {
+                netRetries = 0
                 failures = 0
                 publishDuration()
             }
@@ -736,6 +1059,7 @@ object JarvisAudioPlayer {
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             syncPlaying()
+            if (isPlaying) openFxSession()
             appCtx?.let { com.jarvis.app.ui.dotify.YearRecapStore.onPlaying(it, isPlaying) }
             if (isPlaying && startedSeq != transitionSeq) {
                 startedSeq = transitionSeq
@@ -744,6 +1068,10 @@ object JarvisAudioPlayer {
         }
 
         override fun onPlayerError(error: PlaybackException) = handleError(error)
+
+        override fun onAudioSessionIdChanged(audioSessionId: Int) {
+            if (fxSession > 0 && audioSessionId != fxSession) openFxSession()
+        }
     }
 
     /**
@@ -754,6 +1082,7 @@ object JarvisAudioPlayer {
         val ctx = appCtx ?: return
         if (track.title.isBlank() && track.artist.isBlank()) return
         MultiSourceMusicRepository.get(ctx).recordPlayStartAsync(track)
+        WaveEngine.markPlayed(track)
         runCatching {
             FameCipherEngine.recordTrackPlay(ctx, track.artist, track.title)
             TasteStatsTracker.recordListen(ctx, track.artist, track.title)

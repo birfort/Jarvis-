@@ -1,5 +1,6 @@
 package com.jarvis.app.ui.dotify
 
+import com.jarvis.app.ui.theme.J
 import com.jarvis.app.ui.SeasonSettingsControls
 import com.jarvis.app.ui.SeasonKind
 import com.jarvis.app.ui.SeasonPrefs
@@ -479,7 +480,9 @@ fun DotifyAmbientBackground(
 ) {
     val preset by theme.currentPreset.collectAsState()
     val mode by theme.canvasBgMode.collectAsState()
-    val ecoMode by theme.ecoMode.collectAsState()
+    val themeEco by theme.ecoMode.collectAsState()
+    val ecoMode = themeEco || com.jarvis.app.ui.Vibe.eco
+    val themeAccent = J().accent
 
     // Palette считаем вне главного потока; пока считается новая обложка, остаются прошлые цвета (плавная смена)
     val extracted by produceState<AmbientColors?>(null, artworkBitmap) {
@@ -497,9 +500,9 @@ fun DotifyAmbientBackground(
     }
     val target = if (artworkBitmap == null) fallback else (extracted ?: fallback)
 
-    val dominant by animateColorAsState(target.dominant, tween(900), label = "ambDominant")
-    val accent by animateColorAsState(target.accent, tween(900), label = "ambAccent")
-    val dark by animateColorAsState(target.dark, tween(900), label = "ambDark")
+    val dominant by animateColorAsState(target.dominant, tween(700), label = "ambDominant")
+    val accent by animateColorAsState(target.accent, tween(700), label = "ambAccent")
+    val dark by animateColorAsState(target.dark, tween(700), label = "ambDark")
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var isActive by remember { mutableStateOf(true) }
@@ -520,7 +523,7 @@ fun DotifyAmbientBackground(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            tween(durationMillis = if (ecoMode) 120_000 else 60_000, easing = LinearEasing)
+            tween(durationMillis = 12_000, easing = LinearEasing)
         ),
         label = "ambientPhase"
     )
@@ -531,24 +534,27 @@ fun DotifyAmbientBackground(
             val h = size.height
             val big = max(w, h)
             // фаза читается здесь (draw-фаза); на паузе замораживаем кадр и состояние не читаем
-            val ph = if (isActive) phaseState.value else 0.25f
+            // в eco и на паузе фазу не читаем: кадр статичен
+            val ph = if (isActive && !ecoMode) phaseState.value else 0.25f
+            val beat = if (ecoMode) 0f else (com.jarvis.app.player.AudioEnergyBus.beatPulse * 0.6f +
+                com.jarvis.app.player.AudioEnergyBus.bass * 0.4f).coerceIn(0f, 1f)
 
             val base = lerp(Color.Black, dark, 0.55f)
             drawRect(Brush.verticalGradient(listOf(lerp(base, dominant, 0.18f), Color.Black)))
 
             val blobCount = if (ecoMode) 2 else 3
-            val palette = arrayOf(dominant, accent, lerp(dark, accent, 0.40f))
+            val palette = arrayOf(dominant, lerp(accent, themeAccent, 0.2f), lerp(dark, accent, 0.40f))
             for (i in 0 until blobCount) {
-                val a = TAU * (ph * (1 + i) + i * 0.37f)
+                val a = TAU * (ph + i * 0.37f)
                 val cx = w * (0.5f + 0.34f * sin(a + i * 1.9f))
                 val cy = h * (0.30f + 0.20f * i + 0.14f * cos(a * 0.8f + i))
-                val radius = big * (0.62f + 0.10f * i)
+                val radius = big * (0.62f + 0.10f * i) * (1f + 0.05f * beat)
                 val c0 = palette[i]
                 val c = if (ecoMode) c0 else {
-                    val mix = (sin(TAU * ph * 2f + i * 2.1f) + 1f) / 2f
+                    val mix = (sin(TAU * ph + i * 2.1f) + 1f) / 2f
                     lerp(c0, palette[(i + 1) % 3], mix * 0.7f)
                 }
-                val pulse = if (ecoMode) 0.5f else 0.5f + 0.10f * sin(TAU * ph * 3f + i * 1.3f)
+                val pulse = if (ecoMode) 0.5f else 0.45f + 0.07f * sin(TAU * ph + i * 1.3f) + 0.18f * beat
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(c.copy(alpha = pulse), c.copy(alpha = pulse * 0.45f), Color.Transparent),

@@ -133,6 +133,7 @@ fun MusicSearchScreen(
             when {
                 // ── до ввода запроса: «Недавнее» ──
                 c == null && !state.loading -> {
+                    item(key = "wave") { com.jarvis.app.ui.WaveCard(Modifier.padding(top = 8.dp)) }
                     item(key = "recent-head") {
                         Row(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                             CText("Недавнее", size = 16.sp, color = j.muted, modifier = Modifier.weight(1f))

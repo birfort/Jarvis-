@@ -1,5 +1,9 @@
 package com.jarvis.app.ui.dotify
 
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Subject
+import com.jarvis.app.ui.theme.J
 import com.jarvis.app.ui.WeatherLayer
 import com.jarvis.app.island.Feature
 import com.jarvis.app.ui.TierGate
@@ -282,12 +286,15 @@ fun DotifyNowPlayingSheet(
     var showQueue by remember { mutableStateOf(false) }
     var queueInitialTab by remember { mutableIntStateOf(0) }
     var showQuick by remember { mutableStateOf(false) }
+    var showWave by remember { mutableStateOf(false) }
     var showSound by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
     val parallaxOn by ps.lyricsParallax.flow.collectAsState()
     // датчик работает только на странице текста
     val parallax = com.jarvis.app.ui.lyrics.rememberLyricsParallax(enabled = parallaxOn == 1 && page == 1)
     val trackKey = lyricsTrackKey(state.artist, state.title)
+    val (shownPlaying, flipPlaying) = rememberOptimistic(state.isPlaying, Unit)
+    val (shownLiked, flipLiked) = rememberOptimistic(state.isLiked, trackKey)
     var disliked by remember(trackKey) { mutableStateOf(ctl.flag("dis")) }
     var listened by remember(trackKey) { mutableStateOf(ctl.flag("done")) }
     val srcIcon = remember(state.packageName) { ctl.sourceIcon() }
@@ -328,7 +335,7 @@ fun DotifyNowPlayingSheet(
         }
     }
     val coverGestures = Modifier
-        .dotifySwipe(onLeft = { runActionState(swL) }, onRight = { runActionState(swR) })
+        .coverSwipe(onLeft = { runActionState(swL) }, onRight = { runActionState(swR) })
         .pointerInput(Unit) {
             detectTapGestures(onTap = {
                 tapCount += 1
@@ -338,7 +345,7 @@ fun DotifyNowPlayingSheet(
 
     BackHandler(onBack = onDismiss)
 
-    Box(Modifier.fillMaxSize().zIndex(30f).background(Color(0xFF0C0F16))) {
+    Box(Modifier.fillMaxSize().zIndex(30f).background(androidx.compose.ui.graphics.lerp(J().bg, Color.Black, if (J().dark) 0.4f else 0.92f))) {
         // ---- живой фон: переливы обложки + лепестки (стиль «Нет» оставляет ровный тёмный фон) ----
         if (effBg != 1) {
             // фон едет против текста; лёгкий запас масштаба прячет края
@@ -362,9 +369,11 @@ fun DotifyNowPlayingSheet(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
+                .wrapContentWidth(Alignment.CenterHorizontally)
+                .widthIn(max = 560.dp)
                 .padding(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(if (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 700) 2.dp else 6.dp)
         ) {
             // ---- верхняя панель: ⌄ · «Плейлист [N]» (в режиме текста — мини-капсула трека) · ⋮ ----
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -464,7 +473,20 @@ fun DotifyNowPlayingSheet(
                             contentAlignment = Alignment.Center
                         ) {
                             val side = minOf(maxWidth, maxHeight)
-                            CoverArea(state, effPlayerStyle, coverInCover, accentColor, edge, angle, side)
+                            val (_, glow) = com.jarvis.app.ui.lyrics.rememberArtworkPaletteColors(state.art, defaultAccent = accentColor)
+                            val glowColor by androidx.compose.animation.animateColorAsState(glow, tween(700), label = "coverGlow")
+                            val scale by androidx.compose.animation.core.animateFloatAsState(
+                                if (state.isPlaying) 1f else 0.91f,
+                                androidx.compose.animation.core.spring(dampingRatio = 0.7f), label = "coverScale"
+                            )
+                            Box(
+                                Modifier.graphicsLayer { scaleX = scale; scaleY = scale }.drawBehind {
+                                    val r = size.maxDimension * 0.68f
+                                    drawCircle(Brush.radialGradient(listOf(glowColor.copy(alpha = 0.5f), Color.Transparent), radius = r), r)
+                                }
+                            ) {
+                                CoverArea(state, effPlayerStyle, coverInCover, accentColor, Color.White.copy(alpha = 0.08f), angle, side * 0.92f)
+                            }
                         }
                         if (!titleOnTop) TrackTitle(state, titleAlign, family)
                     }
@@ -480,6 +502,10 @@ fun DotifyNowPlayingSheet(
             val frac = if (state.durationMs > 0L) {
                 if (dragging) dragFrac else (position.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
             } else 0f
+            if (dragging) Box(
+                Modifier.fillMaxWidth(),
+                contentAlignment = androidx.compose.ui.BiasAlignment(dragFrac * 2f - 1f, 0f)
+            ) { TimeText(fmtTime((dragFrac * state.durationMs).toLong()), accentColor) }
             JarvisSeekBar(
                 style = effSeek, fraction = frac, accent = if (page == 1) lyricsSeekColor else accentColor, playing = state.isPlaying, thumb = thumbImg,
                 interactive = state.durationMs > 0L,
@@ -494,14 +520,15 @@ fun DotifyNowPlayingSheet(
                 }
             )
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                PText(
+                TimeText(
                     fmtTime(if (dragging) (dragFrac * state.durationMs).toLong() else position),
-                    size = 14.sp, color = Color.White.copy(alpha = 0.7f), family = family
+                    if (dragging) accentColor else Color.White.copy(alpha = 0.7f)
                 )
                 Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                     val pill = RoundedCornerShape(50)
                     val curIdx = state.queueItems.indexOfFirst { it.isCurrent }
-                    val nextItem = if (curIdx >= 0) state.queueItems.getOrNull(curIdx + 1) else null
+                    val nextItem = if (state.shuffleOn) state.queueItems.firstOrNull { "${it.artist} - ${it.title}" == state.nextTrackHint }
+                    else if (curIdx >= 0) state.queueItems.getOrNull(curIdx + 1) else null
                     val nextArt = rememberTrackArtwork(nextItem?.artist.orEmpty(), nextItem?.title.orEmpty(), nextItem?.art)
                     Row(
                         Modifier.widthIn(max = 230.dp).clip(pill).background(Color.White.copy(alpha = 0.10f))
@@ -520,7 +547,7 @@ fun DotifyNowPlayingSheet(
                         )
                     }
                 }
-                PText(fmtTime(state.durationMs), size = 14.sp, color = Color.White.copy(alpha = 0.7f), family = family)
+                TimeText(fmtTime(state.durationMs), Color.White.copy(alpha = 0.7f))
             }
 
             // ---- большая стеклянная капсула управления ----
@@ -537,7 +564,7 @@ fun DotifyNowPlayingSheet(
                 IconButton(onClick = { ctl.previous() }, modifier = Modifier.size(46.dp)) {
                     Icon(Icons.Rounded.SkipPrevious, "Назад", tint = Color.White, modifier = Modifier.size(34.dp))
                 }
-                PlayButton(state.isPlaying, playShape, accentColor) { ctl.togglePlayPause() }
+                PlayButton(shownPlaying, playShape, accentColor) { flipPlaying(); ctl.togglePlayPause() }
                 IconButton(onClick = { ctl.next() }, modifier = Modifier.size(46.dp)) {
                     Icon(Icons.Rounded.SkipNext, "Вперёд", tint = Color.White, modifier = Modifier.size(34.dp))
                 }
@@ -546,17 +573,17 @@ fun DotifyNowPlayingSheet(
                 }
             }
 
-            // ---- нижний ряд: лайк / дизлайк / прослушано · источник · «T | эквалайзер» ----
+            // ---- лайк / дизлайк / прослушано · источник, ниже полоска вкладок ----
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 val capShape = RoundedCornerShape(50)
                 Row(
                     Modifier.clip(capShape).background(Color.White.copy(alpha = 0.10f)).border(1.dp, edge, capShape).padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = { ctl.toggleLike() }, modifier = Modifier.size(42.dp)) {
+                    IconButton(onClick = { flipLiked(); ctl.toggleLike() }, modifier = Modifier.size(42.dp)) {
                         Icon(
-                            if (state.isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, "Нравится",
-                            tint = if (state.isLiked) accentColor else Color.White.copy(alpha = 0.75f), modifier = Modifier.size(22.dp)
+                            if (shownLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, "Нравится",
+                            tint = if (shownLiked) accentColor else Color.White.copy(alpha = 0.75f), modifier = Modifier.size(22.dp)
                         )
                     }
                     IconButton(onClick = { disliked = ctl.toggleFlag("dis") }, modifier = Modifier.size(42.dp)) {
@@ -566,7 +593,6 @@ fun DotifyNowPlayingSheet(
                         Icon(Icons.Rounded.DoneAll, "Прослушано", tint = if (listened) accentColor else Color.White.copy(alpha = 0.75f), modifier = Modifier.size(22.dp))
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         Modifier.size(44.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.10f)).border(1.dp, edge, CircleShape)
                             .clickable {
@@ -577,24 +603,17 @@ fun DotifyNowPlayingSheet(
                         if (srcIcon != null) Image(srcIcon.asImageBitmap(), "Источник", modifier = Modifier.size(26.dp).clip(CircleShape))
                         else Icon(Icons.Rounded.OpenInNew, "Источник", tint = Color.White, modifier = Modifier.size(22.dp))
                     }
-                    Row(
-                        Modifier.clip(capShape).background(Color.White.copy(alpha = 0.10f)).border(1.dp, edge, capShape).padding(horizontal = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(onClick = { page = if (page == 1) 0 else 1 }, modifier = Modifier.size(42.dp)) {
-                            PText("T", size = 22.sp, color = if (page == 1) accentColor else Color.White, weight = FontWeight.Bold, family = family)
-                        }
-                        IconButton(onClick = { showSound = true }, modifier = Modifier.size(42.dp)) {
-                            Icon(
-                                Icons.Rounded.Tune,
-                                "Настройки звука",
-                                tint = if (soundSettings.isActive) accentColor else Color.White,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    }
-                }
             }
+            PlayerTabStrip(
+                listOf(
+                    PlayerTab("Очередь", Icons.Rounded.QueueMusic, showQueue) { queueInitialTab = 0; showQueue = true },
+                    PlayerTab("Текст", Icons.Rounded.Subject, page == 1) { page = if (page == 1) 0 else 1 },
+                    PlayerTab("Эквалайзер", Icons.Rounded.Tune, soundSettings.isActive) { showSound = true },
+                    PlayerTab("Волна", Icons.Rounded.GraphicEq, showWave) { showWave = true },
+                    PlayerTab("Поделиться", Icons.Rounded.Share, false) { shareTrackText(ctx, state.artist, state.title) }
+                ),
+                accentColor
+            )
         }
     }
 
@@ -609,6 +628,7 @@ fun DotifyNowPlayingSheet(
             onDismiss = { showQueue = false }
         )
     }
+    if (showWave) SeekStylePickerSheet(theme, tier, accentColor) { showWave = false }
     if (showSound) SoundSheet(state, bridge, accentColor, family) { showSound = false }
     if (showQuick) QuickPlayerSheet(theme, tier, accentColor, family) { showQuick = false }
 }
@@ -631,7 +651,8 @@ private fun TrackTitle(state: DotifyMediaState, pos: Int, family: FontFamily?) {
         }
         PText(
             titleText, size = titleSize, weight = FontWeight.Bold, family = family,
-            maxLines = 1, align = if (start) TextAlign.Start else TextAlign.Center, lineHeight = titleSize * 1.2f
+            maxLines = 1, align = if (start) TextAlign.Start else TextAlign.Center, lineHeight = titleSize * 1.2f,
+            modifier = Modifier.marqueeFade()
         )
         if (state.artist.isNotBlank()) {
             Spacer(Modifier.height(6.dp))
@@ -650,7 +671,7 @@ private fun TrackTitle(state: DotifyMediaState, pos: Int, family: FontFamily?) {
                 }
                 Spacer(Modifier.width(8.dp))
                 PText(
-                    state.artist, size = 20.sp, color = Color.White.copy(alpha = 0.85f), family = family, maxLines = 1,
+                    state.artist, size = 18.sp, color = Color.White.copy(alpha = 0.65f), family = family, maxLines = 1,
                     modifier = Modifier.clickable { com.jarvis.app.ui.catalog.ArtistNav.open(state.artist) }
                 )
             }
@@ -721,7 +742,7 @@ private fun CoverArea(
             }
         }
         2 -> { // большой
-            val shape = RoundedCornerShape(30.dp)
+            val shape = RoundedCornerShape(26.dp)
             Box(
                 Modifier.size(side).clip(shape).background(Color(0xFF141A26)).border(1.dp, edge, shape),
                 contentAlignment = Alignment.Center
@@ -731,7 +752,7 @@ private fun CoverArea(
             }
         }
         else -> { // стандартный; «обложка в обложке» — размытая световая рамка вокруг чёткой обложки
-            val outer = RoundedCornerShape(30.dp)
+            val outer = RoundedCornerShape(26.dp)
             val box = if (inCover) side * 0.90f else side
             Box(
                 Modifier
@@ -781,9 +802,7 @@ private fun PlayButton(playing: Boolean, shape: Int, accent: Color, onClick: () 
                 Icon(icon, if (playing) "Пауза" else "Играть", tint = Color.Black, modifier = Modifier.size(34.dp))
             }
         }
-        else -> Box(Modifier.size(58.dp).clip(CircleShape).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
-            Icon(icon, if (playing) "Пауза" else "Играть", tint = Color.White, modifier = Modifier.size(52.dp))
-        }
+        else -> GlassPlayButton(playing, onClick)
     }
 }
 
@@ -1263,6 +1282,8 @@ fun JarvisSeekBar(
     )
     var widthPx by remember { mutableStateOf(1f) }
     var last by remember { mutableStateOf(fraction) }
+    var touching by remember { mutableStateOf(false) }
+    val thick by androidx.compose.animation.core.animateDpAsState(if (touching) 9.dp else 3.dp, label = "seekThick")
 
     val base = when (style) { 1 -> 24.dp; 5 -> 40.dp; 3, 6 -> 34.dp; else -> 30.dp }
     val h = if (thumb != null && base < 36.dp) 36.dp else base
@@ -1282,9 +1303,9 @@ fun JarvisSeekBar(
                     }
                     .pointerInput(Unit) {
                         detectDragGestures(
-                            onDragStart = { o -> last = (o.x / widthPx).coerceIn(0f, 1f); dragState(last) },
-                            onDragEnd = { commitState(last) },
-                            onDragCancel = { commitState(last) }
+                            onDragStart = { o -> touching = true; last = (o.x / widthPx).coerceIn(0f, 1f); dragState(last) },
+                            onDragEnd = { touching = false; commitState(last) },
+                            onDragCancel = { touching = false; commitState(last) }
                         ) { change, _ ->
                             change.consume()
                             last = (change.position.x / widthPx).coerceIn(0f, 1f)
@@ -1373,9 +1394,9 @@ fun JarvisSeekBar(
                 if (thumb != null) knob(x, cy, 0f, accent)
             }
             else -> { // 0 классический
-                line(4.dp.toPx(), inactive, 0f, w)
-                line(4.dp.toPx(), accent, 0f, x)
-                knob(x, cy, 8.dp.toPx(), accent)
+                line(thick.toPx(), inactive, 0f, w)
+                line(thick.toPx(), accent, 0f, x)
+                knob(x, cy, thick.toPx() / 2f + 4.dp.toPx(), accent)
             }
         }
     }
@@ -2170,7 +2191,12 @@ private fun SoundSheet(
     val builtIn = linkedMapOf(
         "Нейтральный" to List(6) { 0 },
         "Басы" to listOf(8, 6, 2, 0, 0, 0),
-        "Высокие" to listOf(0, 0, 0, 2, 6, 8)
+        "Высокие" to listOf(0, 0, 0, 2, 6, 8),
+        "Вокал" to listOf(-3, -1, 3, 5, 3, 0),
+        "Ночь" to listOf(-4, -2, 1, 2, -1, -4),
+        "Электроника" to listOf(6, 4, -1, 0, 3, 5),
+        "Рок" to listOf(5, 3, -2, -1, 3, 5),
+        "Тёплый" to listOf(4, 5, 2, -1, -4, -6)
     )
 
     ModalBottomSheet(
@@ -2278,6 +2304,17 @@ private fun SoundSheet(
                     }
                 }
             }
+
+            val external by com.jarvis.app.player.JarvisAudioPlayer.externalEq.collectAsState()
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                PText("Системный / сторонний эквалайзер", size = 15.sp, family = family, modifier = Modifier.weight(1f))
+                androidx.compose.material3.Switch(checked = external, onCheckedChange = { com.jarvis.app.player.JarvisAudioPlayer.setExternalEq(it) })
+            }
+            if (external) TextButton(onClick = {
+                if (!com.jarvis.app.player.JarvisAudioPlayer.openSystemEqualizer(ctx)) {
+                    Toast.makeText(ctx, "Панель эквалайзера не найдена", Toast.LENGTH_SHORT).show()
+                }
+            }) { Text("Открыть эквалайзер", color = accent) }
 
             // ---- пространство ----
             PText("Пространство", size = 20.sp, weight = FontWeight.Bold, family = family)

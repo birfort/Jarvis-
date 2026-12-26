@@ -1,7 +1,5 @@
 package com.jarvis.app.ui
 
-import com.jarvis.app.ui.theme.J
-
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text

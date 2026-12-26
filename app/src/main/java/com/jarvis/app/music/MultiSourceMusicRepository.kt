@@ -85,7 +85,9 @@ class MultiSourceMusicRepository private constructor(context: Context) {
         sources: List<MusicSource> = activeSources.value,
         limit: Int = DEFAULT_LIMIT,
         /** Промежуточная выдача: вызывается по мере ответов источников. */
-        onPartial: ((SearchResultBundle) -> Unit)? = null
+        onPartial: ((SearchResultBundle) -> Unit)? = null,
+        /** false — служебный поиск («Волна»): не попадает в историю запросов. */
+        record: Boolean = true
     ): SearchResultBundle {
         val q = query.trim()
         val srcs = usable(sources, Entitlements.tier)
@@ -94,7 +96,7 @@ class MultiSourceMusicRepository private constructor(context: Context) {
         val cacheKey = q.lowercase() + "|" + srcs.joinToString(",") { it.name } + "|" + limit
         searchCache.get(cacheKey)?.let { if (System.currentTimeMillis() - it.at < SEARCH_CACHE_TTL_MS) return it.bundle }
 
-        scope.launch { runCatching { dao.recordQuery(q, System.currentTimeMillis()); dao.trimQueries(MAX_QUERIES) } }
+        if (record) scope.launch { runCatching { dao.recordQuery(q, System.currentTimeMillis()); dao.trimQueries(MAX_QUERIES) } }
 
         val done = HashMap<MusicSource, Result<CatalogResult>>()
         coroutineScope {

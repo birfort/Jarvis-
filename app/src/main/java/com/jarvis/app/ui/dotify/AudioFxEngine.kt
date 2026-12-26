@@ -139,6 +139,8 @@ object AudioFxEngine {
             val i = intent ?: return
             val id = i.getIntExtra(AudioEffect.EXTRA_AUDIO_SESSION, -1)
             if (id <= 0) return
+            // своя же рассылка для сторонних эквалайзеров
+            if (i.getStringExtra(AudioEffect.EXTRA_PACKAGE_NAME) == context?.packageName) return
             synchronized(lock) {
                 if (i.action == AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION) {
                     sessions.add(id)

@@ -46,6 +46,7 @@ class JarvisPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        JarvisAudioPlayer.closeEffectSession()
         session?.release()
         session = null
         super.onDestroy()

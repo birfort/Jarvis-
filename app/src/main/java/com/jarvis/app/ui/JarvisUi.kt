@@ -842,7 +842,7 @@ private fun HomeScreen(state: UiState, vm: JarvisViewModel, modifier: Modifier, 
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("Что нового", color = accent, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "11.1.1: новые темы и иней, реакция на бас, кассета, 8D-компас, чёрный ящик, исправления.",
+                                "11.2.0: «Моя волна», честный shuffle, новый вид плеера, сторонние эквалайзеры.",
                                 color = Color.White.copy(alpha = 0.85f),
                                 fontSize = 12.sp
                             )
