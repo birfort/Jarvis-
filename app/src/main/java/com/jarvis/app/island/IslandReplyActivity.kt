@@ -63,6 +63,54 @@ class IslandReplyActivity : Activity() {
             maxLines = 5
         }
         root.addView(input)
+        // тон ответа: только для настоящего RemoteInput; текст подставляется, отправляешь сам
+        if (prompt == null && IslandNotificationHub.pendingReply != null) {
+            val tones = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            listOf(
+                "Холодно" to listOf("Ок.", "Принял.", "Позже отвечу."),
+                "Рофл" to listOf("АХАХ, это сильно 😂", "Так, я заинтригован, продолжай 😄", "Зафиксировал. Шедевр."),
+                "Адекватно" to listOf("Понял, гляну и отпишу.", "Хорошо, спасибо! Отвечу чуть позже.", "Увидел, давай обсудим.")
+            ).forEach { (name, variants) ->
+                tones.addView(Button(this).apply {
+                    text = name
+                    setOnClickListener {
+                        input.setText(variants.random())
+                        input.setSelection(input.text.length)
+                    }
+                })
+            }
+            tones.addView(Button(this).apply {
+                text = "ИИ-тон"
+                setOnClickListener { button ->
+                    val app = applicationContext as com.jarvis.app.JarvisApp
+                    val fallback = "Увидел, отвечу чуть позже."
+                    // контекст берём только из того чата, на который отвечаем
+                    val message = IslandNotificationHub.pendingReply?.chatKey
+                        ?.let { com.jarvis.app.v8.ConvBuffer.lines(it) }.orEmpty().joinToString("\n")
+                    if (!IslandAi.hasKey(app) || message.isBlank()) {
+                        input.setText(fallback)
+                        input.setSelection(input.text.length)
+                        return@setOnClickListener
+                    }
+                    button.isEnabled = false // защита от повторных тапов
+                    IslandAi.launch {
+                        val answer = runCatching {
+                            IslandAi.ask(app, "Напиши один короткий адекватный ответ на сообщение. Только текст ответа.", message, 80)
+                        }.getOrDefault("").ifBlank { fallback }
+                        IslandAi.ui {
+                            if (isFinishing || isDestroyed) return@ui
+                            input.setText(answer)
+                            input.setSelection(input.text.length)
+                            button.isEnabled = true
+                        }
+                    }
+                }
+            })
+            root.addView(android.widget.HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(tones)
+            })
+        }
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END

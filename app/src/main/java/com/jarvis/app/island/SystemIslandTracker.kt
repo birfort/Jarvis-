@@ -334,6 +334,7 @@ object SystemIslandTracker {
             override fun onReceive(context: Context, intent: Intent) {
                 when (intent.action) {
                     Intent.ACTION_POWER_CONNECTED -> {
+                        ChargeSparks.play(context)
                         main.removeCallbacks(charging)
                         main.postDelayed(charging, 1200)
                     }

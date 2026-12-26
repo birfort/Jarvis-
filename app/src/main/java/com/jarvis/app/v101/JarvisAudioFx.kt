@@ -108,7 +108,7 @@ class JarvisRenderersFactory(
     ): AudioSink? = DefaultAudioSink.Builder(context)
         .setEnableFloatOutput(false)
         .setEnableAudioTrackPlaybackParams(false)
-        .setAudioProcessors(arrayOf<AudioProcessor>(spatial, reverb))
+        .setAudioProcessors(arrayOf<AudioProcessor>(spatial, reverb, com.jarvis.app.player.AudioEnergyTap()))
         .build()
 }
 

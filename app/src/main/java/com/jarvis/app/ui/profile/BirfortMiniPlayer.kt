@@ -1,5 +1,7 @@
 package com.jarvis.app.ui.profile
 
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.foundation.gestures.detectTapGestures
 import com.jarvis.app.ui.seasonDrift
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
@@ -17,6 +19,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -137,7 +140,10 @@ fun BirfortMiniPlayer(
         exit = slideOutVertically(tween(200)) { it } + fadeOut(tween(200)),
         modifier = modifier
     ) {
-        MiniBody(state, accent, onTogglePlay, onToggleLike, onExpand, onNext, onPrevious)
+        Box {
+            MiniBody(state, accent, onTogglePlay, onToggleLike, onExpand, onNext, onPrevious)
+            com.jarvis.app.ui.BipPerch(Modifier.align(Alignment.TopEnd).offset(y = (-34).dp))
+        }
     }
 }
 
@@ -217,6 +223,7 @@ private fun MiniBody(
                         Text(state.artist, color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
+                CassetteHold(accent)
                 IconButton(onClick = onToggleLike, modifier = Modifier.size(42.dp)) {
                     Icon(
                         if (state.isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
@@ -252,5 +259,30 @@ private fun MiniBody(
                 Box(done.height(2.dp).background(glow))
             }
         }
+    }
+}
+
+/** Держишь — slowed, отпустил или ушёл с экрана — как было. */
+@Composable
+private fun CassetteHold(accent: Color) {
+    val player = com.jarvis.app.player.JarvisAudioPlayer
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { player.setCassette(false) } }
+    Box(
+        Modifier.size(34.dp).pointerInput(Unit) {
+            detectTapGestures(onPress = {
+                player.setCassette(true)
+                try {
+                    tryAwaitRelease()
+                } finally {
+                    player.setCassette(false)
+                }
+            })
+        },
+        contentAlignment = Alignment.Center
+    ) {
+        androidx.compose.material3.Icon(
+            androidx.compose.material.icons.Icons.Rounded.Speed,
+            contentDescription = "Slowed: удерживай", tint = accent
+        )
     }
 }

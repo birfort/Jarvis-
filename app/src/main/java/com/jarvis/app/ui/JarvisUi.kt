@@ -185,7 +185,8 @@ fun JarvisRoot(vm: JarvisViewModel) {
     val theme = remember { ThemeController(rootCtx.applicationContext) }
     val fontStyle by theme.fontStyle.collectAsState()
     CompositionLocalProvider(LocalDensity provides Density(base.density * mul, base.fontScale * state.font)) {
-        JarvisTheme(state.theme, state.accent, state.surface, fontStyle) {
+        remember(rootCtx) { Vibe.init(rootCtx.applicationContext) }
+        JarvisTheme(state.theme, state.accent, state.surface, if (Vibe.preset == "pure_void") 1 else fontStyle) {
             Box(Modifier.fillMaxSize()) {
                 if (!state.onboardingDone) Onboarding(state, vm) else MainShell(state, vm, theme)
                 CrashOverlay()
@@ -318,12 +319,13 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
                         onRight = { performGesture(libR, mediaBridge, onOpenPlayer = openPlayer, onLyrics = openPlayer, onQueue = openPlayer, transport = transport) }
                     )
                 } else Modifier
-            )
+            ).frostTouch()
         ) {
             // единый живой фон: на главном экране, в профиле и под плеером — переливы текущей обложки + лепестки
             LiveGlassBackground(controller = theme, modifier = Modifier.fillMaxSize(), artworkBitmap = nowPlaying.art)
             // кастомный фон профиля на весь экран (пока открыт профиль), с затемнением
             ProfileBackdropLayer(Modifier.fillMaxSize())
+            VibeLayer(false, Modifier.fillMaxSize())
             WeatherLayer(false, Modifier.fillMaxSize())
             Scaffold(
                 modifier = Modifier.fillMaxSize().imePadding(),
@@ -364,6 +366,12 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
                     }
                     if (dock == 0) CoreSwitcher(state.tab, theme) { vm.selectTab(it) }
                     val screenKey = if (dock == 0) state.tab.ordinal else dock * 10
+                    // глитч только при настоящей смене вкладки, не при первом показе
+                    val firstScreen = remember { mutableStateOf(true) }
+                    LaunchedEffect(screenKey) {
+                        if (firstScreen.value) firstScreen.value = false
+                        else Vibe.glitchAt = android.os.SystemClock.uptimeMillis()
+                    }
                     AnimatedContent(
                         targetState = screenKey,
                         modifier = Modifier.weight(1f),
@@ -442,6 +450,10 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
                     modifier = Modifier.fillMaxSize().zIndex(10f)
                 )
             }
+
+            CompassHost()
+            FxExtras(Modifier.fillMaxSize().zIndex(42f))
+            VibeLayer(true, Modifier.fillMaxSize().zIndex(41f))
 
             // ближний слой: поверх вкладок, мини-плеера и плеера, касания не перехватывает
             WeatherLayer(true, Modifier.fillMaxSize().zIndex(40f).alpha(if (showNowPlaying) 0.55f else 1f))
@@ -830,7 +842,7 @@ private fun HomeScreen(state: UiState, vm: JarvisViewModel, modifier: Modifier, 
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("Что нового", color = accent, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "11.0.0: погода на всех экранах с физикой наклона, стиль Obsidian Glass, новые «Итоги 2026».",
+                                "11.1.1: новые темы и иней, реакция на бас, кассета, 8D-компас, чёрный ящик, исправления.",
                                 color = Color.White.copy(alpha = 0.85f),
                                 fontSize = 12.sp
                             )

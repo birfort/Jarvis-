@@ -85,11 +85,17 @@ object IslandNotificationHub {
             return
         }
         if (initial) return
-        if (isMessage(n, sbn)) showMessage(ctx, sbn)
+        if (isMessage(n, sbn)) {
+            val e = n.extras
+            val body = e?.let { lastMessageText(it) }.orEmpty().ifBlank { e?.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty() }
+            BlackBox.add(ctx, sbn.key, sbn.packageName, e?.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty(), body)
+            showMessage(ctx, sbn)
+        }
     }
 
     fun onRemoved(sbn: StatusBarNotification) {
         CallWatcher.notifRemoved(sbn.key)
+        BlackBox.removed(sbn.key, BirfortMediaListenerService.instance)
         if (sbn.key == callKey) {
             clearCall()
             // если у приложения осталось другое уведомление звонка — показываем его

@@ -24,6 +24,8 @@ import java.util.TimeZone
 object BuildTracker {
     private var job: Job? = null
     private var lastDoneId = -1L
+    @Volatile var building = false
+        private set
     private var seenFirst = false
     private var activeRepo = ""
     private val repoRe = Regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -58,6 +60,7 @@ object BuildTracker {
             job?.cancel()
             job = null
             IslandBus.remove("build")
+            building = false
             cleanup()
             return
         }
@@ -66,6 +69,7 @@ object BuildTracker {
             job?.cancel()
             job = null
             IslandBus.remove("build")
+            building = false
             return
         }
         if (job?.isActive == true && repo == activeRepo) return
@@ -85,6 +89,7 @@ object BuildTracker {
                 if (run != null) active = handle(app, repo, run)
             } catch (_: Exception) {
             }
+            building = active
             // нет доступа или репозитория: не долбим API каждые 90 с
             denied = if (status == 401 || status == 403 || status == 404) denied + 1 else 0
             delay(
@@ -139,9 +144,10 @@ object BuildTracker {
             IslandAi.ui {
                 IslandBus.post(IslandItem("build", Kind.BUILD).apply {
                     title = if (status == "in_progress") "Сборка идёт" else "Сборка в очереди"
-                    subtitle = name
                     indeterminate = true
                     whenMs = parseTime(run.optString("run_started_at")).takeIf { it > 0 } ?: System.currentTimeMillis()
+                    val sec = ((System.currentTimeMillis() - whenMs) / 1000).coerceAtLeast(0)
+                    subtitle = "${sec / 60}:${(sec % 60).toString().padStart(2, '0')} · $name"
                     actions = listOf(IslandAction("Открыть", Tone.NEUTRAL, dismissAfter = false) { open(app, page) })
                 })
             }
@@ -157,6 +163,7 @@ object BuildTracker {
         lastDoneId = id
         val ok = run.optString("conclusion") == "success"
         IslandAi.ui {
+            ChargeSparks.play(app, if (ok) 1 else 2)
             IslandBus.post(IslandItem("build_done", Kind.SITE_READY).apply {
                 title = if (ok) "Сборка готова" else "Сборка упала"
                 subtitle = name

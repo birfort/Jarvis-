@@ -116,7 +116,7 @@ fun GlassCard(content: @Composable () -> Unit) {
         "neon" -> Modifier.clip(shape).background(j.bg.copy(alpha = 0.35f)).border(1.dp, j.accent.copy(alpha = 0.75f), shape)
         else -> Modifier.clip(shape).background(j.card)
     }
-    Box(Modifier.fillMaxWidth().then(mod)) {
+    Box(Modifier.fillMaxWidth().vibeCard(if (surface == "neon") 14.dp else 24.dp).then(mod)) {
         CompositionLocalProvider(LocalContentColor provides j.text) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { content() }
         }

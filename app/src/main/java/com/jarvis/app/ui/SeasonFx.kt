@@ -366,8 +366,11 @@ private class Particles(val count: Int, val near: Boolean) {
             val side = sin(phase[i]) * sway
             vx[i] += (dx * v + dy * side - vx[i]) * follow
             vy[i] += (dy * v - dx * side - vy[i]) * follow
-            x[i] += vx[i] * dt
-            y[i] += vy[i] * dt
+            // удар баса подталкивает нижние частицы вверх, follow сам вернёт скорость
+            if (Vibe.bassReact && y[i] > h * 0.7f) vy[i] -= com.jarvis.app.player.AudioEnergyBus.beatPulse * density * 14f
+            val mul = if (com.jarvis.app.player.JarvisAudioPlayer.cassette.value) 0.35f else 1f
+            x[i] += vx[i] * dt * mul
+            y[i] += vy[i] * dt * mul
             if (x[i] < -m || x[i] > w + m || y[i] < -m || y[i] > h + m) respawn(i, if (speed < 0f) -dx else dx, if (speed < 0f) -dy else dy, m)
         }
     }
@@ -394,7 +397,7 @@ private class Particles(val count: Int, val near: Boolean) {
 fun WeatherLayer(near: Boolean, modifier: Modifier = Modifier, strength: Float = 1f) {
     rememberSeasonPrefs()
     val season = SeasonPrefs.effectiveSeason()
-    if (SeasonPrefs.anim == "off" || season == SeasonKind.OFF) return
+    if (SeasonPrefs.anim == "off" || season == SeasonKind.OFF || Vibe.replacesWeather) return
     val base = if (near) 12 else 34
     val amount = when (SeasonPrefs.intensity) { "light" -> 0.6f; "dense" -> 1.6f; else -> 1f }
     val eco = if (SeasonPrefs.anim == "save") 0.5f else 1f
@@ -644,6 +647,7 @@ fun SeasonSettingsControls(vm: JarvisViewModel? = null) {
     SettingSwitch("Физика наклона", "Погода следует за гравитацией телефона.", SeasonPrefs.tiltPhysics, SeasonPrefs::toggleTiltPhysics)
     SettingSwitch("Сугробы на панелях", "Копятся на карточках и слетают при наклоне.", SeasonPrefs.drifts, SeasonPrefs::setDriftsEnabled)
     SettingSwitch("Мини-погода в раскрытом острове", "", SeasonPrefs.island, SeasonPrefs::setIslandEnabled)
+    VibeSettings()
     if (SeasonPrefs.adminOverride.isNotBlank()) {
         Text("Сейчас действует локальный режим админа.", color = J().warn, fontSize = 12.sp)
     }

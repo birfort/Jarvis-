@@ -43,6 +43,10 @@ class Spatial8dAudioProcessor : BaseAudioProcessor() {
     private var depth = 0f
 
     /** 0 — выключено, 1 — 8D, 2 — 16D. */
+    /** Азимут от гироскопа, рад; NaN = обычное вращение. */
+    @Volatile var azimuth = Float.NaN
+    private var pan = 0.0
+
     fun setMode(value: Int) {
         mode = value.coerceIn(MODE_OFF, MODE_16D)
     }
@@ -117,7 +121,9 @@ class Spatial8dAudioProcessor : BaseAudioProcessor() {
             ph += phaseInc
             if (ph >= TWO_PI) ph -= TWO_PI
 
-            val theta = QUARTER_PI * (1.0 + d * sin(ph))
+            val az = azimuth
+            pan += ((if (az.isNaN()) sin(ph) else sin(az.toDouble())) - pan) * 0.001
+            val theta = QUARTER_PI * (1.0 + d * pan)
             val gL = (SQRT2 * cos(theta)).toFloat()
             val gR = (SQRT2 * sin(theta)).toFloat()
             val mid = (l + r) * 0.5f

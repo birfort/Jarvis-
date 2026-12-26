@@ -73,7 +73,7 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -176,6 +176,36 @@ class ThemeController(context: Context) {
             accent = Color(0xFF42F5E6), secondary = Color(0xFF7CC8FF),
             glassBg = Color(0xFF0B1C22), glassBorder = Color(0xFFDDF9FF),
             minTier = Tier.APEX
+        )
+        ,JarvisThemePreset(
+            id = "ash_1111", name = "Пепел 11:11",
+            accent = Color(0xFFC81E3A), secondary = Color(0xFF6E1020),
+            glassBg = Color(0xFF0D0A0D), glassBorder = Color(0xFFC81E3A),
+            minTier = Tier.FREE
+        )
+        ,JarvisThemePreset(
+            id = "vhs_1998", name = "VHS 1998",
+            accent = Color(0xFFE09F3E), secondary = Color(0xFF2EC4B6),
+            glassBg = Color(0xFF161A1D), glassBorder = Color(0xFFE09F3E),
+            minTier = Tier.FREE
+        )
+        ,JarvisThemePreset(
+            id = "cyber_decay", name = "Cyber Decay",
+            accent = Color(0xFFFF2D78), secondary = Color(0xFF00F0FF),
+            glassBg = Color(0xFF120C20), glassBorder = Color(0xFFFF2D78),
+            minTier = Tier.FREE
+        )
+        ,JarvisThemePreset(
+            id = "cryo_shatter", name = "Cryo / Разбитое стекло",
+            accent = Color(0xFF7AD7FF), secondary = Color(0xFFBDEBFF),
+            glassBg = Color(0xFF0B1422), glassBorder = Color(0xFF7AD7FF),
+            minTier = Tier.FREE
+        )
+        ,JarvisThemePreset(
+            id = "pure_void", name = "Pure Void / Acid",
+            accent = Color(0xFF00FF6A), secondary = Color(0xFF0A8F45),
+            glassBg = Color(0xFF050505), glassBorder = Color(0xFF00FF6A),
+            minTier = Tier.FREE
         )
     )
 

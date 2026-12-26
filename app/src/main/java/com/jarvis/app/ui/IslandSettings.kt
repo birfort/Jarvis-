@@ -276,6 +276,9 @@ fun IslandSettingsPage(state: UiState, vm: JarvisViewModel, modifier: Modifier =
                     }
                 }
             }
+            if (q.isEmpty() || "чёрный ящик черный история уведомления blackbox".contains(q.trim(), true)) {
+                item(key = "blackBox", contentType = "blackBox") { BlackBoxCard() }
+            }
             if (q.isEmpty()) {
                 item(key = "presets", contentType = "presets") {
                     Box(Modifier.seasonDrift()) {

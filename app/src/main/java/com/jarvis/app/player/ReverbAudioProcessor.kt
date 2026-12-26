@@ -34,6 +34,9 @@ class ReverbAudioProcessor : BaseAudioProcessor() {
     private var dirty = false
 
     /** Доля реверба 0..1 (0 — выключен). */
+    /** Временная добавка (кассета): пользовательский mix не трогаем. */
+    @Volatile var boost = 0f
+
     fun setMix(value: Float) {
         mix = value.coerceIn(0f, 1f)
     }
@@ -80,7 +83,7 @@ class ReverbAudioProcessor : BaseAudioProcessor() {
             return
         }
         val out = replaceOutputBuffer(frames * 4)
-        val target = mix
+        val target = maxOf(mix, boost)
         val stereo = inChannels == 2
 
         for (i in 0 until frames) {

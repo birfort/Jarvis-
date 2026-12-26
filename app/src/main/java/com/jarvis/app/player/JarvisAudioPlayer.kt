@@ -149,6 +149,48 @@ object JarvisAudioPlayer {
     private val xpCloud by lazy { com.jarvis.app.v101.JarvisCloudManager() }
     private var countedListener: ((JarvisTrack) -> Unit)? = null
 
+    // ── кассета и компас ──
+
+    private var spatialDsp: Spatial8dAudioProcessor? = null
+    private var reverbDsp: ReverbAudioProcessor? = null
+    private var tape: kotlinx.coroutines.Job? = null
+    private var normal: androidx.media3.common.PlaybackParameters? = null
+    val cassette = androidx.compose.runtime.mutableStateOf(false)
+
+    fun isPlayingNow(): Boolean = player?.isPlaying == true
+
+    fun setAzimuth(value: Float) {
+        spatialDsp?.azimuth = value
+    }
+
+    /** Только главный поток. Повторные вызовы безопасны. */
+    fun setCassette(on: Boolean) {
+        val p = player ?: return
+        if (on == cassette.value) return
+        cassette.value = on
+        tape?.cancel()
+        if (on && normal == null) normal = p.playbackParameters
+        val base = normal ?: return
+        val from = p.playbackParameters
+        val speed = if (on) 0.78f else base.speed
+        val pitch = if (on) 0.81f else base.pitch
+        reverbDsp?.boost = if (on) 0.45f else 0f
+        val item = p.currentMediaItem
+        tape = scope.launch(kotlinx.coroutines.Dispatchers.Main) {
+            for (i in 1..11) {
+                val t = i / 11f
+                p.playbackParameters = androidx.media3.common.PlaybackParameters(
+                    from.speed + (speed - from.speed) * t, from.pitch + (pitch - from.pitch) * t
+                )
+                kotlinx.coroutines.delay(20)
+            }
+            if (!on) normal = null
+            // трек сменился, пока держат кнопку: отпускаем сами
+            while (on && p.currentMediaItem == item) kotlinx.coroutines.delay(150)
+            if (on) setCassette(false)
+        }
+    }
+
     // ── запуск ──
 
     /** Создаёт плеер и DSP. Идемпотентно; только главный поток (см. [withPlayer] для безопасных вызовов). */
@@ -165,6 +207,8 @@ object JarvisAudioPlayer {
 
         val spatial = Spatial8dAudioProcessor()
         val reverb = ReverbAudioProcessor()
+        spatialDsp = spatial
+        reverbDsp = reverb
         val engine = PlayerFx(app)
         engine.bindProcessors(spatial, reverb)
 

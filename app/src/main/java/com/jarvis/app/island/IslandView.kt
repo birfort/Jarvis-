@@ -364,6 +364,16 @@ class IslandView(ctx: Context, private val host: IslandHost) : View(ctx) {
     private var lastY = 0f
     private var moved = false
     private var longFired = false
+    // кассета (slowed по удержанию) в раскрытой карточке своего плеера
+    private val cassetteRect = android.graphics.RectF()
+    private var cassetteHeld = false
+
+    private fun releaseCassette() {
+        if (!cassetteHeld) return
+        cassetteHeld = false
+        com.jarvis.app.player.JarvisAudioPlayer.setCassette(false)
+    }
+
     private val longPress = Runnable {
         longFired = true
         val lyricLine = lyricLineAt(downY)
@@ -773,6 +783,7 @@ class IslandView(ctx: Context, private val host: IslandHost) : View(ctx) {
     }
 
     override fun onDetachedFromWindow() {
+        releaseCassette()
         stopSensors()
         Choreographer.getInstance().removeFrameCallback(frameCb)
         frameQueued = false
@@ -996,6 +1007,7 @@ class IslandView(ctx: Context, private val host: IslandHost) : View(ctx) {
         // содержимое — по центру растущей капсулы, обрезано её скруглением
         hitN = 0
         seekOn = false
+        cassetteRect.setEmpty()
         bodyOn = false
         clip.reset()
         clip.addRoundRect(rect, r, r, Path.Direction.CW)
@@ -1030,6 +1042,8 @@ class IslandView(ctx: Context, private val host: IslandHost) : View(ctx) {
         if (expandedFor(it)) drawExpanded(canvas, it, tW, tH, t) else drawCompact(canvas, it, tW, tH, t)
         if (layer >= 0) canvas.restoreToCount(layer)
         canvas.restoreToCount(sc)
+        if (it.kind == Kind.BUILD) drawScope(canvas, left, top + curH, curW, t)
+        if (expandedFor(it) && it.kind != Kind.CALL) drawBip(canvas, left + curW - dp(34f), top + curH)
 
         // индикатор страниц под островом
         if (pageN > 1) {
@@ -1330,6 +1344,42 @@ class IslandView(ctx: Context, private val host: IslandHost) : View(ctx) {
                 c.drawText(ellCompact.get(it.title, smallP, maxW), tx, baseline(smallP, cy), smallP)
             }
         }
+    }
+
+    // ---- осциллограф сборки и Bip ----
+
+    private val fxPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+
+    private fun drawScope(c: Canvas, l: Float, bottom: Float, w: Float, t: Float) {
+        com.jarvis.app.ui.Vibe.init(context)
+        if (com.jarvis.app.ui.Vibe.eco) return
+        fxPaint.color = 0xFF3EE0FF.toInt()
+        fxPaint.strokeWidth = dp(1.2f)
+        var x = l + dp(18f)
+        var y = bottom - dp(6f)
+        val step = dp(5f)
+        while (x + step < l + w - dp(18f)) {
+            val ny = bottom - dp(6f) + kotlin.math.sin(x / dp(9f) + t * 6f) * kotlin.math.sin(t * 2f + x / dp(40f)) * dp(4f)
+            c.drawLine(x, y, x + step, ny, fxPaint)
+            x += step
+            y = ny
+        }
+    }
+
+    /** Выглядывает из-под нижней кромки, ниже кнопок; кивает на бит. */
+    private fun drawBip(c: Canvas, x: Float, bottom: Float) {
+        com.jarvis.app.ui.Vibe.init(context)
+        if (com.jarvis.app.ui.Vibe.eco) return
+        if (!com.jarvis.app.ui.Vibe.bip) return
+        // не залезать на точки страниц под островом
+        if (pageN > 1 && x - dp(9f) < width / 2f + (pageN - 1) * dp(4f) + dp(4f)) return
+        val nod = com.jarvis.app.player.AudioEnergyBus.beatPulse * dp(3f)
+        val r = dp(9f)
+        fxPaint.color = 0xFF3EE0FF.toInt()
+        c.drawArc(x - r, bottom - r + nod, x + r, bottom + r + nod, 0f, 180f, true, fxPaint)
+        fxPaint.color = 0xFF061018.toInt()
+        c.drawCircle(x - r * 0.4f, bottom + r * 0.35f + nod, dp(1.6f), fxPaint)
+        c.drawCircle(x + r * 0.4f, bottom + r * 0.35f + nod, dp(1.6f), fxPaint)
     }
 
     // ---- раскрытая карточка ----
@@ -1851,6 +1901,18 @@ class IslandView(ctx: Context, private val host: IslandHost) : View(ctx) {
         addHit(cx - half, cy - half, cx + half, cy + half, null, 2)
         addHit(cx + step - half, cy - half, cx + step + half, cy + half, null, 3)
         drawLoopButton(c, W, cy, pad)
+        drawCassette(c, pad + dp(16f), cy)
+    }
+
+    private fun drawCassette(c: Canvas, x: Float, cy: Float) {
+        if (!cassetteHeld && !com.jarvis.app.player.JarvisAudioPlayer.isPlayingNow()) return
+        fill.color = if (cassetteHeld) accent else 0x33FFFFFF
+        c.drawCircle(x, cy, dp(15f), fill)
+        fill.color = if (cassetteHeld) 0xFF09090B.toInt() else accent
+        c.drawCircle(x - dp(5f), cy, dp(3.5f), fill)
+        c.drawCircle(x + dp(5f), cy, dp(3.5f), fill)
+        c.drawRect(x - dp(5f), cy + dp(2.5f), x + dp(5f), cy + dp(3.5f), fill)
+        cassetteRect.set(x - dp(20f) + originX, cy - dp(20f) + originY, x + dp(20f) + originX, cy + dp(20f) + originY)
     }
 
     /** Пилюли «−0.5с» и «+0.5с» для подгонки текста под slowed / sped up; рядом текущее смещение. */
@@ -2319,6 +2381,13 @@ class IslandView(ctx: Context, private val host: IslandHost) : View(ctx) {
                 }
                 moved = false
                 longFired = false
+                if (it.kind == Kind.MUSIC && expandedFor(it) && cassetteRect.contains(e.x, e.y)) {
+                    cassetteHeld = true
+                    seeking = false
+                    scrolling = false
+                    com.jarvis.app.player.JarvisAudioPlayer.setCassette(true)
+                    return true
+                }
                 seeking = seekOn && it.kind == Kind.MUSIC && inside(e.x, e.y, seekL - dp(8f), seekT, seekR + dp(8f), seekB)
                 scrolling = bodyOn && inside(e.x, e.y, bodyL, bodyT, bodyR, bodyB)
                 if (seeking) updateSeek(e.x)
@@ -2331,7 +2400,9 @@ class IslandView(ctx: Context, private val host: IslandHost) : View(ctx) {
                 if (!moved && (abs(dx) > slop || abs(dy) > slop)) {
                     moved = true
                     removeCallbacks(longPress)
+                    releaseCassette() // палец поехал: дальше обычный свайп
                 }
+                if (cassetteHeld) return true
                 if (scratchCand) {
                     handleScratch(e)
                     return true
@@ -2356,6 +2427,10 @@ class IslandView(ctx: Context, private val host: IslandHost) : View(ctx) {
             MotionEvent.ACTION_UP -> {
                 removeCallbacks(longPress)
                 releaseDrag()
+                if (cassetteHeld) {
+                    releaseCassette()
+                    return true
+                }
                 if (longFired) return true
                 if (scratchCand) {
                     finishScratch(e)
@@ -2373,6 +2448,7 @@ class IslandView(ctx: Context, private val host: IslandHost) : View(ctx) {
             }
             MotionEvent.ACTION_CANCEL -> {
                 removeCallbacks(longPress)
+                releaseCassette()
                 releaseDrag()
                 if (scratchCand) finishScratch(null)
                 seeking = false
