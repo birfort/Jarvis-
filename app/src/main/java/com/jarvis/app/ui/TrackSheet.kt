@@ -59,7 +59,7 @@ internal fun isLikedTrack(ctx: Context, artist: String, title: String): Boolean 
 /** «Не интересно»: дизлайк, бан в волне и пропуск, если трек сейчас играет. */
 internal fun dislikeTrack(ctx: Context, t: JarvisTrack) {
     LibrarySync.mirrorDislike(ctx, t.artist, t.title, true)
-    WaveEngine.ban(t)
+    WaveEngine.dislike(t)
     val current = JarvisAudioPlayer.currentTrack.value
     if (current.title == t.title && current.artist == t.artist) JarvisAudioPlayer.next()
     Toast.makeText(ctx, "Больше не предложу в волне", Toast.LENGTH_SHORT).show()

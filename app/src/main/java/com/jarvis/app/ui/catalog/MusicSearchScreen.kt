@@ -146,7 +146,7 @@ fun MusicSearchScreen(
                     if (recent.isEmpty()) {
                         item(key = "recent-empty") { EmptyState("Пока пусто", "Здесь появятся твои запросы. Выбери источники справа и ищи.") }
                     } else {
-                        items(recent, key = { "r:$it" }) { text -> RecentRow(text, onPick = { vm.pickRecent(text) }, onDelete = { vm.deleteRecent(text) }) }
+                        items(recent, key = { "r:$it" }, contentType = { "recent" }) { text -> RecentRow(text, onPick = { vm.pickRecent(text) }, onDelete = { vm.deleteRecent(text) }) }
                     }
                 }
 
@@ -172,7 +172,7 @@ fun MusicSearchScreen(
                                 item(key = "h-tracks") {
                                     SectionTitle("Треки", action = if (c.tracks.size > c.previewTracks.size) "Все" else null, onAction = { vm.selectTab(SearchTab.TRACKS) })
                                 }
-                                items(c.previewTracks, key = { "t:${it.id}" }) { t -> TrackRow(t, t.id in libraryIds, vm) }
+                                items(c.previewTracks, key = { "t:${it.id}" }, contentType = { "track_row" }) { t -> TrackRow(t, t.id in libraryIds, vm) }
                             }
                             if (c.previewArtists.isNotEmpty()) {
                                 item(key = "h-artists") {
@@ -180,19 +180,19 @@ fun MusicSearchScreen(
                                 }
                                 item(key = "row-artists") {
                                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
-                                        items(c.previewArtists, key = { "a:${it.id}" }) { a -> ArtistCircleCard(a, onClick = { vm.openArtist(a) }) }
+                                        items(c.previewArtists, key = { "a:${it.id}" }, contentType = { "artist_card" }) { a -> ArtistCircleCard(a, onClick = { vm.openArtist(a) }) }
                                     }
                                 }
                             }
                         }
-                        SearchTab.TRACKS -> items(c.tracks, key = { "t:${it.id}" }) { t -> TrackRow(t, t.id in libraryIds, vm) }
+                        SearchTab.TRACKS -> items(c.tracks, key = { "t:${it.id}" }, contentType = { "track_row" }) { t -> TrackRow(t, t.id in libraryIds, vm) }
                         SearchTab.ALBUMS -> {
                             if (c.albums.isEmpty()) item(key = "no-albums") { EmptyState("Альбомов нет", "Источник не вернул альбомы по этому запросу.") }
-                            items(c.albums, key = { "al:${it.id}" }) { a -> AlbumRow(a, onClick = { vm.openAlbum(a) }) }
+                            items(c.albums, key = { "al:${it.id}" }, contentType = { "album_row" }) { a -> AlbumRow(a, onClick = { vm.openAlbum(a) }) }
                         }
                         SearchTab.ARTISTS -> {
                             if (c.artists.isEmpty()) item(key = "no-artists") { EmptyState("Артистов нет", "Источник не вернул артистов по этому запросу.") }
-                            items(c.artists, key = { "ar:${it.id}" }) { a -> ArtistRow(a, onClick = { vm.openArtist(a) }) }
+                            items(c.artists, key = { "ar:${it.id}" }, contentType = { "artist_row" }) { a -> ArtistRow(a, onClick = { vm.openArtist(a) }) }
                         }
                     }
                 }

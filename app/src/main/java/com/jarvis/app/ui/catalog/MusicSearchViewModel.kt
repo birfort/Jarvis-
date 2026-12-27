@@ -74,7 +74,7 @@ class MusicSearchViewModel(app: Application) : CatalogBaseViewModel(app) {
     private val submits = MutableSharedFlow<String>(extraBufferCapacity = 1)
 
     @OptIn(FlowPreview::class)
-    private val typed = snapshotFlow { query }.debounce { if (it.isBlank()) 0L else 350L }
+    private val typed = snapshotFlow { query }.debounce { if (it.isBlank()) 0L else 280L }
 
     init {
         viewModelScope.launch {

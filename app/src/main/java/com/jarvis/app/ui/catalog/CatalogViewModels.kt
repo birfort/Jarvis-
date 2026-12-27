@@ -157,7 +157,7 @@ class LibraryViewModel(app: Application) : CatalogBaseViewModel(app) {
     private val hidden = MutableStateFlow<Set<String>>(emptySet())
 
     @OptIn(FlowPreview::class)
-    private val filterFlow = snapshotFlow { filter }.debounce(120).map { it.trim().lowercase() }.distinctUntilChanged()
+    private val filterFlow = snapshotFlow { filter }.debounce { if (it.isBlank()) 0L else 260L }.map { it.trim().lowercase() }.distinctUntilChanged()
 
     /** null — первая загрузка (рисуем скелет, а не «пусто»). */
     val tracks: StateFlow<List<MusicTrack>?> = combine(

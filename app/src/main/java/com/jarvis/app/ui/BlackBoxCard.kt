@@ -1,7 +1,5 @@
 package com.jarvis.app.ui
 
-import com.jarvis.app.ui.theme.J
-
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -9,6 +7,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.sp
 import com.jarvis.app.island.BlackBox
+import com.jarvis.app.ui.theme.J
 import java.text.DateFormat
 import java.util.Date
 

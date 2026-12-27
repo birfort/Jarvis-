@@ -198,6 +198,7 @@ object JarvisAudioPlayer {
         val tier = Entitlements.tier
         val allowed = if (mood.allowedFor(tier)) mood else WaveMood.ALL
         WaveEngine.setMood(allowed)
+        WaveEngine.newSession()
         waveSeed = seedTrack
         _isWaveActive.value = true
         _waveSkipped.value = 0
@@ -1079,6 +1080,14 @@ object JarvisAudioPlayer {
             reason: Int
         ) {
             clockEpoch++
+            // быстрый пропуск вперёд в волне: понижаем артиста
+            if (_isWaveActive.value && reason == Player.DISCONTINUITY_REASON_SEEK &&
+                newPosition.mediaItemIndex > oldPosition.mediaItemIndex
+            ) {
+                _queue.value.getOrNull(oldPosition.mediaItemIndex)
+                    ?.takeIf { !WaveEngine.isBanned(it) }
+                    ?.let { WaveEngine.onSkipped(it, oldPosition.positionMs) }
+            }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {

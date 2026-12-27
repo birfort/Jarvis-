@@ -1,5 +1,13 @@
 package com.jarvis.app.ui.dotify
 
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.material.icons.rounded.Share
@@ -614,8 +622,11 @@ fun DotifyNowPlayingSheet(
     }
 
     if (showQueue) {
+        // позиция воспроизведения в шторку не попадает; очередь обновляется только когда реально изменилась
+        val queueSignature = state.queueItems.map { listOf(it.queueId, it.title, it.artist, it.durationMs, it.isCurrent, it.art != null) }
+        val stableQueue = remember(queueSignature) { state.queueItems }
         TrackListSheet(
-            state = state,
+            state = TrackSheetData(state.title, state.artist, state.art, state.isLiked, state.packageName, state.durationMs, stableQueue),
             accent = accentColor,
             family = family,
             bridge = bridge,
@@ -820,7 +831,7 @@ private fun QueueSheet(
                 PText("Плеер-источник не отдаёт полную очередь — показаны текущий и следующий треки.", size = 12.sp, color = Color.White.copy(alpha = 0.55f), family = family)
             }
             LazyColumn(Modifier.fillMaxWidth().height(380.dp), verticalArrangement = Arrangement.spacedBy(if (style == 1) 2.dp else 8.dp)) {
-                itemsIndexed(items, key = { i, t -> "$i:${t.hashCode()}" }, contentType = { _, _ -> "queue" }) { i, t ->
+                itemsIndexed(items, key = { i, t -> "$i:${t.hashCode()}" }, contentType = { _, _ -> "track_row" }) { i, t ->
                     val cur = i == current
                     val rowShape = RoundedCornerShape(if (style == 2) 16.dp else 10.dp)
                     Row(
@@ -1478,10 +1489,31 @@ private fun TrackRowMenu(
     }
 }
 
+/** Только то, что нужно шторке списков: без positionMs, иначе список перерисовывается вместе с прогрессом. */
+@Immutable
+private data class TrackSheetData(
+    val title: String,
+    val artist: String,
+    val art: android.graphics.Bitmap?,
+    val isLiked: Boolean,
+    val packageName: String,
+    val durationMs: Long,
+    val queueItems: List<QueueTrackUi>
+)
+
+/** Стабильные ключи строк очереди; повторы одного трека различаются номером. */
+private fun queueKeysOf(list: List<QueueTrackUi>): List<String> {
+    val seen = HashMap<String, Int>()
+    return list.map { q ->
+        val base = "${q.artist}|${q.title}"
+        "$base#${seen.merge(base, 1, Int::plus)}"
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TrackListSheet(
-    state: DotifyMediaState,
+    state: TrackSheetData,
     accent: Color,
     family: FontFamily?,
     bridge: SystemMediaBridge,
@@ -1512,20 +1544,78 @@ private fun TrackListSheet(
     )
     val qLower = query.trim().lowercase()
 
-    val queueList = remember(baseQueue, qLower) {
-        if (qLower.isEmpty()) baseQueue
-        else baseQueue.filter { it.title.lowercase().contains(qLower) || it.artist.lowercase().contains(qLower) }
+    // первая очередь готова сразу, чтобы шторка открылась уже на текущем треке; фильтрация — вне главного потока
+    val firstQueue = remember { baseQueue to queueKeysOf(baseQueue) }
+    val queue by produceState(initialValue = firstQueue, baseQueue, qLower) {
+        if (qLower.isNotEmpty()) delay(260L)
+        value = withContext(Dispatchers.Default) {
+            val list = if (qLower.isEmpty()) baseQueue
+            else baseQueue.filter { it.title.lowercase().contains(qLower) || it.artist.lowercase().contains(qLower) }
+            list to queueKeysOf(list)
+        }
     }
-    val likedList = remember(libTick, state.isLiked, qLower) {
-        val all = loadLikedTracks(ctx)
-        if (qLower.isEmpty()) all
-        else all.filter { it.title.lowercase().contains(qLower) || it.artist.lowercase().contains(qLower) }
+    val queueList = queue.first
+    val queueKeys = queue.second
+
+    // ── прокрутка к играющему треку ──
+    val activeIndex = remember(queueList) { queueList.indexOfFirst { it.isCurrent } }
+    val activeKey = queueList.getOrNull(activeIndex)?.let { "${it.queueId}|${it.artist}|${it.title}" }
+    val queueListState = rememberLazyListState((activeIndex - 1).coerceAtLeast(0))
+    val scrollScope = rememberCoroutineScope()
+    var follow by remember { mutableStateOf(true) }
+    var positioned by remember { mutableStateOf(false) }
+    val dragged by queueListState.interactionSource.collectIsDraggedAsState()
+    val activeVisible by remember(activeIndex) {
+        derivedStateOf { queueListState.layoutInfo.visibleItemsInfo.any { it.index == activeIndex } }
     }
-    val historyList = remember(histTick, qLower) {
-        val all = TrackHistory.all(ctx)
-        if (qLower.isEmpty()) all
-        else all.filter { it.title.lowercase().contains(qLower) || it.artist.lowercase().contains(qLower) }
+    val farFromActive by remember(activeIndex) {
+        derivedStateOf {
+            val visible = queueListState.layoutInfo.visibleItemsInfo
+            activeIndex >= 0 && visible.isNotEmpty() &&
+                (activeIndex < visible.first().index - 2 || activeIndex > visible.last().index + 2)
+        }
     }
+    // палец на списке — автоскролл выключен; вернулся к текущему треку — снова включён
+    LaunchedEffect(dragged, queueListState.isScrollInProgress) {
+        if (dragged) follow = false
+        else if (!queueListState.isScrollInProgress && activeVisible) follow = true
+    }
+    LaunchedEffect(activeKey, tab, qLower) {
+        if (qLower.isNotEmpty()) {
+            positioned = false
+            follow = true
+            return@LaunchedEffect
+        }
+        if (tab != 0 || activeIndex < 0) return@LaunchedEffect
+        val target = (activeIndex - 1).coerceAtLeast(0)
+        if (!positioned) {
+            queueListState.scrollToItem(target)
+            positioned = true
+        } else if (follow) {
+            queueListState.animateScrollToItem(target)
+        }
+    }
+
+    val likedAll by produceState<List<LikedTrackEntry>?>(initialValue = null, libTick, state.isLiked) {
+        value = withContext(Dispatchers.Default) { loadLikedTracks(ctx) }
+    }
+    val historyAll by produceState<List<TrackHistory.Entry>?>(initialValue = null, histTick) {
+        value = withContext(Dispatchers.Default) { TrackHistory.all(ctx) }
+    }
+    val likedFiltered by produceState<List<LikedTrackEntry>?>(initialValue = null, likedAll, qLower) {
+        if (qLower.isNotEmpty()) delay(260L)
+        value = withContext(Dispatchers.Default) {
+            likedAll?.filter { qLower.isEmpty() || it.title.lowercase().contains(qLower) || it.artist.lowercase().contains(qLower) }
+        }
+    }
+    val historyFiltered by produceState<List<TrackHistory.Entry>?>(initialValue = null, historyAll, qLower) {
+        if (qLower.isNotEmpty()) delay(260L)
+        value = withContext(Dispatchers.Default) {
+            historyAll?.filter { qLower.isEmpty() || it.title.lowercase().contains(qLower) || it.artist.lowercase().contains(qLower) }
+        }
+    }
+    val likedList = likedFiltered.orEmpty()
+    val historyList = historyFiltered.orEmpty()
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1602,28 +1692,25 @@ private fun TrackListSheet(
                             modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
                         )
                     }
-                    // ключ не зависит от позиции; повторы одного трека различаются номером
-                    val queueKeys = remember(queueList) {
-                        val seen = HashMap<String, Int>()
-                        queueList.map { q ->
-                            val base = "${q.artist}|${q.title}"
-                            val n = seen.merge(base, 1, Int::plus)
-                            "$base#$n"
-                        }
-                    }
-                    LazyColumn(Modifier.fillMaxWidth().height(500.dp)) {
-                        itemsIndexed(queueList, key = { i, _ -> queueKeys[i] }, contentType = { _, _ -> "queue" }) { _, t ->
+                    Box(Modifier.fillMaxWidth().height(500.dp)) {
+                    LazyColumn(Modifier.fillMaxSize(), state = queueListState) {
+                        itemsIndexed(queueList, key = { i, _ -> queueKeys[i] }, contentType = { _, _ -> "track_row" }) { _, t ->
                             var menu by remember { mutableStateOf(false) }
                             val weight = remember(t.artist) { TasteStatsTracker.getWeight(ctx, t.artist) }
                             val dim = weight == TasteWeight.NONE
+                            val glass = RoundedCornerShape(14.dp)
                             Row(
                                 Modifier.fillMaxWidth()
+                                    .padding(horizontal = 8.dp)
+                                    .clip(glass)
+                                    .background(if (t.isCurrent) accent.copy(alpha = 0.14f) else Color.Transparent)
+                                    .border(1.dp, if (t.isCurrent) accent.copy(alpha = 0.35f) else Color.Transparent, glass)
                                     .clickable {
                                         if (t.isCurrent || t.queueId < 0) onDismiss()
                                         else if (!skipTo(t)) { if (ownQueue && builtIn != null) builtIn.nextTrack() else bridge.next() }
                                         if (!t.isCurrent && t.queueId >= 0) onDismiss()
                                     }
-                                    .padding(horizontal = 20.dp, vertical = 7.dp),
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Box(
@@ -1638,7 +1725,7 @@ private fun TrackListSheet(
                                 Column(Modifier.weight(1f)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         if (t.isCurrent) {
-                                            Icon(Icons.Rounded.Download, null, tint = Color.White.copy(alpha = 0.6f), modifier = Modifier.size(16.dp))
+                                            Icon(Icons.Rounded.GraphicEq, null, tint = accent, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.width(6.dp))
                                         }
                                         PText(
@@ -1691,6 +1778,23 @@ private fun TrackListSheet(
                             }
                         }
                     }
+                    if (farFromActive && !follow && qLower.isEmpty()) {
+                        Box(
+                            Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(accent)
+                                .clickable {
+                                    scrollScope.launch {
+                                        queueListState.animateScrollToItem((activeIndex - 1).coerceAtLeast(0))
+                                        follow = true
+                                    }
+                                }
+                                .padding(horizontal = 14.dp, vertical = 8.dp)
+                        ) {
+                            PText("К текущему", size = 12.sp, weight = FontWeight.Bold, color = Color(0xFF04140D), family = family)
+                        }
+                    }
+                    }
                 }
 
                 1 -> {
@@ -1701,13 +1805,15 @@ private fun TrackListSheet(
                     ) {
                         PText("Лайкнутые треки: ${likedList.size}", size = 12.sp, color = Color.White.copy(alpha = 0.55f), family = family)
                     }
-                    if (likedList.isEmpty()) {
+                    if (likedFiltered == null) {
+                        Spacer(Modifier.height(500.dp))
+                    } else if (likedList.isEmpty()) {
                         Box(Modifier.fillMaxWidth().height(340.dp), contentAlignment = Alignment.Center) {
                             PText("В библиотеке пока пусто — нажми ♥ на понравившемся треке", size = 14.sp, color = Color.White.copy(alpha = 0.5f), family = family, align = TextAlign.Center, modifier = Modifier.padding(horizontal = 24.dp))
                         }
                     } else {
                         LazyColumn(Modifier.fillMaxWidth().height(500.dp)) {
-                            itemsIndexed(likedList, key = { i, t -> "${t.artist}|${t.title}#$i" }, contentType = { _, _ -> "likedList" }) { _, item ->
+                            itemsIndexed(likedList, key = { i, t -> "${t.artist}|${t.title}#$i" }, contentType = { _, _ -> "track_row" }) { _, item ->
                                 Row(
                                     Modifier.fillMaxWidth()
                                         .clickable {
@@ -1774,13 +1880,15 @@ private fun TrackListSheet(
                             }
                         }
                     }
-                    if (historyList.isEmpty()) {
+                    if (historyFiltered == null) {
+                        Spacer(Modifier.height(500.dp))
+                    } else if (historyList.isEmpty()) {
                         Box(Modifier.fillMaxWidth().height(340.dp), contentAlignment = Alignment.Center) {
                             PText("История прослушиваний пуста", size = 14.sp, color = Color.White.copy(alpha = 0.5f), family = family)
                         }
                     } else {
                         LazyColumn(Modifier.fillMaxWidth().height(500.dp)) {
-                            itemsIndexed(historyList, key = { i, e -> "${e.time}_${e.title}#$i" }, contentType = { _, _ -> "historyList" }) { _, e ->
+                            itemsIndexed(historyList, key = { i, e -> "${e.time}_${e.title}#$i" }, contentType = { _, _ -> "track_row" }) { _, e ->
                                 Row(
                                     Modifier.fillMaxWidth()
                                         .clickable {
@@ -1805,7 +1913,7 @@ private fun TrackListSheet(
                                             PText(e.artist, size = 13.sp, color = Color.White.copy(alpha = 0.6f), family = family, maxLines = 1)
                                         }
                                     }
-                                    val tStr = fmtHistoryTime(e.time)
+                                    val tStr = remember(e.time) { fmtHistoryTime(e.time) }
                                     if (tStr.isNotBlank()) {
                                         PText(tStr, size = 11.sp, color = Color.White.copy(alpha = 0.45f), family = family)
                                     }
@@ -1845,8 +1953,14 @@ fun LibraryHistorySheet(
     var libTick by remember { mutableIntStateOf(0) }
     var histTick by remember { mutableIntStateOf(0) }
 
-    val likedList = remember(libTick) { loadLikedTracks(ctx) }
-    val historyList = remember(histTick) { TrackHistory.all(ctx) }
+    val likedLoaded by produceState<List<LikedTrackEntry>?>(initialValue = null, libTick) {
+        value = withContext(Dispatchers.Default) { loadLikedTracks(ctx) }
+    }
+    val historyLoaded by produceState<List<TrackHistory.Entry>?>(initialValue = null, histTick) {
+        value = withContext(Dispatchers.Default) { TrackHistory.all(ctx) }
+    }
+    val likedList = likedLoaded.orEmpty()
+    val historyList = historyLoaded.orEmpty()
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1889,13 +2003,15 @@ fun LibraryHistorySheet(
             Spacer(Modifier.height(10.dp))
 
             if (tab == 0) {
-                if (likedList.isEmpty()) {
+                if (likedLoaded == null) {
+                    Spacer(Modifier.height(420.dp))
+                } else if (likedList.isEmpty()) {
                     Box(Modifier.fillMaxWidth().height(260.dp), contentAlignment = Alignment.Center) {
                         PText("Нет лайкнутых треков", size = 14.sp, color = Color.White.copy(alpha = 0.5f), family = family)
                     }
                 } else {
                     LazyColumn(Modifier.fillMaxWidth().height(420.dp)) {
-                        itemsIndexed(likedList, key = { i, t -> "${t.artist}|${t.title}#$i" }, contentType = { _, _ -> "likedList" }) { _, item ->
+                        itemsIndexed(likedList, key = { i, t -> "${t.artist}|${t.title}#$i" }, contentType = { _, _ -> "track_row" }) { _, item ->
                             Row(
                                 Modifier.fillMaxWidth().clickable { playTrack(item.artist, item.title) }.padding(vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -1938,13 +2054,15 @@ fun LibraryHistorySheet(
                         }
                     }
                 }
-                if (historyList.isEmpty()) {
+                if (historyLoaded == null) {
+                    Spacer(Modifier.height(420.dp))
+                } else if (historyList.isEmpty()) {
                     Box(Modifier.fillMaxWidth().height(260.dp), contentAlignment = Alignment.Center) {
                         PText("История прослушиваний пуста", size = 14.sp, color = Color.White.copy(alpha = 0.5f), family = family)
                     }
                 } else {
                     LazyColumn(Modifier.fillMaxWidth().height(420.dp)) {
-                        itemsIndexed(historyList, key = { i, e -> "${e.time}_${e.title}#$i" }, contentType = { _, _ -> "historyList" }) { _, e ->
+                        itemsIndexed(historyList, key = { i, e -> "${e.time}_${e.title}#$i" }, contentType = { _, _ -> "track_row" }) { _, e ->
                             Row(
                                 Modifier.fillMaxWidth().clickable { playTrack(e.artist, e.title) }.padding(vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -1964,7 +2082,7 @@ fun LibraryHistorySheet(
                                         PText(e.artist, size = 13.sp, color = Color.White.copy(alpha = 0.6f), family = family, maxLines = 1)
                                     }
                                 }
-                                val tStr = fmtHistoryTime(e.time)
+                                val tStr = remember(e.time) { fmtHistoryTime(e.time) }
                                 if (tStr.isNotBlank()) {
                                     PText(tStr, size = 11.sp, color = Color.White.copy(alpha = 0.45f), family = family)
                                 }

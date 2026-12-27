@@ -119,9 +119,10 @@ fun rememberListBottomPadding(overlayBottomBars: Boolean): Dp {
 
 private object UrlBitmaps {
     /** Общий кэш с плеером: обложка из выдачи в мини-плеере и в большом плеере появляется мгновенно. */
-    fun peek(url: String): Bitmap? = MediaHttp.Artwork.peek(url)
+    fun peek(url: String, px: Int): Bitmap? = if (px <= 200) MediaHttp.Artwork.peekThumb(url) else MediaHttp.Artwork.peek(url)
 
-    suspend fun load(url: String, px: Int): Bitmap? = MediaHttp.Artwork.load(url)
+    suspend fun load(url: String, px: Int): Bitmap? =
+        if (px <= 200) MediaHttp.Artwork.loadThumb(url) else MediaHttp.Artwork.load(url)
 
     private fun decode(bytes: ByteArray, px: Int): Bitmap? {
         val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -141,7 +142,7 @@ private object UrlBitmaps {
 fun rememberCover(url: String?, artist: String, title: String, px: Int, trackFallback: Boolean): ImageBitmap? {
     val ctx = LocalContext.current.applicationContext
     val initial = remember(url, artist, title) {
-        url?.takeIf { it.isNotBlank() }?.let { UrlBitmaps.peek(it) }
+        url?.takeIf { it.isNotBlank() }?.let { UrlBitmaps.peek(it, px) }
             ?: if (trackFallback) TrackArtworkCache.peek(artist, title) else null
     }
     val bmp by produceState(initialValue = initial, url, artist, title) {

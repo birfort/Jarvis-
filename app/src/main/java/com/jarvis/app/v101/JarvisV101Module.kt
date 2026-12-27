@@ -92,8 +92,8 @@ import kotlin.math.sin
 // ============================================================================
 
 object JarvisAppMeta {
-    const val VERSION_NAME = "11.2.1"
-    const val VERSION_CODE = 1121
+    const val VERSION_NAME = "11.2.2"
+    const val VERSION_CODE = 1122
     const val GITHUB_REPO = "birfort/Jarvis-"
 
     const val SUPABASE_URL = "https://ufyzbxjfkiseqzjhqzxd.supabase.co"

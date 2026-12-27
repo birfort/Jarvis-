@@ -1,5 +1,6 @@
 package com.jarvis.app.player
 
+import kotlinx.coroutines.withContext
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -162,6 +163,33 @@ object MediaHttp {
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val gate = Semaphore(6)
 
+        private const val THUMB_PX = 160
+        private val thumbs = object : LruCache<String, Bitmap>(8 shl 20) {
+            override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+        }
+
+        fun peekThumb(url: String?): Bitmap? {
+            if (url.isNullOrBlank()) return null
+            return thumbs.get(normalizeUrl(url)) ?: peek(url)
+        }
+
+        /** Миниатюра для строк списков: декодируется сразу маленькой и не занимает кэш больших обложек. */
+        suspend fun loadThumb(url: String?): Bitmap? {
+            if (url.isNullOrBlank()) return null
+            peekThumb(url)?.let { return it }
+            val key = normalizeUrl(url)
+            failed[key]?.let { if (System.currentTimeMillis() - it < NEGATIVE_TTL_MS) return null }
+            return withContext(Dispatchers.IO) {
+                gate.withPermit {
+                    thumbs.get(key) ?: run {
+                        val bmp = runCatching { getImageBytes(key)?.let { decode(it, THUMB_PX) } }.getOrNull()
+                        if (bmp != null) thumbs.put(key, bmp) else failed[key] = System.currentTimeMillis()
+                        bmp
+                    }
+                }
+            }
+        }
+
         /** Мгновенная проверка памяти: без сети, диска и блокировок. */
         fun peek(url: String?): Bitmap? {
             if (url.isNullOrBlank()) return null
@@ -223,14 +251,14 @@ object MediaHttp {
         }
 
         /** Декодирование с inSampleSize: сторона не меньше [TARGET_PX]. WebP/JPEG/PNG понимает сам BitmapFactory. */
-        fun decode(bytes: ByteArray): Bitmap? = try {
+        fun decode(bytes: ByteArray, targetPx: Int = TARGET_PX): Bitmap? = try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
                 null
             } else {
                 var sample = 1
-                while (bounds.outWidth / (sample * 2) >= TARGET_PX && bounds.outHeight / (sample * 2) >= TARGET_PX) sample *= 2
+                while (bounds.outWidth / (sample * 2) >= targetPx && bounds.outHeight / (sample * 2) >= targetPx) sample *= 2
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
             }
         } catch (_: Throwable) {

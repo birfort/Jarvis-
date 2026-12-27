@@ -148,9 +148,9 @@ private fun TrackListBody(
 ) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottomPad)) {
         when {
-            tracks == null -> items(6, key = { "sk$it" }) { SkeletonRow() }
+            tracks == null -> items(6, key = { "sk$it" }, contentType = { "skeleton" }) { SkeletonRow() }
             tracks.isEmpty() -> item(key = "empty") { EmptyState(emptyTitle, emptySubtitle) }
-            else -> items(tracks, key = { it.id }) { t -> TrackRow(t, t.id in libraryIds, actions) }
+            else -> items(tracks, key = { it.id }, contentType = { "track_row" }) { t -> TrackRow(t, t.id in libraryIds, actions) }
         }
     }
 }
