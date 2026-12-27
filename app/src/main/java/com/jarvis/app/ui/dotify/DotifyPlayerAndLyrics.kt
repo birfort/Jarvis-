@@ -1,5 +1,7 @@
 package com.jarvis.app.ui.dotify
 
+import com.jarvis.app.island.IslandAi
+import com.jarvis.app.JarvisApp
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.derivedStateOf
@@ -1083,7 +1085,8 @@ private fun LyricsPane(
         val texts = readyLyrics.lines.map { it.text }
         LyricsTranslator.cached(ctx, lyricsKey, texts)?.let { translation = it; return@LaunchedEffect }
         if (!isCore) { showTranslation = false; return@LaunchedEffect }
-        if (!DailyQuota.tryConsume(ctx, "ai", tier.limits.aiRequestsPerDay)) {
+        val ownKey = (ctx.applicationContext as? JarvisApp)?.let { IslandAi.hasKey(it) } == true
+        if (!ownKey && !DailyQuota.tryConsume(ctx, "lyrics_ai", tier.limits.aiRequestsPerDay)) {
             Toast.makeText(ctx, "Лимит запросов на сегодня исчерпан (${tier.label}: ${tier.limits.aiRequestsPerDay}/день)", Toast.LENGTH_SHORT).show()
             showTranslation = false
             return@LaunchedEffect

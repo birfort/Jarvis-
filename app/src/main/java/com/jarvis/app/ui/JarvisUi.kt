@@ -1,4 +1,5 @@
 package com.jarvis.app.ui
+import com.jarvis.app.cloud.UNLIMITED
 import androidx.compose.ui.draw.alpha
 import com.jarvis.app.ui.WeatherLayer
 import androidx.compose.runtime.mutableIntStateOf
@@ -175,7 +176,7 @@ fun JarvisRoot(vm: JarvisViewModel) {
     }
     val rootCtx = LocalContext.current
     LaunchedEffect(Unit) { CrashHub.init(rootCtx.applicationContext) }
-    VoiceHost(state.voiceSession, vm::onPartial, vm::onSpeechResult, vm::onSpeechError, vm::onListening)
+    VoiceHost(state.voiceSession, vm::onPartial, vm::onSpeechResult, vm::onSpeechError, vm::onListening, onRms = vm::onRms)
     val base = LocalDensity.current
     val mul = when (state.density) {
         "compact" -> 0.92f
@@ -189,6 +190,14 @@ fun JarvisRoot(vm: JarvisViewModel) {
         JarvisTheme(state.theme, state.accent, state.surface, if (Vibe.preset == "pure_void") 1 else fontStyle) {
             Box(Modifier.fillMaxSize()) {
                 if (!state.onboardingDone) Onboarding(state, vm) else MainShell(state, vm, theme)
+                if (state.liveOpen) {
+                    LiveScreen(
+                        animate = state.screenOn && state.anim != "off",
+                        rich = state.anim == "full",
+                        onClose = vm::closeLive,
+                        onSetup = vm::setupFromLive
+                    )
+                }
                 CrashOverlay()
             }
         }
@@ -770,8 +779,8 @@ private fun PlanCard(plan: Tier, current: Tier, target: Tier, accent: Color) {
         GATE_FEATURES.filter { Entitlements.requiredTier(it) == plan }.forEach {
             Text("• ${it.gateTitle()}", color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp)
         }
-        Text("• AI-запросов в день: ${l.aiRequestsPerDay}", color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp)
-        Text("• Текстов песен в день: ${l.lyricsPerDay}", color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp)
+        Text("• AI-запросов в день: ${if (l.aiRequestsPerDay >= UNLIMITED) "без лимита" else l.aiRequestsPerDay.toString()}", color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp)
+        Text("• Текстов песен в день: ${if (l.lyricsPerDay >= UNLIMITED) "без лимита" else l.lyricsPerDay.toString()}", color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp)
     }
 }
 
@@ -878,7 +887,7 @@ private fun HomeScreen(state: UiState, vm: JarvisViewModel, modifier: Modifier, 
                 JarvisOrbHost(
                     mode = if (state.listening) OrbMode.LISTEN else state.orb,
                     level = state.level,
-                    animate = state.screenOn && state.anim != "off",
+                    animate = state.screenOn && state.anim != "off" && !state.liveOpen,
                     rich = state.anim == "full",
                     style = state.orbStyle,
                     pixel = state.orbPixel,
@@ -893,6 +902,7 @@ private fun HomeScreen(state: UiState, vm: JarvisViewModel, modifier: Modifier, 
                 }
                 val chipScroll = rememberScrollState()
                 Row(Modifier.edgeFade(chipScroll).horizontalScroll(chipScroll), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GlassQuickChip("Live", accent, vm::openLive)
                     GlassQuickChip(stringResource(R.string.chip_flash), accent, vm::toggleTorch)
                     GlassQuickChip(stringResource(R.string.chip_silence), accent) { vm.runScenario("тишина") }
                     GlassQuickChip(stringResource(R.string.chip_night), accent) { vm.runScenario("ночь") }

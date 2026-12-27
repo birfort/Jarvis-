@@ -95,18 +95,18 @@ data class Profile(
     val isBanned: Boolean,
     val isAdmin: Boolean = false
 ) {
-    val isRoot: Boolean get() = publicId == Schema.ROOT_ID || isAdmin
+    val isRoot: Boolean get() = (publicId.isNotBlank() && publicId == Schema.ROOT_ID) || isAdmin
 
     /** Подписка с истёкшим сроком считается FREE, даже если сервер ещё не обновил колонку. */
     fun effectiveTier(now: Long): String =
         if (tier != "FREE" && tierExpiresAt in 1..now) "FREE" else tier
 
-    fun label(): String = if (nickname.isBlank()) publicId else "$publicId · $nickname"
+    fun label(): String = listOf(publicId, nickname).filter { it.isNotBlank() }.joinToString(" · ")
 
     companion object {
         fun from(o: JSONObject) = Profile(
             userId = o.str("id"),
-            publicId = o.str("public_id").ifBlank { Schema.ROOT_ID },
+            publicId = o.str("public_id").ifBlank { "" },
             nickname = o.str("username").ifBlank { o.str("nickname") },
             role = o.str("role").ifBlank { "USER" },
             creatorBadge = o.str("creator_badge"),

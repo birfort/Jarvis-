@@ -221,7 +221,7 @@ private fun HomeScreen(
             val presetsLim = if (lim.savedPresets >= UNLIMITED) "без лимита" else "${lim.savedPresets}"
             val assetsLim = when { lim.customAssets >= UNLIMITED -> "без лимита"; lim.customAssets == 0 -> "нет (APEX)"; else -> "${lim.customAssets}" }
             PText("Свои пресеты: $presetsLim · ползунки: ${lim.seekStyles} из 7 · курсоры: $assetsLim", size = 13.sp, color = Color.White.copy(alpha = 0.7f), family = family)
-            PText("Тексты: ${lim.lyricsPerDay}/день · ИИ: ${lim.aiRequestsPerDay}/день · шрифтов: ${lim.customFontSlots}", size = 13.sp, color = Color.White.copy(alpha = 0.7f), family = family)
+            PText("Тексты: ${if (lim.lyricsPerDay >= UNLIMITED) "без лимита" else "${lim.lyricsPerDay}/день"} · ИИ: ${if (lim.aiRequestsPerDay >= UNLIMITED) "без лимита" else "${lim.aiRequestsPerDay}/день"} · шрифтов: ${lim.customFontSlots}", size = 13.sp, color = Color.White.copy(alpha = 0.7f), family = family)
         }
     }
 

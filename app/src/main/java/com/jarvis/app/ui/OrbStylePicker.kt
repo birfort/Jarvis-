@@ -69,7 +69,8 @@ fun OrbStylePicker(state: UiState, vm: JarvisViewModel) {
             "wave" to "Волна",
             "pixel" to "Пиксели",
             "sphere" to "Сетка",
-            "reactor" to "Реактор"
+            "reactor" to "Реактор",
+            "live_ring" to "Кольцо"
         ).forEach { (id, label) ->
             FilterChip(selected = state.orbStyle == id, onClick = { vm.setOrbStyle(id) }, label = { Text(label) })
         }

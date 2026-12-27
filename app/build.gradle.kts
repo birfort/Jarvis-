@@ -14,8 +14,8 @@ android {
         applicationId = "com.jarvis.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1122
-        versionName = "11.2.2"
+        versionCode = 1130
+        versionName = "11.3.0"
     }
 
     signingConfigs {
@@ -25,6 +25,21 @@ android {
             keyAlias = "androiddebugkey"
             keyPassword = "android"
         }
+        // ключ релиза — только из окружения или Gradle properties, в репозитории его нет
+        fun secret(name: String): String? =
+            (System.getenv(name) ?: project.findProperty(name) as String?)?.takeIf { it.isNotBlank() }
+        val path = secret("KEYSTORE_PATH")
+        val storePass = secret("KEYSTORE_PASSWORD")
+        val alias = secret("KEY_ALIAS")
+        val keyPass = secret("KEY_PASSWORD")
+        if (path != null && storePass != null && alias != null && keyPass != null && file(path).isFile) {
+            create("release") {
+                storeFile = file(path)
+                storePassword = storePass
+                keyAlias = alias
+                keyPassword = keyPass
+            }
+        }
     }
 
     buildTypes {
@@ -32,7 +47,12 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = false
+            signingConfig = signingConfigs.findByName("release") ?: run {
+                logger.warn("Release keystore не задан: подписываю debug-ключом, такую сборку нельзя раздавать.")
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

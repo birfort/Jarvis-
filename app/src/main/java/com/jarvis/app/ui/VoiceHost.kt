@@ -10,6 +10,9 @@ import android.speech.SpeechRecognizer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.jarvis.app.voice.speechErrorText
 
 @Composable
@@ -19,9 +22,11 @@ fun VoiceHost(
     onResult: (Int, String) -> Unit,
     onError: (Int, String) -> Unit,
     onListening: (Int, Boolean) -> Unit,
-    onRms: (Int, Float) -> Unit = { _, _ -> }
+    onRms: (Int, Float) -> Unit = { _, _ -> },
+    releaseOnStop: Boolean = false
 ) {
     val context = LocalContext.current
+    val owner = LocalLifecycleOwner.current
     DisposableEffect(session) {
         if (session <= 0) {
             return@DisposableEffect onDispose { }
@@ -84,7 +89,11 @@ fun VoiceHost(
         } catch (e: Exception) {
             deliver { onError(session, "Не удалось начать прослушивание: ${e.message ?: "ошибка"}") }
         }
-        onDispose {
+        var released = false
+        fun release() {
+            if (released) return
+            released = true
+            delivered = true
             try {
                 recognizer.cancel()
             } catch (_: Exception) {
@@ -95,6 +104,14 @@ fun VoiceHost(
                 } catch (_: Exception) {
                 }
             }
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            if (releaseOnStop && event == Lifecycle.Event.ON_STOP) release()
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose {
+            owner.lifecycle.removeObserver(observer)
+            release()
         }
     }
 }

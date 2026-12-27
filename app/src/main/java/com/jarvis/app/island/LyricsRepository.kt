@@ -431,7 +431,7 @@ object LyricsRepository {
      * Умная автосинхронизация обычного текста (только CORE+):
      * 1) расширенный поиск готового LRC (LRCLIB/NetEase, допуск ±25 с, очищенные варианты названия);
      * 2) структурная разметка (вступление 8–12%, паузы 1.8–3.2 с между блоками, темп слогов) и, если есть
-     *    суточная квота "ai", уточнение таймкодов `[mm:ss.xx]` через ИИ. Результат — Lyrics(autoSynced = true).
+     *    свой ключ (квота приложения не тратится), уточнение таймкодов `[mm:ss.xx]` через ИИ. Результат — Lyrics(autoSynced = true).
      */
     suspend fun smartAutoSync(
         ctx: Context,
@@ -575,7 +575,8 @@ object LyricsRepository {
                 sb.append(i + 1).append('|').append(fmt(structural[i].timeMs).substringBefore('.')).append('|').append(b.first).append('\n')
             }
             if (sb.length > 7800) return null
-            if (!DailyQuota.tryConsume(ctx.applicationContext, "ai", tier.limits.aiRequestsPerDay)) return null
+            // сюда доходим только со своим ключом (проверка выше): лимит приложения не тратим, лишь считаем
+            DailyQuota.tryConsume(ctx.applicationContext, "lyrics_ai", Int.MAX_VALUE)
             val system = "Ты движок разметки таймкодов для караоке. Тебе дают трек, его длительность и пронумерованные " +
                 "строки текста с примерным временем; «---» — граница куплета/припева. Верни ТОЛЬКО строки вида N|mm:ss.xx " +
                 "для КАЖДОЙ строки по возрастанию времени, без текста песни, пояснений и markdown. Учитывай вступление, " +

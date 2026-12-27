@@ -59,7 +59,6 @@ import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.Auth
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.providers.builtin.Email
-import io.github.jan.supabase.createSupabaseClient
 import io.github.jan.supabase.postgrest.Postgrest
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.postgrest
@@ -92,12 +91,9 @@ import kotlin.math.sin
 // ============================================================================
 
 object JarvisAppMeta {
-    const val VERSION_NAME = "11.2.2"
-    const val VERSION_CODE = 1122
+    const val VERSION_NAME = "11.3.0"
+    const val VERSION_CODE = 1130
     const val GITHUB_REPO = "birfort/Jarvis-"
-
-    const val SUPABASE_URL = "https://ufyzbxjfkiseqzjhqzxd.supabase.co"
-    const val SUPABASE_ANON_KEY = "sb_publishable_-4gQDWhlAsmXN6B1UccNHA_CcLlc2u2"
 }
 
 private val BgDeep = Color(0xFF0C1410)
@@ -246,17 +242,6 @@ object CloudBridge {
      */
     val client: SupabaseClient by lazy {
         com.jarvis.app.cloud.CloudBridge.manager().client
-    }
-
-    /** Автономный клиент (только если нужен модуль без старого слоя). В приложении не используется. */
-    @Suppress("unused")
-    fun createStandaloneClient(): SupabaseClient = createSupabaseClient(
-        supabaseUrl = JarvisAppMeta.SUPABASE_URL,
-        supabaseKey = JarvisAppMeta.SUPABASE_ANON_KEY
-    ) {
-        install(Auth)
-        install(Postgrest)
-        install(Realtime)
     }
 }
 
@@ -1904,11 +1889,9 @@ fun ProfileAndSettingsScreen(
                 }
                 Text(
                     text = "Что нового в ${JarvisAppMeta.VERSION_NAME}:\n" +
-                           "• Умная автосинхронизация текстов песен и перевод строк на русский (CORE+)\n" +
-                           "• Встроенный плеер Media3: 6-полосный эквалайзер, Slowed/Sped Up, 8D/16D и реверб\n" +
-                           "• Плавный синхронизированный текст песен и шторка очереди/истории («Далее» / «Играло»)\n" +
-                           "• Карточки инвентаря с предпросмотром на нике и авто-начисление Фейм XP\n" +
-                           "• Рабочий профиль, настройки приватности, аукцион и Орбиты друзей",
+                           "• Живой разговор (Live): кольцо частиц, субтитры, hands-free и перебивание касанием\n" +
+                           "• Ответ начинает звучать по фразам, не дожидаясь конца\n" +
+                           "• Новые характеры: «Баттл / Наезд» и «Холодная прожарка»",
                     color = Color.White.copy(alpha = 0.78f),
                     fontSize = 13.sp,
                     lineHeight = 19.sp

@@ -24,6 +24,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 data class ChatTurn(val role: String, val content: String)
 
@@ -65,7 +66,10 @@ object JarvisBrain {
         handlers[name] = handler
     }
 
+    private val cancelEpoch = AtomicInteger(0)
+
     fun cancelActive() {
+        cancelEpoch.incrementAndGet()
         activeCalls.toList().forEach {
             try {
                 it.cancel()
@@ -207,6 +211,150 @@ phone_cmd — команды самому телефону: громкость, 
             throw LlmException(netMessage(prov, e))
         } finally {
             activeCalls -= call
+        }
+    }
+
+    // ---------------------------------------------------------------- живой диалог (SSE)
+
+    /**
+     * Потоковый ответ обычным текстом. Блокирующий: только из фонового потока.
+     * [onChunk] вызывается в этом же потоке. [cancelActive] обрывает поток.
+     */
+    fun streamLive(
+        cfg: V6Config,
+        system: String,
+        turns: List<ChatTurn>,
+        maxTokens: Int = 220,
+        temperature: Double = 0.9,
+        readTimeoutSec: Long = 35,
+        onChunk: (String) -> Unit
+    ): String {
+        val epoch = cancelEpoch.get()
+        val chain = (listOfNotNull(cfg.provider()) + listOf(V6Provider.GROQ, V6Provider.OPENROUTER, V6Provider.LOCAL))
+            .distinct()
+            .filter { (it == V6Provider.GROQ || it == V6Provider.OPENROUTER || it == V6Provider.LOCAL) && cfg.ready(it) }
+        if (chain.isEmpty()) throw LlmException("Не настроен ни один провайдер для живого диалога.")
+        var first: LlmException? = null
+        val said = StringBuilder()
+        for (prov in chain) {
+            if (cancelEpoch.get() != epoch) throw LlmException("Запрос остановлен.")
+            val filter = ThinkFilter { piece ->
+                if (cancelEpoch.get() == epoch) {
+                    said.append(piece)
+                    onChunk(piece)
+                }
+            }
+            try {
+                streamOnce(cfg, prov, system, turns, maxTokens, temperature, readTimeoutSec, epoch, filter)
+                if (said.isNotBlank()) return said.toString().trim()
+                throw LlmException("${prov.title}: пустой ответ модели.")
+            } catch (e: LlmException) {
+                if (cancelEpoch.get() != epoch) throw LlmException("Запрос остановлен.")
+                // часть уже озвучена: другой провайдер повторил бы речь
+                if (said.isNotEmpty()) return said.toString().trim()
+                if (first == null) first = e
+            }
+        }
+        throw first ?: LlmException("Провайдеры не ответили.")
+    }
+
+    private fun streamOnce(
+        cfg: V6Config,
+        prov: V6Provider,
+        system: String,
+        turns: List<ChatTurn>,
+        maxTokens: Int,
+        temperature: Double,
+        readTimeoutSec: Long,
+        epoch: Int,
+        filter: ThinkFilter
+    ) {
+        val msgs = JSONArray().put(JSONObject().put("role", "system").put("content", system))
+        turns.forEach { msgs.put(JSONObject().put("role", it.role).put("content", it.content)) }
+        val model = cfg.model(prov)
+        val body = JSONObject()
+            .put("model", model)
+            .put("messages", msgs)
+            .put("max_tokens", maxTokens)
+            .put("temperature", temperature)
+            .put("stream", true)
+        if (prov == V6Provider.GROQ && model.startsWith("openai/gpt-oss")) {
+            body.put("reasoning_effort", "low")
+            body.put("include_reasoning", false)
+        }
+        val rb = Request.Builder()
+            .url(cfg.baseUrl(prov) + "/chat/completions")
+            .header("Accept", "text/event-stream")
+            .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+        val key = cfg.key(prov)
+        if (key.isNotBlank()) rb.header("Authorization", "Bearer $key")
+        if (prov == V6Provider.OPENROUTER) {
+            rb.header("HTTP-Referer", "https://birfort.app")
+            rb.header("X-Title", "Birfort Jarvis")
+        }
+        val call = httpClient(readTimeoutSec).newCall(rb.build())
+        activeCalls += call
+        try {
+            if (cancelEpoch.get() != epoch) throw LlmException("Запрос остановлен.")
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) throw LlmException(httpHint(prov, resp.code, resp.body?.string().orEmpty()), resp.code)
+                val source = resp.body?.source() ?: throw LlmException("${prov.title}: пустой ответ.")
+                while (cancelEpoch.get() == epoch) {
+                    val line = source.readUtf8Line() ?: break
+                    if (!line.startsWith("data:")) continue
+                    val data = line.substring(5).trim()
+                    if (data == "[DONE]") break
+                    val delta = try {
+                        JSONObject(data).optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta")
+                    } catch (_: Exception) {
+                        null
+                    } ?: continue
+                    // у JSON null optString вернул бы строку "null"
+                    if (!delta.isNull("content")) filter.feed(delta.optString("content"))
+                }
+                filter.finish()
+            }
+        } catch (e: IOException) {
+            if (call.isCanceled()) throw LlmException("Запрос остановлен.")
+            throw LlmException(netMessage(prov, e))
+        } finally {
+            activeCalls -= call
+        }
+    }
+
+    /** Вырезает <think>…</think> на лету, даже если тег разорван между чанками. */
+    private class ThinkFilter(private val out: (String) -> Unit) {
+        private val buf = StringBuilder()
+        private var thinking = false
+        private var started = false
+
+        fun feed(piece: String) {
+            buf.append(piece)
+            while (true) {
+                val tag = if (thinking) "</think>" else "<think>"
+                val at = buf.indexOf(tag)
+                if (at < 0) break
+                if (!thinking) emit(buf.substring(0, at))
+                buf.delete(0, at + tag.length)
+                thinking = !thinking
+            }
+            val tag = if (thinking) "</think>" else "<think>"
+            var hold = minOf(tag.length - 1, buf.length)
+            while (hold > 0 && !tag.startsWith(buf.substring(buf.length - hold))) hold--
+            if (!thinking) emit(buf.substring(0, buf.length - hold))
+            buf.delete(0, buf.length - hold)
+        }
+
+        fun finish() {
+            if (!thinking) emit(buf.toString())
+            buf.setLength(0)
+        }
+
+        private fun emit(text: String) {
+            val t = if (started) text else text.trimStart()
+            if (t.isEmpty()) return
+            started = true
+            out(t)
         }
     }
 

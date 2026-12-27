@@ -51,6 +51,7 @@ data class UiState(
     val listening: Boolean = false,
     val partial: String = "",
     val voiceSession: Int = 0,
+    val liveOpen: Boolean = false,
     val banner: String? = null,
     val provider: LlmProvider = LlmProvider.GEMINI,
     val modelDraft: String = LlmProvider.GEMINI.defaultModel,
@@ -313,7 +314,37 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         startListen()
     }
 
+    fun openLive() {
+        val granted = getApplication<Application>().checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            _state.update { it.copy(permAsk = "mic", banner = "Нужен микрофон. Разрешите и нажмите Live ещё раз.") }
+            return
+        }
+        // два SpeechRecognizer одновременно жить не должны
+        stopListen()
+        _state.update { it.copy(liveOpen = true) }
+        jarvis.live.enter()
+    }
+
+    fun closeLive() {
+        jarvis.live.exit()
+        _state.update { it.copy(liveOpen = false) }
+    }
+
+    fun setupFromLive() {
+        closeLive()
+        selectTab(Tab.SETTINGS)
+        openPage(SettingsPage.BRAIN)
+    }
+
+    override fun onCleared() {
+        jarvis.live.exit()
+        super.onCleared()
+    }
+
     fun startListen() {
+        if (_state.value.liveOpen) return
         val granted = getApplication<Application>().checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
             android.content.pm.PackageManager.PERMISSION_GRANTED
         if (!granted) {
@@ -328,7 +359,14 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onPartial(session: Int, text: String) {
         if (_state.value.voiceSession != session) return
-        _state.update { it.copy(partial = text, listening = true, level = 0.4f) }
+        _state.update { it.copy(partial = text, listening = true) }
+    }
+
+    /** Реальная громкость микрофона для орба, со сглаживанием. */
+    fun onRms(session: Int, rmsDb: Float) {
+        if (_state.value.voiceSession != session) return
+        val target = ((rmsDb + 2f) / 12f).coerceIn(0f, 1f)
+        _state.update { it.copy(level = it.level + (target - it.level) * 0.45f) }
     }
 
     fun onListening(session: Int, listening: Boolean) {

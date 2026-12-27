@@ -76,50 +76,117 @@ class EdgeTtsPlayer(private val app: JarvisApp) {
         private fun signed(v: Int, unit: String) = (if (v >= 0) "+" else "") + v + unit
     }
 
-    private val worker = Executors.newSingleThreadExecutor()
+    // конвейер: пока одна фраза играет, следующая уже синтезируется
+    private val synthExecutor = Executors.newSingleThreadExecutor()
+    private val playExecutor = Executors.newSingleThreadExecutor()
     private val generation = AtomicInteger(0)
+    private val queued = AtomicInteger(0)
+    private val lock = Any()
     @Volatile private var track: AudioTrack? = null
     @Volatile private var socket: WebSocket? = null
+    /** До этого времени синтез не пробуем: фразы сразу уходят на системный голос. */
+    @Volatile private var offlineUntil = 0L
 
-    /** Ставит фразу в очередь. priority >= 2 перебивает текущую речь. */
-    fun enqueue(text: String, priority: Int, onStart: () -> Unit, onEnd: () -> Unit, onFail: (String) -> Unit) {
+    fun hasPending(): Boolean = queued.get() > 0
+
+    /**
+     * Ставит фразу в очередь. priority >= 2 перебивает текущую речь.
+     * [busy] — пока true, запасной (системный) голос ещё говорит и следующую фразу начинать рано.
+     */
+    fun enqueue(
+        text: String,
+        priority: Int,
+        onStart: () -> Unit,
+        onEnd: () -> Unit,
+        onFail: (String) -> Unit,
+        busy: () -> Boolean = { false }
+    ) {
         if (priority >= 2) stop()
-        val gen = generation.get()
-        worker.execute {
+        val gen: Int
+        synchronized(lock) {
+            gen = generation.get()
+            queued.incrementAndGet()
+        }
+        synthExecutor.execute {
             if (gen != generation.get()) return@execute
-            var started = false
+            var pcm: AudioDecode.Pcm? = null
+            var error = ""
             try {
+                if (System.currentTimeMillis() < offlineUntil) throw IllegalStateException("Edge-голос временно недоступен.")
                 val cfg = app.v6
                 val voice = pick(text, cfg.edgeVoice())
-                val mp3 = synthesizeWithRetry(text.take(1200), voice, cfg.edgeRate(), cfg.edgePitch())
-                if (gen != generation.get()) return@execute
+                val mp3 = synthesizeWithRetry(text.take(1200), voice, cfg.edgeRate(), cfg.edgePitch(), gen)
                 val tmp = File(app.cacheDir, "edge-" + System.nanoTime() + ".mp3")
                 try {
                     tmp.writeBytes(mp3)
-                    val pcm = AudioDecode.decode(tmp.absolutePath)
-                    if (gen != generation.get()) return@execute
-                    showSpeaking()
-                    started = true
-                    onStart()
-                    play(pcm, gen)
+                    pcm = AudioDecode.decode(tmp.absolutePath)
                 } finally {
                     tmp.delete()
                 }
-                hideSpeaking()
-                onEnd()
             } catch (e: Exception) {
-                hideSpeaking()
-                if (gen != generation.get()) {
-                    if (started) onEnd()
-                    return@execute
+                error = e.message ?: e.javaClass.simpleName
+                if (gen == generation.get() && System.currentTimeMillis() >= offlineUntil) {
+                    offlineUntil = System.currentTimeMillis() + 15_000L
                 }
-                if (started) onEnd() else onFail(e.message ?: e.javaClass.simpleName)
+            }
+            // ошибки тоже идут через очередь воспроизведения, чтобы не нарушить порядок фраз
+            playExecutor.execute { playQueued(pcm, error, gen, onStart, onEnd, onFail, busy) }
+        }
+    }
+
+    private fun playQueued(
+        pcm: AudioDecode.Pcm?,
+        error: String,
+        gen: Int,
+        onStart: () -> Unit,
+        onEnd: () -> Unit,
+        onFail: (String) -> Unit,
+        busy: () -> Boolean
+    ) {
+        if (gen != generation.get()) return
+        var started = false
+        var failure = error
+        if (pcm != null) {
+            try {
+                // под тем же замком, что и stop(): иначе после перебивания «говорю» зависнет
+                synchronized(lock) {
+                    if (gen != generation.get()) return
+                    showSpeaking()
+                    started = true
+                    onStart()
+                }
+                play(pcm, gen)
+            } catch (e: Exception) {
+                failure = e.message ?: e.javaClass.simpleName
+                started = false
+            }
+        }
+        var last = false
+        synchronized(lock) {
+            if (gen != generation.get()) return
+            last = queued.decrementAndGet() == 0
+        }
+        if (started) {
+            if (last) hideSpeaking()
+            onEnd()
+        } else {
+            hideSpeaking()
+            onFail(failure)
+            try {
+                Thread.sleep(400)
+                val deadline = System.currentTimeMillis() + 20_000L
+                while (gen == generation.get() && busy() && System.currentTimeMillis() < deadline) Thread.sleep(50)
+            } catch (_: InterruptedException) {
             }
         }
     }
 
     fun stop() {
-        generation.incrementAndGet()
+        synchronized(lock) {
+            generation.incrementAndGet()
+            queued.set(0)
+            offlineUntil = 0L
+        }
         try {
             socket?.cancel()
         } catch (_: Exception) {
@@ -143,16 +210,17 @@ class EdgeTtsPlayer(private val app: JarvisApp) {
 
     // ------------------------------------------------------------ синтез
 
-    private fun synthesizeWithRetry(text: String, voice: EdgeVoice, rate: Int, pitch: Int): ByteArray {
+    private fun synthesizeWithRetry(text: String, voice: EdgeVoice, rate: Int, pitch: Int, gen: Int): ByteArray {
         return try {
-            synthesize(text, voice, rate, pitch)
+            synthesize(text, voice, rate, pitch, gen)
         } catch (e: Exception) {
+            if (gen != generation.get()) throw e
             // 403 при расхождении часов: skewSec уже поправлен по заголовку Date, пробуем ещё раз
-            synthesize(text, voice, rate, pitch)
+            synthesize(text, voice, rate, pitch, gen)
         }
     }
 
-    private fun synthesize(text: String, voice: EdgeVoice, rate: Int, pitch: Int): ByteArray {
+    private fun synthesize(text: String, voice: EdgeVoice, rate: Int, pitch: Int, gen: Int): ByteArray {
         val id = UUID.randomUUID().toString().replace("-", "")
         val url = "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1" +
             "?TrustedClientToken=$TOKEN&ConnectionId=$id&Sec-MS-GEC=${gec()}&Sec-MS-GEC-Version=1-$CHROMIUM"
@@ -221,6 +289,8 @@ class EdgeTtsPlayer(private val app: JarvisApp) {
             }
         })
         socket = ws
+        // stop() мог случиться между созданием сокета и его регистрацией
+        if (gen != generation.get()) ws.cancel()
         if (!latch.await(25, TimeUnit.SECONDS)) {
             ws.cancel()
             throw IllegalStateException("Edge-голос: таймаут.")

@@ -86,7 +86,7 @@ class CommandCenter(private val app: JarvisApp) {
         app.tts.onDone = {
             com.jarvis.app.v8.VoiceDuck.release(600L)
             if (orb.value == OrbMode.SPEAK) orb.value = OrbMode.IDLE
-            if (app.prefs.dialogMode() && !AgentControl.cancel.get()) arm(app.prefs.dialogSeconds() * 1000L, fromWake = false)
+            if (!app.live.active.value && app.prefs.dialogMode() && !AgentControl.cancel.get()) arm(app.prefs.dialogSeconds() * 1000L, fromWake = false)
             status.value = if (com.jarvis.app.listen.ListenHub.running) "Слушаю «Бирфорт»…" else "Готов"
         }
     }
@@ -223,6 +223,7 @@ class CommandCenter(private val app: JarvisApp) {
     }
 
     fun stopAll() {
+        if (app.live.active.value) app.live.pause()
         com.jarvis.app.island.IslandBus.voiceStop()
         AgentControl.cancel.set(true)
         undoCancel.set(true)

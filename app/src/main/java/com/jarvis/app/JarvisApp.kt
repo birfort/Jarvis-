@@ -39,6 +39,8 @@ class JarvisApp : Application() {
     lateinit var v6: V6Config
         private set
 
+    val live: com.jarvis.app.runtime.LiveDialogController by lazy { com.jarvis.app.runtime.LiveDialogController(this) }
+
     fun stopFromOutside() {
         if (::center.isInitialized) center.stopAll()
     }

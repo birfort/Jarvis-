@@ -23,6 +23,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.jarvis.app.model.OrbMode
 import com.jarvis.app.ui.theme.J
+import com.jarvis.app.JarvisApp
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -158,6 +165,10 @@ fun JarvisOrbHost(
     modifier: Modifier = Modifier
 ) {
     when (style) {
+        "live_ring" -> {
+            val app = LocalContext.current.applicationContext as? JarvisApp
+            LiveRingOrb(mode, level, animate, rich, app?.v6?.mood()?.id ?: "auto", onClick, modifier)
+        }
         "reactor" -> ReactorOrb(mode, level, animate, rich, onClick, modifier)
         "sphere" -> SphereOrb(mode, level, animate, rich, onClick, modifier)
         "pixel" -> PixelOrb(mode, level, animate, rich, onClick, modifier, pixel)
@@ -559,6 +570,146 @@ fun WaveOrb(
             }
             path.close()
             drawPath(path, col.copy(alpha = 0.8f))
+        }
+    }
+}
+
+private const val RING_PARTICLES = 156
+private const val TWO_PI = 6.2831855f
+
+/** Кольцо светящихся частиц живого диалога. Все массивы и цвета готовятся заранее. */
+@Composable
+fun LiveRingOrb(
+    mode: OrbMode,
+    level: Float,
+    animate: Boolean,
+    rich: Boolean,
+    moodId: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val j = J()
+    val count = if (rich) RING_PARTICLES else 120
+    val angles = remember(count) { FloatArray(count) { it * TWO_PI / count } }
+    val phases = remember(count) { FloatArray(count) { (it * 2.3999632f) % TWO_PI } }
+    val radii = remember(count) { FloatArray(count) { ((it * 37) % 17) / 16f - 0.5f } }
+    val hot = moodId == "debate" || moodId == "roast"
+    val palette = remember(count, hot, j.accent, j.accent2) {
+        val a = if (hot) Color(0xFFFF2D55) else j.accent
+        val b = if (hot) Color(0xFFFF9F1C) else j.accent2
+        // туда и обратно, чтобы на стыке кольца не было шва
+        List(count) { lerp(a, b, 1f - abs(1f - 2f * it / count)) }
+    }
+
+    val time = remember { mutableFloatStateOf(0.6f) }
+    val spin = remember { mutableFloatStateOf(0f) }
+    val smooth = remember { mutableFloatStateOf(0f) }
+    val modeNow by rememberUpdatedState(mode)
+    val levelNow by rememberUpdatedState(level)
+    LaunchedEffect(animate) {
+        if (!animate) return@LaunchedEffect
+        var last = 0L
+        while (true) {
+            withFrameNanos { now ->
+                // не чаще Fx.fps; запас 2 мс на дрожание vsync
+                if (last != 0L && now - last < 1_000_000_000L / Fx.fps.coerceAtLeast(1) - 2_000_000L) return@withFrameNanos
+                val dt = if (last == 0L) 0.016f else ((now - last) / 1_000_000_000f).coerceAtMost(0.05f)
+                last = now
+                val speed = when (modeNow) {
+                    OrbMode.THINK, OrbMode.ACT -> 2.4f
+                    OrbMode.SPEAK -> 0.45f
+                    OrbMode.LISTEN -> 0.3f
+                    else -> 0.14f
+                }
+                time.floatValue = (time.floatValue + dt) % (TWO_PI * 50f)
+                spin.floatValue = (spin.floatValue + dt * speed) % TWO_PI
+                smooth.floatValue += (levelNow.coerceIn(0f, 1f) - smooth.floatValue) * (dt * 12f).coerceAtMost(1f)
+            }
+        }
+    }
+
+    val desc = when (mode) {
+        OrbMode.IDLE -> "Кольцо, покой. Нажмите, чтобы продолжить."
+        OrbMode.LISTEN -> "Слушаю"
+        OrbMode.THINK -> "Думаю"
+        OrbMode.SPEAK -> "Говорю. Нажмите, чтобы перебить."
+        OrbMode.ACT -> "Выполняю"
+        OrbMode.ERROR -> "Ошибка"
+    }
+    Canvas(
+        modifier
+            .size(196.dp)
+            .semantics { contentDescription = desc }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            )
+    ) {
+        val t = time.floatValue
+        val turn = spin.floatValue
+        val v = if (animate) smooth.floatValue else level.coerceIn(0f, 1f)
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val base = min(size.width, size.height) / 2f
+        val ring = base * 0.66f
+        val dot = base * 0.017f
+        val error = mode == OrbMode.ERROR
+        val flash = if (error) 0.65f + 0.35f * sin(t * 7f) else 1f
+
+        drawCircle(
+            color = if (error) j.bad else palette[count / 4],
+            radius = ring * (0.78f + v * 0.12f),
+            center = Offset(cx, cy),
+            alpha = if (error) 0.18f * flash else 0.05f + v * 0.09f
+        )
+        if (mode == OrbMode.SPEAK) {
+            // волны расходятся от кольца вместе с голосом
+            for (k in 0 until 3) {
+                val p = (t * 0.6f + k / 3f) % 1f
+                drawCircle(
+                    color = palette[count / 3],
+                    radius = ring + base * 0.3f * p,
+                    center = Offset(cx, cy),
+                    alpha = (1f - p) * (0.08f + v * 0.3f),
+                    style = Stroke(width = 1.5.dp.toPx())
+                )
+            }
+        }
+        val scan = (turn * 1.7f) % TWO_PI
+        for (i in 0 until count) {
+            val a = angles[i] + turn
+            var shift = radii[i] * base * 0.09f + sin(t * 1.6f + phases[i]) * base * 0.018f
+            var size01 = 1f + radii[i] * 0.6f
+            var alpha = 0.72f
+            when (mode) {
+                OrbMode.LISTEN -> {
+                    shift += sin(t * 2.1f) * base * 0.02f
+                    shift += v * base * 0.2f * abs(sin(angles[i] * 5f + t * 4f + phases[i] * 0.3f))
+                    alpha = 0.7f + v * 0.3f
+                }
+                OrbMode.THINK, OrbMode.ACT -> {
+                    shift += sin(angles[i] * 3f - t * 5f) * base * 0.06f
+                    var d = abs(angles[i] - scan)
+                    if (d > TWO_PI / 2f) d = TWO_PI - d
+                    val beam = (1f - d / 0.9f).coerceAtLeast(0f)
+                    size01 += beam * 1.3f
+                    alpha = 0.4f + beam * 0.6f
+                }
+                OrbMode.SPEAK -> {
+                    shift += v * base * (0.11f + 0.09f * sin(angles[i] * 4f - t * 8f))
+                    size01 += v * 0.8f
+                    alpha = 0.75f + v * 0.25f
+                }
+                OrbMode.ERROR -> alpha = flash
+                OrbMode.IDLE -> alpha = 0.55f
+            }
+            val r = ring + shift
+            val center = Offset(cx + cos(a) * r, cy + sin(a) * r)
+            val color = if (error) j.bad else palette[i]
+            val radius = dot * size01
+            drawCircle(color = color, radius = radius * 3.2f, center = center, alpha = alpha * 0.12f)
+            drawCircle(color = color, radius = radius, center = center, alpha = alpha.coerceIn(0f, 1f))
         }
     }
 }

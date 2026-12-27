@@ -1,5 +1,7 @@
 package com.jarvis.app.cloud
 
+import java.util.concurrent.ConcurrentHashMap
+import com.jarvis.app.data.SecureStore
 import android.content.Context
 import com.jarvis.app.JarvisApp
 import kotlinx.coroutines.Dispatchers
@@ -48,38 +50,64 @@ interface ExternalSession {
     suspend fun refresh(): Boolean
 }
 
-/** Токены лежат в EncryptedSharedPreferences (через SecureStore). Если шифрованное хранилище не открылось — обычные приватные prefs, чтобы не плодить анонимных юзеров при каждом запуске. */
+/**
+ * Токены лежат только в EncryptedSharedPreferences (SecureStore). Если хранилище недоступно —
+ * держим их в памяти до конца процесса. В открытый XML ничего не пишется.
+ */
 internal class TokenStore(ctx: Context) {
     private val app = ctx.applicationContext
-    private val fb = app.getSharedPreferences("jarvis_cloud_fb", Context.MODE_PRIVATE)
+    private val memory = ConcurrentHashMap<String, String>()
+    private var migrated = false
 
-    private fun secure() = (app as? JarvisApp)?.secure
+    private fun secure(): SecureStore? = try {
+        (app as? JarvisApp)?.secure?.takeIf { it.encryptionError == null }
+    } catch (_: Exception) {
+        null
+    }
 
+    /** Разовый перенос старых открытых значений; файл чистится, только если всё записалось. */
+    private fun migrate(store: SecureStore) {
+        if (migrated) return
+        try {
+            val old = app.getSharedPreferences("jarvis_cloud_fb", Context.MODE_PRIVATE)
+            var ok = true
+            for ((key, value) in old.all) {
+                if (value is String && value.isNotBlank() && !store.setSecret(key, value)) ok = false
+            }
+            if (ok) {
+                old.edit().clear().commit()
+                migrated = true
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    @Synchronized
     fun get(key: String): String {
-        val v = try {
-            secure()?.secret(key).orEmpty()
+        val store = secure()
+        if (store != null) migrate(store)
+        // значение из памяти новее того, что на диске (в том числе «удалено» = пустая строка)
+        memory[key]?.let { return it }
+        return try {
+            store?.secret(key).orEmpty()
         } catch (_: Exception) {
             ""
         }
-        return if (v.isNotBlank()) v else fb.getString(key, "").orEmpty()
     }
 
+    @Synchronized
     fun put(key: String, value: String) {
-        val ok = try {
-            secure()?.setSecret(key, value) ?: false
+        val store = secure()
+        if (store != null) migrate(store)
+        val saved = try {
+            store?.setSecret(key, value) == true
         } catch (_: Exception) {
             false
         }
-        if (ok) fb.edit().remove(key).apply() else fb.edit().putString(key, value).apply()
+        if (saved) memory.remove(key) else memory[key] = value
     }
 
-    fun remove(key: String) {
-        try {
-            secure()?.setSecret(key, "")
-        } catch (_: Exception) {
-        }
-        fb.edit().remove(key).apply()
-    }
+    fun remove(key: String) = put(key, "")
 }
 
 object Supa {

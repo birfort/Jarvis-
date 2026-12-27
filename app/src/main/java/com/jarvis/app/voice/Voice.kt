@@ -15,15 +15,24 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.ArrayDeque
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
+
+private const val QUEUE_PREFIX = "jq-"
 
 class JarvisTts(context: Context) : TextToSpeech.OnInitListener {
     private val app = context.applicationContext as JarvisApp
     private val tts = TextToSpeech(context.applicationContext, this)
     private val pending = ArrayDeque<Speech>()
     @Volatile private var ready = false
+    @Volatile private var initFailed = false
     @Volatile private var russian = false
     @Volatile var onStart: (() -> Unit)? = null
     @Volatile var onDone: (() -> Unit)? = null
+    /** Один раз, когда доиграла последняя фраза из [enqueueSentence]. После [stop] не вызывается. */
+    @Volatile var onQueueEmpty: (() -> Unit)? = null
+    private val queueLock = Any()
+    private val queueCount = AtomicInteger(0)
+    private val queueEpoch = AtomicInteger(0)
     private var player: MediaPlayer? = null
     @Volatile private var pcmTrack: android.media.AudioTrack? = null
     @Volatile private var gemFailUntil = 0L
@@ -37,7 +46,12 @@ class JarvisTts(context: Context) : TextToSpeech.OnInitListener {
     }
 
     override fun onInit(status: Int) {
-        if (status != TextToSpeech.SUCCESS) return
+        if (status != TextToSpeech.SUCCESS) {
+            initFailed = true
+            // колбэк может прийти прямо из конструктора, когда поля ниже ещё не созданы
+            android.os.Handler(android.os.Looper.getMainLooper()).post { dropPendingQueue() }
+            return
+        }
         val code = tts.setLanguage(Locale.forLanguageTag("ru-RU"))
         russian = code != TextToSpeech.LANG_MISSING_DATA && code != TextToSpeech.LANG_NOT_SUPPORTED
         if (!russian) tts.language = Locale.getDefault()
@@ -48,14 +62,16 @@ class JarvisTts(context: Context) : TextToSpeech.OnInitListener {
             }
 
             override fun onDone(utteranceId: String?) {
-                speaking = false
-                onDone?.invoke()
+                utteranceEnded(utteranceId)
+            }
+
+            override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                if (utteranceId?.startsWith(QUEUE_PREFIX) == true) utteranceEnded(utteranceId)
             }
 
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
-                speaking = false
-                onDone?.invoke()
+                utteranceEnded(utteranceId)
             }
         })
         tts.setAudioAttributes(
@@ -73,6 +89,11 @@ class JarvisTts(context: Context) : TextToSpeech.OnInitListener {
     fun speak(text: String, priority: Int = 1) {
         val clean = text.trim()
         if (clean.isEmpty()) return
+        // перебивающая фраза выбрасывает очередь, её счётчик больше не актуален
+        if (priority >= 2) {
+            resetQueue()
+            if (edge.hasPending()) edge.stop()
+        }
         val item = Speech(clean, priority)
         if (!ready) {
             synchronized(pending) {
@@ -148,7 +169,82 @@ class JarvisTts(context: Context) : TextToSpeech.OnInitListener {
         speakNow(item)
     }
 
+    /** Фраза в конец очереди (живой диалог): не перебивает то, что уже звучит. Edge или системный голос. */
+    fun enqueueSentence(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        val epoch: Int
+        synchronized(queueLock) {
+            epoch = queueEpoch.get()
+            queueCount.incrementAndGet()
+        }
+        val item = Speech(clean, 1, epoch)
+        if (!ready && !initFailed) {
+            synchronized(pending) { pending.addLast(item) }
+            return
+        }
+        // пока в конвейере есть фразы, новые идут туда же, иначе два голоса наложатся
+        if (app.v6.edgeEnabled() && (System.currentTimeMillis() >= edgeFailUntil || edge.hasPending())) {
+            edge.enqueue(
+                clean, 1,
+                onStart = {
+                    val first = !speaking
+                    speaking = true
+                    lastEngine = "edge"
+                    lastCloudError = ""
+                    if (first) onStart?.invoke()
+                },
+                onEnd = { finishSentence(epoch) },
+                onFail = { msg ->
+                    lastCloudError = msg
+                    edgeFailUntil = System.currentTimeMillis() + 2 * 60_000L
+                    lastEngine = "system"
+                    if (epoch == queueEpoch.get()) speakNow(item)
+                },
+                busy = { tts.isSpeaking }
+            )
+            return
+        }
+        lastEngine = "system"
+        speakNow(item)
+    }
+
+    private fun dropPendingQueue() {
+        val copy = synchronized(pending) { pending.toList().also { pending.clear() } }
+        copy.forEach { item -> item.epoch?.let { finishSentence(it) } }
+    }
+
+    fun isSpeakingOrQueued(): Boolean =
+        speaking || queueCount.get() > 0 || synchronized(pending) { !pending.isEmpty() }
+
+    private fun utteranceEnded(utteranceId: String?) {
+        if (utteranceId?.startsWith(QUEUE_PREFIX) == true) {
+            utteranceId.split('-').getOrNull(1)?.toIntOrNull()?.let { finishSentence(it) }
+        } else {
+            speaking = false
+            onDone?.invoke()
+        }
+    }
+
+    private fun finishSentence(epoch: Int) {
+        synchronized(queueLock) {
+            if (epoch != queueEpoch.get() || queueCount.get() <= 0) return
+            if (queueCount.decrementAndGet() > 0) return
+            speaking = false
+        }
+        onDone?.invoke()
+        onQueueEmpty?.invoke()
+    }
+
+    private fun resetQueue() {
+        synchronized(queueLock) {
+            queueEpoch.incrementAndGet()
+            queueCount.set(0)
+        }
+    }
+
     fun stop() {
+        resetQueue()
         speaking = false
         edge.stop()
         stopPcm()
@@ -255,8 +351,12 @@ class JarvisTts(context: Context) : TextToSpeech.OnInitListener {
             val mode = if (item.priority >= 2) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
             val params = Bundle()
             params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1f)
-            tts.speak(item.text, mode, params, "jarvis-${System.nanoTime()}")
+            val epoch = item.epoch
+            val id = if (epoch == null) "jarvis-${System.nanoTime()}" else "$QUEUE_PREFIX$epoch-${System.nanoTime()}"
+            val result = tts.speak(item.text, mode, params, id)
+            if (epoch != null && result != TextToSpeech.SUCCESS) finishSentence(epoch)
         } catch (_: Exception) {
+            item.epoch?.let { finishSentence(it) }
         }
     }
 
@@ -382,7 +482,8 @@ class JarvisTts(context: Context) : TextToSpeech.OnInitListener {
         }
     }
 
-    private data class Speech(val text: String, val priority: Int)
+    /** [epoch] задан только у фраз живой очереди. */
+    private data class Speech(val text: String, val priority: Int, val epoch: Int? = null)
 }
 
 fun presetOf(name: String): Pair<Float, Float> = when (name) {

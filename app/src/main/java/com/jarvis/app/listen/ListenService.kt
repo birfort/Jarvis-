@@ -48,6 +48,8 @@ class ListenService : Service() {
                 paused = true
                 ListenHub.paused = true
                 ListenHub.status = "Пауза"
+                // запасной режим: его распознаватель тоже должен отпустить микрофон
+                runCatching { speech?.cancel() }
                 refresh()
                 return START_STICKY
             }
@@ -55,6 +57,7 @@ class ListenService : Service() {
                 paused = false
                 ListenHub.paused = false
                 ListenHub.status = "Микрофон слушает"
+                if (speech != null) Handler(Looper.getMainLooper()).postDelayed({ listenOnce() }, 400)
                 refresh()
                 return START_STICKY
             }
@@ -201,10 +204,13 @@ class ListenService : Service() {
                     ListenHub.status = if (paused) "Пауза" else "Идёт звонок"
                     recognizer.reset()
                     wakeRec?.reset()
+                    // на паузе отдаём микрофон другим распознавателям
+                    if (rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) runCatching { rec.stop() }
                     delay(300)
                     continue
                 }
                 ListenHub.status = "Микрофон слушает"
+                if (rec.recordingState != AudioRecord.RECORDSTATE_RECORDING) runCatching { rec.startRecording() }
                 val n = rec.read(buf, 0, buf.size)
                 if (n <= 0) {
                     badReads += 1

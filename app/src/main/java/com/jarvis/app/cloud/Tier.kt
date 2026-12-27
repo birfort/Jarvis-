@@ -14,17 +14,17 @@ enum class Tier(val label: String) {
         get() = when (this) {
             FREE -> TierLimits(
                 themePresets = 3, seekStyles = 3, customFontSlots = 0,
-                lyricsPerDay = 15, aiRequestsPerDay = 30, generationsPerDay = 3,
-                savedPresets = 2, customAssets = 0
+                lyricsPerDay = 30, aiRequestsPerDay = 50, generationsPerDay = 3,
+                savedPresets = 3, customAssets = 0
             )
             CORE -> TierLimits(
                 themePresets = 7, seekStyles = 5, customFontSlots = 1,
-                lyricsPerDay = 80, aiRequestsPerDay = 150, generationsPerDay = 15,
+                lyricsPerDay = 150, aiRequestsPerDay = 300, generationsPerDay = 15,
                 savedPresets = 6, customAssets = 0
             )
             APEX -> TierLimits(
                 themePresets = 10, seekStyles = 7, customFontSlots = 3,
-                lyricsPerDay = 500, aiRequestsPerDay = 600, generationsPerDay = 60,
+                lyricsPerDay = UNLIMITED, aiRequestsPerDay = UNLIMITED, generationsPerDay = 60,
                 savedPresets = UNLIMITED, customAssets = UNLIMITED
             )
         }

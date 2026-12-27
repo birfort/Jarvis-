@@ -321,7 +321,7 @@ object Cloud {
         val emailNick = CloudBridge.currentEmail()?.substringBefore("@").orEmpty()
         return Profile(
             userId = uid,
-            publicId = Schema.ROOT_ID,
+            publicId = "",
             nickname = dto?.username?.ifBlank { emailNick } ?: emailNick.ifBlank { "User" },
             role = "USER",
             creatorBadge = "",

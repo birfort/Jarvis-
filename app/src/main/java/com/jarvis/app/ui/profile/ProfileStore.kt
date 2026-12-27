@@ -89,7 +89,7 @@ object ProfileStore {
         return ProfileState(
             name = cleanName,
             username = sp.getString("username", null)?.takeIf { it.isNotBlank() } ?: slug(cleanName),
-            publicId = (me?.publicId ?: Schema.ROOT_ID).removePrefix("#"),
+            publicId = me?.publicId?.takeIf { it.isNotBlank() }?.removePrefix("#") ?: "—",
             registeredAt = registeredText(ctx),
             bio = lp(ctx).getString("bio", "").orEmpty(),
             status = sp.getString("status", "").orEmpty(),
