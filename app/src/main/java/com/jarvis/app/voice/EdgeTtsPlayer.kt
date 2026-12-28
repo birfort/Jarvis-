@@ -37,7 +37,9 @@ class EdgeVoice(val id: String, val title: String, val lang: String, val male: B
 class EdgeTtsPlayer(private val app: JarvisApp) {
     companion object {
         private const val TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4"
-        private const val CHROMIUM = "130.0.2849.68"
+        // сервер номер версии не проверяет, но держим обе строки согласованными
+        private const val CHROMIUM = "143.0.3650.75"
+        private val CHROMIUM_MAJOR = CHROMIUM.substringBefore('.')
 
         val VOICES = listOf(
             EdgeVoice("ru-RU-DmitryNeural", "Дмитрий (RU, мужской)", "ru", true),
@@ -89,6 +91,23 @@ class EdgeTtsPlayer(private val app: JarvisApp) {
 
     fun hasPending(): Boolean = queued.get() > 0
 
+    /** Когда последняя фраза ушла на запасной голос (только поток воспроизведения). */
+    private var fallbackAt = 0L
+
+    /** Синтез без воспроизведения, для общей облачной очереди. Вызывать не из главного потока. */
+    fun synth(text: String): AudioDecode.Pcm {
+        val gen = generation.get()
+        val cfg = app.v6
+        val mp3 = synthesizeWithRetry(text.take(1200), pick(text, cfg.edgeVoice()), cfg.edgeRate(), cfg.edgePitch(), gen)
+        val tmp = File(app.cacheDir, "edge-" + System.nanoTime() + ".mp3")
+        return try {
+            tmp.writeBytes(mp3)
+            AudioDecode.decode(tmp.absolutePath)
+        } finally {
+            tmp.delete()
+        }
+    }
+
     /**
      * Ставит фразу в очередь. priority >= 2 перебивает текущую речь.
      * [busy] — пока true, запасной (системный) голос ещё говорит и следующую фразу начинать рано.
@@ -126,7 +145,7 @@ class EdgeTtsPlayer(private val app: JarvisApp) {
             } catch (e: Exception) {
                 error = e.message ?: e.javaClass.simpleName
                 if (gen == generation.get() && System.currentTimeMillis() >= offlineUntil) {
-                    offlineUntil = System.currentTimeMillis() + 15_000L
+                    offlineUntil = System.currentTimeMillis() + 8_000L
                 }
             }
             // ошибки тоже идут через очередь воспроизведения, чтобы не нарушить порядок фраз
@@ -147,6 +166,16 @@ class EdgeTtsPlayer(private val app: JarvisApp) {
         var started = false
         var failure = error
         if (pcm != null) {
+            // не накладываемся на системный голос, озвучивающий прошлую фразу; синтез в это время идёт дальше
+            if (fallbackAt > 0L) {
+                try {
+                    Thread.sleep((fallbackAt + 400L - System.currentTimeMillis()).coerceIn(0L, 400L))
+                    val deadline = System.currentTimeMillis() + 20_000L
+                    while (gen == generation.get() && busy() && System.currentTimeMillis() < deadline) Thread.sleep(50)
+                } catch (_: InterruptedException) {
+                }
+                fallbackAt = 0L
+            }
             try {
                 // под тем же замком, что и stop(): иначе после перебивания «говорю» зависнет
                 synchronized(lock) {
@@ -172,12 +201,7 @@ class EdgeTtsPlayer(private val app: JarvisApp) {
         } else {
             hideSpeaking()
             onFail(failure)
-            try {
-                Thread.sleep(400)
-                val deadline = System.currentTimeMillis() + 20_000L
-                while (gen == generation.get() && busy() && System.currentTimeMillis() < deadline) Thread.sleep(50)
-            } catch (_: InterruptedException) {
-            }
+            fallbackAt = System.currentTimeMillis()
         }
     }
 
@@ -228,7 +252,7 @@ class EdgeTtsPlayer(private val app: JarvisApp) {
             .header("Pragma", "no-cache")
             .header("Cache-Control", "no-cache")
             .header("Origin", "chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold")
-            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0")
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$CHROMIUM_MAJOR.0.0.0 Safari/537.36 Edg/$CHROMIUM_MAJOR.0.0.0")
             .header("Accept-Language", "en-US,en;q=0.9")
             .build()
         val audio = ByteArrayOutputStream()

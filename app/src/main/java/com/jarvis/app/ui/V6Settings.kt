@@ -217,6 +217,7 @@ private fun CharacterBlock() {
                 profanity = it
                 cfg.setAllowProfanity(it)
             }
+            Text("«Без фильтра» убирает самоцензуру в подсказке и при отказе пробует другого провайдера (в Live). Облачные модели (Groq и другие) всё равно могут иметь свои серверные фильтры; меньше всего отказов у локального PocketPal AI и менее жёстких моделей OpenRouter.", color = j.muted, fontSize = 12.sp)
             Text("Уровень дерзости: $sass (1 — ирония, 2 — дерзкий сленг, 3 — без цензуры)", color = if (profanity) j.text else j.muted)
             Slider(
                 value = sass.toFloat(), onValueChange = {
@@ -241,6 +242,17 @@ private fun VoiceBlock(vm: JarvisViewModel) {
     SectionCard {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Голос (Edge-TTS)", color = j.accent)
+            var engine by remember { mutableStateOf(app.tts.lastEngine) }
+            var cloudError by remember { mutableStateOf(app.tts.lastCloudError) }
+            LaunchedEffect(Unit) {
+                while (true) {
+                    engine = app.tts.lastEngine
+                    cloudError = app.tts.lastCloudError
+                    delay(700)
+                }
+            }
+            Text("Последнюю реплику озвучил: $engine", color = j.text, fontSize = 13.sp)
+            if (cloudError.isNotBlank()) Text("Ошибка облака: ${cloudError.take(200)}", color = j.warn, fontSize = 12.sp)
             SettingSwitch("Нейроголос Edge", "Текст ответа уходит в Microsoft Edge TTS. Без сети включится системный голос. Работает при включённом ядре v6.0.", on) {
                 on = it
                 cfg.setEdgeEnabled(it)

@@ -224,8 +224,8 @@ phone_cmd — команды самому телефону: громкость, 
         cfg: V6Config,
         system: String,
         turns: List<ChatTurn>,
-        maxTokens: Int = 220,
-        temperature: Double = 0.9,
+        maxTokens: Int = 700,
+        temperature: Double = 0.7,
         readTimeoutSec: Long = 35,
         onChunk: (String) -> Unit
     ): String {
@@ -236,26 +236,86 @@ phone_cmd — команды самому телефону: громкость, 
         if (chain.isEmpty()) throw LlmException("Не настроен ни один провайдер для живого диалога.")
         var first: LlmException? = null
         val said = StringBuilder()
-        for (prov in chain) {
+        val history = normalizeTurns(turns)
+        val rude = history.lastOrNull { it.role == "user" }?.let { PersonalityEngine.hasProfanity(it.content) } == true
+        var refusal = ""
+        fun deliver(piece: String) {
+            said.append(piece)
+            onChunk(piece)
+        }
+        for ((index, prov) in chain.withIndex()) {
             if (cancelEpoch.get() != epoch) throw LlmException("Запрос остановлен.")
+            // начало ответа придерживаем, чтобы шаблонный отказ не ушёл в озвучку
+            val held = StringBuilder()
+            var open = !cfg.allowProfanity() || index == chain.lastIndex
+            var refused = false
+            fun release() {
+                if (open || refused) return
+                open = true
+                if (held.isNotEmpty()) deliver(held.toString())
+                held.setLength(0)
+            }
             val filter = ThinkFilter { piece ->
                 if (cancelEpoch.get() == epoch) {
-                    said.append(piece)
-                    onChunk(piece)
+                    if (open) {
+                        deliver(piece)
+                    } else {
+                        held.append(piece)
+                        if (!refused && looksLikeRefusal(held.toString(), rude)) refused = true
+                        // ничего похожего на отказ в начале нет — не задерживаем первый звук
+                        val low = held.toString().lowercase()
+                        if (held.length >= REFUSAL_WINDOW || (held.length >= 24 && REFUSAL_HINTS.none { low.contains(it) })) release()
+                    }
                 }
             }
             try {
-                streamOnce(cfg, prov, system, turns, maxTokens, temperature, readTimeoutSec, epoch, filter)
+                streamOnce(cfg, prov, system, history, maxTokens, temperature, readTimeoutSec, epoch, filter)
+                release()
                 if (said.isNotBlank()) return said.toString().trim()
+                if (refused) {
+                    refusal = held.toString().trim()
+                    continue
+                }
                 throw LlmException("${prov.title}: пустой ответ модели.")
             } catch (e: LlmException) {
                 if (cancelEpoch.get() != epoch) throw LlmException("Запрос остановлен.")
+                if (!refused) release()
                 // часть уже озвучена: другой провайдер повторил бы речь
                 if (said.isNotEmpty()) return said.toString().trim()
                 if (first == null) first = e
             }
         }
+        // остальные не ответили: честно отдаём то, что сказал отказавшийся
+        if (refusal.isNotBlank() && cancelEpoch.get() == epoch) {
+            deliver(refusal)
+            return refusal
+        }
         throw first ?: LlmException("Провайдеры не ответили.")
+    }
+
+    private const val REFUSAL_WINDOW = 90
+    private val REFUSAL_HINTS = listOf("не могу", "извин", "прости", "тоне", "нецензур", "я не ")
+
+    private fun looksLikeRefusal(head: String, rude: Boolean): Boolean {
+        val low = head.take(REFUSAL_WINDOW).lowercase()
+        if (listOf("не могу с вами разговаривать", "нецензурн", "в таком тоне").any { low.contains(it) }) return true
+        // общие отказы обходим только когда повод — мат, а не опасная просьба
+        return rude && listOf("не могу продолжить", "не могу обсуждать").any { low.contains(it) }
+    }
+
+    /** Без пустых реплик и подряд идущих одной роли: после перебивания бывает user, user. */
+    fun normalizeTurns(turns: List<ChatTurn>): List<ChatTurn> {
+        val out = ArrayList<ChatTurn>()
+        for (t in turns) {
+            if (t.content.isBlank()) continue
+            val last = out.lastOrNull()
+            if (last != null && last.role == t.role) {
+                out[out.lastIndex] = ChatTurn(t.role, last.content + "\n" + t.content)
+            } else {
+                out.add(t)
+            }
+        }
+        return out
     }
 
     private fun streamOnce(
@@ -275,7 +335,8 @@ phone_cmd — команды самому телефону: громкость, 
         val body = JSONObject()
             .put("model", model)
             .put("messages", msgs)
-            .put("max_tokens", maxTokens)
+            // у gpt-oss рассуждения тратят тот же лимит, что и ответ
+            .put("max_tokens", if (prov == V6Provider.GROQ && model.startsWith("openai/gpt-oss")) maxTokens.coerceAtLeast(900) else maxTokens)
             .put("temperature", temperature)
             .put("stream", true)
         if (prov == V6Provider.GROQ && model.startsWith("openai/gpt-oss")) {

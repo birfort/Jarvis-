@@ -11,6 +11,26 @@ import org.json.JSONObject
 class UserPrefs(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("jarvis_user", Context.MODE_PRIVATE)
 
+    init {
+        migrateVoice1140()
+    }
+
+    /** Однократно заменяет старые заводские темп и высоту; выставленные вручную значения не трогает. */
+    private fun migrateVoice1140() {
+        if (prefs.getBoolean("prefs_voice_migrated_1140", false)) return
+        val e = prefs.edit().putBoolean("prefs_voice_migrated_1140", true)
+        if (prefs.contains("rate") || prefs.contains("pitch")) {
+            val r = prefs.getFloat("rate", 0.92f)
+            val p = prefs.getFloat("pitch", 0.86f)
+            fun same(a: Float, b: Float) = kotlin.math.abs(a - b) < 0.001f
+            // 0.96/0.98 записывала прошлая версия при первом запуске, это тоже не выбор человека
+            if ((same(r, 0.92f) && same(p, 0.86f)) || (same(r, 0.96f) && same(p, 0.98f))) {
+                e.putFloat("rate", 1.06f).putFloat("pitch", 1.0f)
+            }
+        }
+        e.apply()
+    }
+
     fun themeId(): String = prefs.getString(K_THEME, "arc") ?: "arc"
     fun setThemeId(value: String) = prefs.edit().putString(K_THEME, value).apply()
 
@@ -29,10 +49,10 @@ class UserPrefs(context: Context) {
     fun voicePreset(): String = prefs.getString(K_PRESET, "birfort") ?: "birfort"
     fun setVoicePreset(value: String) = prefs.edit().putString(K_PRESET, value).apply()
 
-    fun speechRate(): Float = prefs.getFloat(K_RATE, 0.92f)
+    fun speechRate(): Float = prefs.getFloat(K_RATE, 1.06f)
     fun setSpeechRate(value: Float) = prefs.edit().putFloat(K_RATE, value.coerceIn(0.5f, 1.6f)).apply()
 
-    fun pitch(): Float = prefs.getFloat(K_PITCH, 0.86f)
+    fun pitch(): Float = prefs.getFloat(K_PITCH, 1.0f)
     fun setPitch(value: Float) = prefs.edit().putFloat(K_PITCH, value.coerceIn(0.5f, 1.8f)).apply()
 
     fun voiceName(): String = prefs.getString(K_VOICE, "") ?: ""

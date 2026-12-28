@@ -37,6 +37,12 @@ class JarvisTts(context: Context) : TextToSpeech.OnInitListener {
     @Volatile private var pcmTrack: android.media.AudioTrack? = null
     @Volatile private var gemFailUntil = 0L
     @Volatile private var edgeFailUntil = 0L
+    @Volatile private var elevenFailUntil = 0L
+    // облачная очередь живого диалога: синтез следующей фразы идёт, пока играет текущая
+    private val cloudSynth = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val cloudPlay = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val cloudPending = AtomicInteger(0)
+    @Volatile private var mp3Latch: java.util.concurrent.CountDownLatch? = null
     private val edge by lazy { EdgeTtsPlayer(app) }
     @Volatile var lastCloudError: String = ""
     @Volatile var speaking: Boolean = false
@@ -93,6 +99,10 @@ class JarvisTts(context: Context) : TextToSpeech.OnInitListener {
         if (priority >= 2) {
             resetQueue()
             if (edge.hasPending()) edge.stop()
+            if (cloudPending.get() > 0) {
+                stopPcm()
+                stopPlayer()
+            }
         }
         val item = Speech(clean, priority)
         if (!ready) {
@@ -108,8 +118,10 @@ class JarvisTts(context: Context) : TextToSpeech.OnInitListener {
             Thread {
                 try {
                     val bytes = ElevenLabs.synthesize(key, voiceId, clean.take(800))
+                    lastCloudError = ""
                     playMp3(bytes, priority)
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    lastCloudError = e.message ?: "ElevenLabs: ошибка голоса"
                     speakNow(item)
                 }
             }.start()
@@ -136,8 +148,7 @@ class JarvisTts(context: Context) : TextToSpeech.OnInitListener {
                 },
                 onFail = { msg ->
                     lastCloudError = msg
-                    edgeFailUntil = System.currentTimeMillis() + 2 * 60_000L
-                    lastEngine = "system"
+                    banEdge(msg)
                     speakNow(item)
                 }
             )
@@ -159,7 +170,7 @@ class JarvisTts(context: Context) : TextToSpeech.OnInitListener {
                     playPcm(pcm, priority)
                 } catch (e: Exception) {
                     lastCloudError = e.message ?: "ошибка голоса"
-                    gemFailUntil = System.currentTimeMillis() + (if (lastCloudError.contains("429") || lastCloudError.contains("квот")) 60 * 60_000L else 5 * 60_000L)
+                    banGemini(e)
                     lastEngine = "system"
                     speakNow(item)
                 }
@@ -169,7 +180,10 @@ class JarvisTts(context: Context) : TextToSpeech.OnInitListener {
         speakNow(item)
     }
 
-    /** Фраза в конец очереди (живой диалог): не перебивает то, что уже звучит. Edge или системный голос. */
+    /**
+     * Фраза в конец очереди живого диалога: не перебивает то, что уже звучит.
+     * Приоритет: ElevenLabs → Gemini → Edge → системный голос.
+     */
     fun enqueueSentence(text: String) {
         val clean = text.trim()
         if (clean.isEmpty()) return
@@ -179,34 +193,150 @@ class JarvisTts(context: Context) : TextToSpeech.OnInitListener {
             queueCount.incrementAndGet()
         }
         val item = Speech(clean, 1, epoch)
-        if (!ready && !initFailed) {
-            synchronized(pending) { pending.addLast(item) }
+        // пока в каком-то конвейере есть фразы, новые идут туда же, иначе голоса наложатся
+        if (!edge.hasPending() && (cloudPending.get() > 0 || elevenReady() || geminiReady())) {
+            enqueueCloud(item, epoch)
             return
         }
-        // пока в конвейере есть фразы, новые идут туда же, иначе два голоса наложатся
         if (app.v6.edgeEnabled() && (System.currentTimeMillis() >= edgeFailUntil || edge.hasPending())) {
             edge.enqueue(
                 clean, 1,
                 onStart = {
-                    val first = !speaking
-                    speaking = true
                     lastEngine = "edge"
                     lastCloudError = ""
-                    if (first) onStart?.invoke()
+                    markStarted()
                 },
                 onEnd = { finishSentence(epoch) },
                 onFail = { msg ->
-                    lastCloudError = msg
-                    edgeFailUntil = System.currentTimeMillis() + 2 * 60_000L
-                    lastEngine = "system"
-                    if (epoch == queueEpoch.get()) speakNow(item)
+                    banEdge(msg)
+                    if (epoch == queueEpoch.get()) speakSystem(item)
                 },
                 busy = { tts.isSpeaking }
             )
             return
         }
+        speakSystem(item)
+    }
+
+    private fun speakSystem(item: Speech) {
+        if (!ready && !initFailed) {
+            synchronized(pending) { pending.addLast(item) }
+        } else {
+            speakNow(item)
+        }
+    }
+
+    private fun markStarted() {
+        val first = !speaking
+        speaking = true
+        if (first) onStart?.invoke()
+    }
+
+    private fun banEdge(message: String) {
+        lastCloudError = message
         lastEngine = "system"
-        speakNow(item)
+        // 403 — это отказ сервера, а не сбой сети: не тратим секунды на каждую фразу
+        val pause = if (message.contains("403")) 10 * 60_000L else 15_000L
+        edgeFailUntil = maxOf(edgeFailUntil, System.currentTimeMillis() + pause)
+    }
+
+    private fun elevenReady(): Boolean =
+        app.secure.elevenKey().isNotBlank() && app.prefs.elevenVoice().isNotBlank() &&
+            System.currentTimeMillis() >= elevenFailUntil
+
+    private fun geminiReady(): Boolean =
+        app.prefs.voiceEngine() != "system" && geminiKey().isNotBlank() && System.currentTimeMillis() >= gemFailUntil
+
+    private fun banGemini(e: Exception) {
+        lastCloudError = e.message ?: "Gemini: ошибка голоса"
+        val quota = lastCloudError.contains("429") || lastCloudError.contains("квот")
+        gemFailUntil = System.currentTimeMillis() + (if (quota) 60 * 60_000L else 5 * 60_000L)
+    }
+
+    private class Clip(val engine: String, val mp3: ByteArray? = null, val pcm: ByteArray? = null, val edge: AudioDecode.Pcm? = null)
+
+    private fun synthCloud(text: String): Clip? {
+        if (elevenReady()) {
+            try {
+                return Clip("eleven", mp3 = ElevenLabs.synthesize(app.secure.elevenKey(), app.prefs.elevenVoice(), text.take(800)))
+            } catch (e: Exception) {
+                lastCloudError = e.message ?: "ElevenLabs: ошибка голоса"
+                elevenFailUntil = System.currentTimeMillis() + 60_000L
+            }
+        }
+        if (geminiReady()) {
+            try {
+                val pcm = GeminiTts.synthesize(geminiKey(), app.prefs.gemModel(), app.prefs.gemVoice(), app.prefs.gemStyle(), text.take(700))
+                return Clip("gemini", pcm = pcm)
+            } catch (e: Exception) {
+                banGemini(e)
+            }
+        }
+        if (app.v6.edgeEnabled() && System.currentTimeMillis() >= edgeFailUntil) {
+            try {
+                return Clip("edge", edge = edge.synth(text))
+            } catch (e: Exception) {
+                banEdge(e.message ?: "Edge-голос: ошибка")
+            }
+        }
+        return null
+    }
+
+    private fun enqueueCloud(item: Speech, epoch: Int) {
+        cloudPending.incrementAndGet()
+        cloudSynth.execute {
+            val clip = if (epoch == queueEpoch.get()) {
+                try {
+                    synthCloud(item.text)
+                } catch (e: Exception) {
+                    lastCloudError = e.message ?: "ошибка голоса"
+                    null
+                }
+            } else {
+                null
+            }
+            cloudPlay.execute { playClip(clip, item, epoch) }
+        }
+    }
+
+    private fun playClip(clip: Clip?, item: Speech, epoch: Int) {
+        var handedToSystem = false
+        try {
+            if (epoch != queueEpoch.get()) return
+            // хвост системного голоса от прошлой фразы
+            waitSystemSilence(epoch)
+            if (clip == null) {
+                handedToSystem = true
+                speakSystem(item)
+                Thread.sleep(400)
+                waitSystemSilence(epoch)
+                return
+            }
+            // Edge после сбоя ElevenLabs или Gemini: причину сбоя оставляем видимой
+            val keepError = lastCloudError.isNotBlank() && clip.engine == "edge"
+            lastEngine = clip.engine
+            if (!keepError) lastCloudError = ""
+            when {
+                clip.mp3 != null -> playMp3(clip.mp3, 1, epoch)
+                clip.pcm != null -> playPcm(clip.pcm, 1, epoch)
+                clip.edge != null -> playPcm(clip.edge.data, 1, epoch, clip.edge.sampleRate, clip.edge.channels)
+            }
+        } catch (e: Exception) {
+            lastCloudError = e.message ?: "ошибка воспроизведения"
+            if (epoch == queueEpoch.get()) {
+                handedToSystem = true
+                speakSystem(item)
+            }
+        } finally {
+            cloudPending.decrementAndGet()
+            // системный голос сам закроет фразу через колбэк utterance
+            if (!handedToSystem) finishSentence(epoch)
+        }
+    }
+
+    private fun waitSystemSilence(epoch: Int) {
+        val deadline = System.currentTimeMillis() + 20_000L
+        while (epoch == queueEpoch.get() && ready && tts.isSpeaking && System.currentTimeMillis() < deadline) Thread.sleep(50)
     }
 
     private fun dropPendingQueue() {
@@ -252,15 +382,26 @@ class JarvisTts(context: Context) : TextToSpeech.OnInitListener {
             tts.stop()
         } catch (_: Exception) {
         }
-        try {
-            player?.stop()
-            player?.release()
-        } catch (_: Exception) {
-        }
-        player = null
+        stopPlayer()
         synchronized(pending) { pending.clear() }
         speaking = false
         onDone?.invoke()
+    }
+
+    private fun stopPlayer() {
+        val p = player
+        player = null
+        if (p != null) {
+            try {
+                p.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                p.release()
+            } catch (_: Exception) {
+            }
+        }
+        mp3Latch?.countDown()
     }
 
     fun preview() {
@@ -353,6 +494,7 @@ class JarvisTts(context: Context) : TextToSpeech.OnInitListener {
             params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1f)
             val epoch = item.epoch
             val id = if (epoch == null) "jarvis-${System.nanoTime()}" else "$QUEUE_PREFIX$epoch-${System.nanoTime()}"
+            lastEngine = "system"
             val result = tts.speak(item.text, mode, params, id)
             if (epoch != null && result != TextToSpeech.SUCCESS) finishSentence(epoch)
         } catch (_: Exception) {
@@ -360,8 +502,10 @@ class JarvisTts(context: Context) : TextToSpeech.OnInitListener {
         }
     }
 
-    private fun playMp3(bytes: ByteArray, priority: Int) {
-        val file = File(app.cacheDir, "eleven-tmp.mp3")
+    /** [epoch] задан у фраз живой очереди: тогда вызов блокирующий, а фразу закрывает вызывающий код. */
+    private fun playMp3(bytes: ByteArray, priority: Int, epoch: Int? = null) {
+        lastEngine = "eleven"
+        val file = File(app.cacheDir, "eleven-" + System.nanoTime() + ".mp3")
         file.writeBytes(bytes)
         if (priority >= 2) {
             try {
@@ -369,33 +513,69 @@ class JarvisTts(context: Context) : TextToSpeech.OnInitListener {
             } catch (_: Exception) {
             }
         }
+        val latch = java.util.concurrent.CountDownLatch(1)
         val mp = MediaPlayer()
-        player = mp
-        mp.setAudioAttributes(
-            AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .build()
-        )
-        mp.setDataSource(file.absolutePath)
-        mp.setOnCompletionListener {
-            speaking = false
-            onDone?.invoke()
-            it.release()
+        fun done() {
             file.delete()
-            if (player === it) player = null
+            if (player === mp) {
+                player = null
+                try {
+                    mp.release()
+                } catch (_: Exception) {
+                }
+            }
+            if (epoch == null) {
+                speaking = false
+                onDone?.invoke()
+            }
+            latch.countDown()
         }
-        mp.setOnErrorListener { p, _, _ ->
-            p.release()
+        try {
+            mp.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            mp.setDataSource(file.absolutePath)
+            mp.setOnCompletionListener { done() }
+            mp.setOnErrorListener { _, _, _ ->
+                lastCloudError = "ElevenLabs: не удалось проиграть аудио"
+                done()
+                true
+            }
+            mp.prepare()
+            synchronized(queueLock) {
+                if (epoch != null && epoch != queueEpoch.get()) {
+                    mp.release()
+                    file.delete()
+                    return
+                }
+                player = mp
+                mp3Latch = latch
+                if (epoch == null) {
+                    speaking = true
+                    onStart?.invoke()
+                } else {
+                    markStarted()
+                }
+                mp.start()
+            }
+        } catch (e: Exception) {
+            if (player === mp) player = null
+            mp.release()
             file.delete()
-            speaking = false
-            onDone?.invoke()
-            true
+            throw e
         }
-        speaking = true
-        onStart?.invoke()
-        mp.prepare()
-        mp.start()
+        if (epoch != null) {
+            // looper для колбэков есть не у всех потоков: ждём с запасом и следим за отменой
+            val deadline = System.currentTimeMillis() + 60_000L
+            while (epoch == queueEpoch.get() && player === mp && System.currentTimeMillis() < deadline) {
+                if (latch.await(100, java.util.concurrent.TimeUnit.MILLISECONDS)) break
+            }
+            if (player === mp) stopPlayer()
+            file.delete()
+        }
     }
 
     private fun geminiKey(): String {
@@ -427,9 +607,15 @@ class JarvisTts(context: Context) : TextToSpeech.OnInitListener {
         }
     }
 
-    private fun playPcm(pcm: ByteArray, priority: Int) {
-        if (pcm.isEmpty()) throw LlmException("Gemini-голос вернул пустое аудио.")
-        lastEngine = "gemini"
+    private fun playPcm(
+        pcm: ByteArray,
+        priority: Int,
+        epoch: Int? = null,
+        sampleRate: Int = GeminiTts.SAMPLE_RATE,
+        channels: Int = 1
+    ) {
+        if (pcm.isEmpty()) throw LlmException("Голос вернул пустое аудио.")
+        if (epoch == null) lastEngine = "gemini"
         if (priority >= 2) {
             try {
                 tts.stop()
@@ -437,7 +623,7 @@ class JarvisTts(context: Context) : TextToSpeech.OnInitListener {
             }
         }
         stopPcm()
-        val frames = pcm.size / 2
+        val frames = pcm.size / (2 * channels)
         val track = android.media.AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -448,19 +634,29 @@ class JarvisTts(context: Context) : TextToSpeech.OnInitListener {
             .setAudioFormat(
                 android.media.AudioFormat.Builder()
                     .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(GeminiTts.SAMPLE_RATE)
-                    .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO)
+                    .setSampleRate(sampleRate)
+                    .setChannelMask(if (channels == 1) android.media.AudioFormat.CHANNEL_OUT_MONO else android.media.AudioFormat.CHANNEL_OUT_STEREO)
                     .build()
             )
             .setBufferSizeInBytes(pcm.size)
             .setTransferMode(android.media.AudioTrack.MODE_STATIC)
             .build()
-        pcmTrack = track
         track.write(pcm, 0, pcm.size)
-        speaking = true
-        onStart?.invoke()
-        track.play()
-        val deadline = System.currentTimeMillis() + frames * 1000L / GeminiTts.SAMPLE_RATE + 1500L
+        synchronized(queueLock) {
+            if (epoch != null && epoch != queueEpoch.get()) {
+                track.release()
+                return
+            }
+            pcmTrack = track
+            if (epoch == null) {
+                speaking = true
+                onStart?.invoke()
+            } else {
+                markStarted()
+            }
+            track.play()
+        }
+        val deadline = System.currentTimeMillis() + frames * 1000L / sampleRate + 1500L
         try {
             while (pcmTrack === track && System.currentTimeMillis() < deadline && track.playbackHeadPosition < frames) {
                 Thread.sleep(40)
@@ -477,8 +673,10 @@ class JarvisTts(context: Context) : TextToSpeech.OnInitListener {
                 track.release()
             } catch (_: Exception) {
             }
-            speaking = false
-            onDone?.invoke()
+            if (epoch == null) {
+                speaking = false
+                onDone?.invoke()
+            }
         }
     }
 
@@ -487,7 +685,7 @@ class JarvisTts(context: Context) : TextToSpeech.OnInitListener {
 }
 
 fun presetOf(name: String): Pair<Float, Float> = when (name) {
-    "birfort" -> 0.96f to 0.98f
+    "birfort" -> 1.05f to 1.0f
     "classic" -> 0.92f to 0.94f
     "friendly" -> 1.02f to 1.04f
     "robot" -> 0.86f to 0.72f

@@ -22,6 +22,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.sin
 
@@ -44,6 +47,7 @@ class LiveDialogController(private val app: JarvisApp) {
     private val _rmsLevel = MutableStateFlow(0f)
     private val _errorMessage = MutableStateFlow<String?>(null)
     private val _listenSession = MutableStateFlow(0)
+    private val _profanity = MutableStateFlow(app.v6.allowProfanity())
 
     val active: StateFlow<Boolean> = _active
     val dialogState: StateFlow<LiveDialogState> = _state
@@ -52,6 +56,7 @@ class LiveDialogController(private val app: JarvisApp) {
     val assistantText: StateFlow<String> = _assistantText
     val mood: StateFlow<Mood> = _mood
     val muted: StateFlow<Boolean> = _muted
+    val profanity: StateFlow<Boolean> = _profanity
     val rmsLevel: StateFlow<Float> = _rmsLevel
     val errorMessage: StateFlow<String?> = _errorMessage
 
@@ -78,6 +83,7 @@ class LiveDialogController(private val app: JarvisApp) {
         // флаг ставим первым: tts.stop() вызывает onDone, и CommandCenter не должен взводить свой микрофон
         _active.value = true
         _mood.value = app.v6.mood()
+        _profanity.value = app.v6.allowProfanity()
         _muted.value = false
         _userPartial.value = ""
         _userFinal.value = ""
@@ -174,6 +180,12 @@ class LiveDialogController(private val app: JarvisApp) {
         _mood.value = next
     }
 
+    fun toggleProfanity() {
+        val next = !app.v6.allowProfanity()
+        app.v6.setAllowProfanity(next)
+        _profanity.value = next
+    }
+
     /** Приложение ушло с экрана: не слушаем и отдаём микрофон фону. */
     fun onBackground() {
         if (!_active.value) return
@@ -222,7 +234,10 @@ class LiveDialogController(private val app: JarvisApp) {
             _state.value = LiveDialogState.PAUSED
             VoiceDuck.release(0L)
         } else {
-            scheduleListen(400L)
+            // занятому распознавателю ColorOS нужно больше времени
+            val busy = message == speechErrorText(android.speech.SpeechRecognizer.ERROR_RECOGNIZER_BUSY) ||
+                message == speechErrorText(android.speech.SpeechRecognizer.ERROR_CLIENT)
+            scheduleListen(if (busy) 700L else 450L)
         }
     }
 
@@ -250,7 +265,6 @@ class LiveDialogController(private val app: JarvisApp) {
             return
         }
         _errorMessage.value = null
-        VoiceDuck.acquire(app)
         _state.value = LiveDialogState.LISTENING
         _listenSession.value = ++sessionCounter
     }
@@ -276,9 +290,11 @@ class LiveDialogController(private val app: JarvisApp) {
         }
         replyJob = scope.launch {
             try {
-                val history = app.chat.recent(12)
-                    .filter { (it.role == "user" || it.role == "assistant") && it.text.isNotBlank() }
-                    .map { ChatTurn(it.role, it.text.take(1200)) }
+                val history = JarvisBrain.normalizeTurns(
+                    app.chat.recent(16)
+                        .filter { it.role == "user" || it.role == "assistant" }
+                        .map { ChatTurn(it.role, it.text.take(1200)) }
+                )
                 val full = withContext(Dispatchers.IO) { stream(myTurn, text, history) }
                 saveReply()
                 MemoryManager.onExchange(app, text, full)
@@ -309,10 +325,14 @@ class LiveDialogController(private val app: JarvisApp) {
         MemoryManager.importLegacy(app.prefs)
         val facts = MemoryManager.relevant(app, text, 8)
         val cfg = app.v6
-        val system = PersonalityEngine.liveSystemPrompt(app, cfg, PersonalityEngine.resolve(cfg, text), facts)
+        MemoryManager.seed(history.dropLast(1))
+        val mood = PersonalityEngine.resolve(cfg, text)
+        val today = SimpleDateFormat("EEEE, d MMMM yyyy, HH:mm", Locale.forLanguageTag("ru")).format(Date())
+        val system = PersonalityEngine.liveSystemPrompt(app, cfg, mood, facts, today = today)
+        val temperature = if (mood == Mood.DEBATE || mood == Mood.ROAST) 0.85 else 0.7
         val chunker = SentenceChunker { app.tts.enqueueSentence(it) }
         if (synchronized(lock) { myTurn != turn }) throw CancellationException()
-        val full = JarvisBrain.streamLive(cfg, system, history) { piece ->
+        val full = JarvisBrain.streamLive(cfg, system, history, temperature = temperature) { piece ->
             synchronized(lock) {
                 if (myTurn == turn) {
                     reply.append(piece)
@@ -351,12 +371,12 @@ class LiveDialogController(private val app: JarvisApp) {
         val s = _state.value
         if (s != LiveDialogState.THINKING && s != LiveDialogState.SPEAKING) return
         IslandBus.voiceStop()
-        // 300 мс, чтобы не услышать эхо собственного голоса
+        // пауза, чтобы не услышать эхо собственного голоса
         if (_muted.value) {
             _state.value = LiveDialogState.MUTED
             VoiceDuck.release(300L)
         } else {
-            scheduleListen(300L)
+            scheduleListen(450L)
         }
     }
 
@@ -419,7 +439,7 @@ class LiveDialogController(private val app: JarvisApp) {
     }
 
     private companion object {
-        const val MAX_EMPTY = 3
+        const val MAX_EMPTY = 6
         const val SPEECH_LIMIT_MS = 90_000L
 
         // тишина и временная занятость распознавателя: перезапускаем без баннера

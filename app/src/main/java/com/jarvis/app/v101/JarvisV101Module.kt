@@ -91,8 +91,8 @@ import kotlin.math.sin
 // ============================================================================
 
 object JarvisAppMeta {
-    const val VERSION_NAME = "11.3.0"
-    const val VERSION_CODE = 1130
+    const val VERSION_NAME = "11.4.0"
+    const val VERSION_CODE = 1140
     const val GITHUB_REPO = "birfort/Jarvis-"
 }
 
@@ -1889,9 +1889,9 @@ fun ProfileAndSettingsScreen(
                 }
                 Text(
                     text = "Что нового в ${JarvisAppMeta.VERSION_NAME}:\n" +
-                           "• Живой разговор (Live): кольцо частиц, субтитры, hands-free и перебивание касанием\n" +
-                           "• Ответ начинает звучать по фразам, не дожидаясь конца\n" +
-                           "• Новые характеры: «Баттл / Наезд» и «Холодная прожарка»",
+                           "• Live: в очереди работают ElevenLabs и Gemini, на экране виден движок голоса\n" +
+                           "• Ответы длиннее и по ситуации, переключатель «Без фильтра»\n" +
+                           "• Быстрее системный голос, устойчивее цикл прослушивания",
                     color = Color.White.copy(alpha = 0.78f),
                     fontSize = 13.sp,
                     lineHeight = 19.sp

@@ -36,6 +36,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -78,6 +82,17 @@ fun LiveScreen(animate: Boolean, rich: Boolean, onClose: () -> Unit, onSetup: ()
     val mood by live.mood.collectAsState()
     val muted by live.muted.collectAsState()
     val session by live.listenSession.collectAsState()
+    val profanity by live.profanity.collectAsState()
+    var engine by remember { mutableStateOf(app.tts.lastEngine) }
+    var cloudError by remember { mutableStateOf(app.tts.lastCloudError) }
+    var showError by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            engine = app.tts.lastEngine
+            cloudError = app.tts.lastCloudError
+            delay(600)
+        }
+    }
     val j = J()
     val hot = mood == Mood.DEBATE || mood == Mood.ROAST
     val tint = if (hot) Ember else j.accent
@@ -123,12 +138,49 @@ fun LiveScreen(animate: Boolean, rich: Boolean, onClose: () -> Unit, onSetup: ()
             .padding(horizontal = 20.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        StatusCapsule(state, tint)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StatusCapsule(state, tint)
+            val degraded = engine == "system" && cloudError.isNotBlank()
+            val badge = when (engine) {
+                "eleven" -> "11Labs"
+                "gemini" -> "Gemini"
+                "edge" -> "Edge"
+                else -> "System"
+            }
+            val shape = RoundedCornerShape(50)
+            Text(
+                badge,
+                color = if (degraded) j.warn else InkDim,
+                fontSize = 12.sp,
+                modifier = Modifier
+                    .clip(shape)
+                    .background(Glass)
+                    .border(1.dp, if (degraded) j.warn.copy(alpha = 0.7f) else GlassEdge, shape)
+                    .clickable(enabled = cloudError.isNotBlank()) { showError = !showError }
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            )
+        }
+        if (showError && cloudError.isNotBlank()) {
+            Text(cloudError.take(160), color = j.warn, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp))
+        }
         Spacer(Modifier.height(12.dp))
         Row(
             Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            val chip = RoundedCornerShape(50)
+            Text(
+                "Без фильтра",
+                color = if (profanity) Ink else InkDim,
+                fontSize = 13.sp,
+                maxLines = 1,
+                modifier = Modifier
+                    .clip(chip)
+                    .background(if (profanity) Ember.copy(alpha = 0.22f) else Glass)
+                    .border(1.dp, if (profanity) Ember.copy(alpha = 0.7f) else GlassEdge, chip)
+                    .clickable(role = Role.Switch) { live.toggleProfanity() }
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+            )
             LiveMoods.forEach { m ->
                 val selected = mood == m
                 val color = if (m == Mood.DEBATE || m == Mood.ROAST) Ember else j.accent

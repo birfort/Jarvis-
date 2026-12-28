@@ -57,7 +57,7 @@ class V6Config(private val app: JarvisApp) {
     fun edgeVoice(): String = p.rawString("v6_edge_voice", "ru-RU-DmitryNeural")
     fun setEdgeVoice(id: String) = p.setRawString("v6_edge_voice", id)
     /** Скорость речи, процент от -50 до +50. */
-    fun edgeRate(): Int = p.rawString("v6_edge_rate", "0").toIntOrNull()?.coerceIn(-50, 50) ?: 0
+    fun edgeRate(): Int = p.rawString("v6_edge_rate", "8").toIntOrNull()?.coerceIn(-50, 50) ?: 8
     fun setEdgeRate(v: Int) = p.setRawString("v6_edge_rate", v.coerceIn(-50, 50).toString())
     /** Тембр, смещение высоты в герцах от -30 до +30. */
     fun edgePitch(): Int = p.rawString("v6_edge_pitch", "0").toIntOrNull()?.coerceIn(-30, 30) ?: 0
@@ -100,9 +100,9 @@ class V6Config(private val app: JarvisApp) {
     fun mood(): Mood = Mood.fromId(p.rawString("v6_mood", "auto"))
     fun setMood(m: Mood) = p.setRawString("v6_mood", m.id)
 
-    fun allowProfanity(): Boolean = p.rawString("v6_profanity", "0") == "1"
+    fun allowProfanity(): Boolean = p.rawString("v6_profanity", "1") == "1"
     fun setAllowProfanity(on: Boolean) = p.setRawString("v6_profanity", if (on) "1" else "0")
 
-    fun sassLevel(): Int = p.rawString("v6_sass", "1").toIntOrNull()?.coerceIn(1, 3) ?: 1
+    fun sassLevel(): Int = p.rawString("v6_sass", "2").toIntOrNull()?.coerceIn(1, 3) ?: 2
     fun setSassLevel(level: Int) = p.setRawString("v6_sass", level.coerceIn(1, 3).toString())
 }

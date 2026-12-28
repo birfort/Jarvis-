@@ -13,7 +13,7 @@ import android.os.Looper
  * и сама возвращается. Страховка: фокус отпускается через [FAILSAFE_MS] в любом случае.
  */
 object VoiceDuck {
-    private const val FAILSAFE_MS = 30_000L
+    private const val FAILSAFE_MS = 90_000L
     private val main = Handler(Looper.getMainLooper())
     private var request: AudioFocusRequest? = null
     private var held = false

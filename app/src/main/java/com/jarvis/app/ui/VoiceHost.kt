@@ -76,6 +76,9 @@ fun VoiceHost(
             override fun onEvent(eventType: Int, params: Bundle?) = Unit
         })
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 300L)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "ru-RU")
@@ -98,12 +101,14 @@ fun VoiceHost(
                 recognizer.cancel()
             } catch (_: Exception) {
             }
-            Handler(Looper.getMainLooper()).post {
+            val destroy = {
                 try {
                     recognizer.destroy()
                 } catch (_: Exception) {
                 }
             }
+            // на главном потоке уничтожаем сразу, до создания следующего: иначе ERROR_RECOGNIZER_BUSY
+            if (Looper.myLooper() == Looper.getMainLooper()) destroy() else Handler(Looper.getMainLooper()).post { destroy() }
         }
         val observer = LifecycleEventObserver { _, event ->
             if (releaseOnStop && event == Lifecycle.Event.ON_STOP) release()

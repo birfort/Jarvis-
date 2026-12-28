@@ -2,7 +2,7 @@ package com.jarvis.app.runtime
 
 /**
  * Режет поток дельт модели на фразы для озвучки. Первую фразу разрешено отрезать раньше
- * (по запятой, двоеточию или тире после 35 символов), чтобы быстрее услышать первый звук.
+ * (по запятой, двоеточию или тире после 22 символов), чтобы быстрее услышать первый звук.
  */
 internal class SentenceChunker(private val emit: (String) -> Unit) {
     private val buf = StringBuilder()
@@ -61,8 +61,8 @@ internal class SentenceChunker(private val emit: (String) -> Unit) {
     }
 
     private companion object {
-        const val FIRST_MIN = 35
-        const val MAX_LEN = 220
+        const val FIRST_MIN = 22
+        const val MAX_LEN = 200
         const val CLOSERS = ".!?…»\")"
         val MARKUP = Regex("[*#`_]+")
     }
