@@ -3,8 +3,6 @@ package com.jarvis.app.voice
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
-import android.os.Handler
-import android.os.Looper
 import com.jarvis.app.JarvisApp
 import com.jarvis.app.brain.JarvisBrain
 import com.jarvis.app.island.IslandBus

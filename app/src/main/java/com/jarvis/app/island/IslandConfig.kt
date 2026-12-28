@@ -51,7 +51,7 @@ object IslandPrefs {
         "thinFs" to true, "imeCollapse" to true, "vocalSync" to true,
         "quickTiles" to "track,clip,dnd,launch,road,timer5", "quickApp" to "",
         // 5.1
-        "videoTrans" to true,
+        "videoTrans" to false,
         // 5.5
         "voiceWave" to true, "clipTranslate" to true, "edgePulse" to true,
         "glitch" to true, "idleCore" to false, "whisper" to true, "teletype" to true, "vinyl" to true, "otp" to true,

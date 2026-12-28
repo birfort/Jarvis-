@@ -82,7 +82,7 @@ fun FamePage(st: CloudState) {
             }
         }
         if (rewards.isEmpty()) item { Text("Награды Фейма пока не добавлены в каталог.", color = j.muted, fontSize = 13.sp) }
-        items(rewards, key = { "fame" + it.code }) { r ->
+        items(rewards, key = { "fame" + it.code }, contentType = { "row" }) { r ->
             val done = tracks >= r.fameTracks
             val isTarget = me.fameTarget == r.code
             SectionCard {
@@ -166,7 +166,7 @@ fun StorePage(st: CloudState, theme: ThemeController, category: String) {
         contentPadding = PAD
     ) {
         if (shop.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { Text("Каталог пуст.", color = j.muted, fontSize = 13.sp) }
-        items(shop, key = { "shop" + it.code }) { d ->
+        items(shop, key = { "shop" + it.code }, contentType = { "row" }) { d ->
             val ownedCount = st.inventory.count { it.itemCode == d.code }
             val soldOut = d.limited && d.minted >= d.maxSupply
             val blockedByRule = d.storeLimit > 0 && ownedCount >= d.storeLimit
@@ -215,7 +215,7 @@ fun InventoryPage(st: CloudState, theme: ThemeController) {
         contentPadding = PAD
     ) {
         if (st.inventory.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { Text("Инвентарь пуст. Загляни в магазин.", color = j.muted, fontSize = 13.sp) }
-        items(st.inventory, key = { "inv" + it.id }) { inv -> InvCard(inv, st, me, now, theme) }
+        items(st.inventory, key = { "inv" + it.id }, contentType = { "row" }) { inv -> InvCard(inv, st, me, now, theme) }
     }
 }
 
@@ -288,7 +288,7 @@ fun MarketPage(st: CloudState, theme: ThemeController) {
             Text("Комиссию рынка считает сервер при каждой сделке.", color = j.muted, fontSize = 12.sp)
         }
         if (st.listings.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { Text("Активных лотов нет.", color = j.muted, fontSize = 13.sp) }
-        items(st.listings, key = { "lot" + it.id }) { l ->
+        items(st.listings, key = { "lot" + it.id }, contentType = { "row" }) { l ->
             val d = st.itemFor(l.itemCode)
             val mine = l.sellerId == me.userId
             val seller = if (mine) "ты" else st.peers[l.sellerId]?.label() ?: l.sellerId.take(8)
@@ -342,7 +342,7 @@ fun PromoPage(st: CloudState, theme: ThemeController) {
             }
         }
         if (st.myRequests.isNotEmpty()) item { Text("Мои заявки", color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp) }
-        items(st.myRequests, key = { "req" + it.id }) { r ->
+        items(st.myRequests, key = { "req" + it.id }, contentType = { "row" }) { r ->
             GlassCard(theme, Modifier.fillMaxWidth()) {
                 Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                     Column(Modifier.weight(1f)) {
@@ -418,7 +418,7 @@ private fun AdminUsers(st: CloudState) {
             }
         }
         item { Text("Пользователей: ${st.users.size}", color = j.muted, fontSize = 12.sp) }
-        items(st.users, key = { "u" + it.userId }) { u ->
+        items(st.users, key = { "u" + it.userId }, contentType = { "row" }) { u ->
             SectionCard {
                 Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                     Column(Modifier.weight(1f)) {
@@ -445,7 +445,7 @@ private fun AdminRequests(st: CloudState) {
             }
         }
         if (st.requests.isEmpty()) item { Text("Заявок нет.", color = j.muted, fontSize = 13.sp) }
-        items(st.requests, key = { "ar" + it.id }) { r -> RequestCard(r, st, trial.toLongOrNull() ?: 1440L) }
+        items(st.requests, key = { "ar" + it.id }, contentType = { "row" }) { r -> RequestCard(r, st, trial.toLongOrNull() ?: 1440L) }
     }
 }
 
@@ -554,7 +554,7 @@ private fun AdminTreasury(st: CloudState) {
         if (st.treasuryLoaded && st.treasury.isEmpty() && st.loadErrors["treasury"] == null) {
             item { Text("Записей в казне нет.", color = j.muted, fontSize = 13.sp) }
         }
-        items(st.treasury, key = { "tr" + it.id + it.createdAt }) { t ->
+        items(st.treasury, key = { "tr" + it.id + it.createdAt }, contentType = { "row" }) { t ->
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                 Column(Modifier.weight(1f)) {
                     Text(t.source.ifBlank { "операция" }, color = j.text, fontSize = 13.sp)

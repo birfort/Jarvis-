@@ -1,5 +1,6 @@
 package com.jarvis.app.music
 
+import android.util.Log
 import android.content.Context
 import com.jarvis.app.island.TrackHistory
 import com.jarvis.app.ui.dotify.SystemMediaBridge
@@ -76,11 +77,23 @@ object LibrarySync {
         scope.launch {
             try {
                 runSync(app)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 // синхронизация — «лучшее из возможного»: сбой не должен ломать экраны
+                Log.e(TAG, "перенос библиотеки прерван, повторится при следующем запуске", e)
             } finally {
                 _ready.value = true
             }
+        }
+    }
+
+    private const val TAG = "LibrarySync"
+
+    /** Одна запись: ошибка логируется и не останавливает остальные. */
+    private inline fun safely(what: String, block: () -> Unit) {
+        try {
+            block()
+        } catch (e: Exception) {
+            Log.w(TAG, "пропущена запись: $what", e)
         }
     }
 
@@ -91,14 +104,15 @@ object LibrarySync {
         val now = System.currentTimeMillis()
 
         // 0) строки, которые появились до миграции схемы и остались без ключа
-        for (row in dao.withoutKey()) dao.setKey(row.id, likeKeyOf(row.artist, row.title))
+        for (row in dao.withoutKey()) safely("ключ ${row.id}") { dao.setKey(row.id, likeKeyOf(row.artist, row.title)) }
 
         mirrorWrite {
             // 1) старые лайки → Room
             for (e in loadLikedTracks(app)) {
-                val key = likeKeyOf(e.artist, e.title)
-                if (firstRun || dao.preferredByKey(key) == null) {
-                    dao.likeByKey(e.artist, e.title, true, if (e.timestamp > 0L) e.timestamp else now)
+                safely("лайк ${e.artist} — ${e.title}") {
+                    if (firstRun || dao.preferredByKey(likeKeyOf(e.artist, e.title)) == null) {
+                        dao.likeByKey(e.artist, e.title, true, if (e.timestamp > 0L) e.timestamp else now)
+                    }
                 }
             }
 
@@ -110,7 +124,7 @@ object LibrarySync {
                 val raw = k.removePrefix("dis:like:")
                 val sep = raw.indexOf('|')
                 if (sep < 0) continue
-                dao.dislikeByKey(raw.substring(0, sep), raw.substring(sep + 1), true)
+                safely("дизлайк $raw") { dao.dislikeByKey(raw.substring(0, sep), raw.substring(sep + 1), true) }
             }
 
             // 3) старая история → Room (счётчик и время; уже накопленное не уменьшается)
@@ -119,14 +133,17 @@ object LibrarySync {
             for (e in legacy) byKey.getOrPut(likeKeyOf(e.artist, e.title)) { ArrayList() }.add(e)
             for ((_, list) in byKey) {
                 val first = list.first()
-                dao.mergeHistory(first.artist, first.title, list.maxOf { it.time }, list.size)
+                safely("история ${first.title}") { dao.mergeHistory(first.artist, first.title, list.maxOf { it.time }, list.size) }
             }
 
             if (firstRun) {
                 // 4) Room → старое хранилище: библиотека
                 for (row in dao.libraryNow()) {
-                    val liked = likes.getBoolean("like:${likeKeyOf(row.artist, row.title)}", false)
-                    if (!liked) SystemMediaBridge.setLikedTrack(app, row.artist, row.title, true)
+                    safely("обратный лайк ${row.title}") {
+                        // сравнение с true вместо getBoolean: значение чужого типа не уронит перенос
+                        val liked = all["like:${likeKeyOf(row.artist, row.title)}"] == true
+                        if (!liked) SystemMediaBridge.setLikedTrack(app, row.artist, row.title, true)
+                    }
                 }
                 // 5) Room → старое хранилище: история (последние 300)
                 val extra = dao.historyNow(300).map { TrackHistory.Entry(it.lastPlayedAt, it.title, it.artist, "") }

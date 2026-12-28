@@ -1,20 +1,13 @@
 package com.jarvis.app.bip
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import com.jarvis.app.JarvisApp
-import com.jarvis.app.MainActivity
-import com.jarvis.app.R
 
 /** Держит процесс Бипа живым и владеет его окном. Если система не дала запустить службу, окно поднимается напрямую. */
 class BipOverlayService : Service() {

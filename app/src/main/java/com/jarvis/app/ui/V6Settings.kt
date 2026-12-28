@@ -55,7 +55,6 @@ import com.jarvis.app.JarvisApp
 import com.jarvis.app.agent.JarvisA11yService
 import com.jarvis.app.brain.ChatTurn
 import com.jarvis.app.brain.JarvisBrain
-import com.jarvis.app.brain.LlmException
 import com.jarvis.app.brain.LlmGate
 import com.jarvis.app.brain.Mood
 import com.jarvis.app.brain.V6Provider

@@ -80,6 +80,7 @@ object JarvisAudioPlayer {
     private const val XP_AFTER_MS = 25_000L
     private const val MAX_FAILURES = 5
     private val DEAD_LINK_CODES = setOf(401, 403, 404, 410, 429)
+    private const val STALL_MS = 30_000L
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -338,6 +339,14 @@ object JarvisAudioPlayer {
     }
 
     /** Что заиграет следующим (для «Далее»). Главный поток. */
+    /** Почему звук прервали извне: звонок/голосовое, другое приложение, выдернутые наушники. */
+    enum class Interruption { NONE, TRANSIENT, LOST, NOISY }
+
+    private val _interruption = MutableStateFlow(Interruption.NONE)
+    val interruption: StateFlow<Interruption> = _interruption.asStateFlow()
+
+    fun clearInterruption() { _interruption.value = Interruption.NONE }
+
     fun upNextIndex(): Int {
         val q = _queue.value
         val e = player
@@ -402,6 +411,34 @@ object JarvisAudioPlayer {
     // ── сеть ──
 
     private var netRetries = 0
+
+    private var stallJob: Job? = null
+    /** Растёт при каждом запуске трека: поздний ответ старого playUri не перебивает новый выбор. */
+    private var playRequest = 0
+
+    /** Буферизация дольше [STALL_MS] при живой сети — ссылка зависла: берём новую с той же позиции. */
+    private fun watchStall(e: ExoPlayer) {
+        stallJob?.cancel()
+        if (e.playbackState != Player.STATE_BUFFERING) return
+        val item = e.currentMediaItem ?: return
+        stallJob = scope.launch {
+            delay(STALL_MS)
+            if (e.playbackState != Player.STATE_BUFFERING || !e.playWhenReady || !isOnline()) return@launch
+            if (e.currentMediaItem?.mediaId != item.mediaId) return@launch
+            val uri = item.localConfiguration?.uri ?: return@launch
+            if (!StreamResolver.isResolveUri(uri)) return@launch
+            val stage = recoveryStage[item.mediaId] ?: 0
+            if (stage >= 2) return@launch
+            if (stage == 0) StreamResolver.forceRefresh(uri) else StreamResolver.forceFallback(uri)
+            recoveryStage[item.mediaId] = stage + 1
+            val idx = e.currentMediaItemIndex
+            val pos = e.currentPosition.coerceAtLeast(0L)
+            e.stop()
+            e.seekTo(idx, pos)
+            e.prepare()
+            e.play()
+        }
+    }
 
     private fun isOnline(): Boolean {
         val cm = appCtx?.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
@@ -643,6 +680,7 @@ object JarvisAudioPlayer {
     fun playUri(ctx: Context, uri: Uri, title: String = "", artist: String = "") {
         val app = ctx.applicationContext
         scope.launch {
+            val request = ++playRequest
             var name = title
             var by = artist
             var duration = 0L
@@ -652,6 +690,7 @@ object JarvisAudioPlayer {
                 if (by.isBlank()) by = meta.artist.orEmpty()
                 duration = meta.durationMs
             }
+            if (request != playRequest) return@launch
             if (name.isBlank()) name = uri.lastPathSegment?.substringBeforeLast('.')?.takeIf { it.isNotBlank() } ?: "Аудиопоток"
             val id = "u:" + uri.toString().hashCode().toUInt().toString(16)
             playTrack(
@@ -704,6 +743,31 @@ object JarvisAudioPlayer {
             e.play()
         }
         syncPlaying()
+    }
+
+    /** Идемпотентные пауза / продолжение (нужны комнатам прослушивания). */
+    fun pause() = withPlayer(null) { e ->
+        e.pause()
+        syncPlaying()
+    }
+
+    fun resume() = withPlayer(null) { e ->
+        val active = e.playWhenReady && e.playbackState != Player.STATE_IDLE && e.playbackState != Player.STATE_ENDED
+        if (!active) togglePlayPause()
+    }
+
+    /** Убирает трек из очереди; играющий сейчас не трогаем. */
+    fun removeFromQueue(id: String) = withPlayer(null) { e ->
+        val q = _queue.value
+        val at = q.indexOfFirst { it.id == id }
+        if (at < 0 || at == _index.value) return@withPlayer
+        val loaded = e.mediaItemCount == q.size
+        _queue.value = q.toMutableList().also { it.removeAt(at) }
+        if (at < _index.value) _index.value = _index.value - 1
+        if (loaded) {
+            e.removeMediaItem(at)
+            pushShuffle(e, regenerate = true)
+        }
     }
 
     /**
@@ -861,6 +925,7 @@ object JarvisAudioPlayer {
 
     private fun startPlayback(e: ExoPlayer, idx: Int) {
         if (idx !in _queue.value.indices) return
+        playRequest++
         ensureLoaded(e, idx)
         bindService()
         _hasStarted.value = true
@@ -1059,6 +1124,8 @@ object JarvisAudioPlayer {
             lastPlayed = t
             if (!repeated) trackCountedFor = null
             transitionSeq++
+            netRetries = 0
+            watchStall(e)
             _index.value = idx
             _positionMs.value = 0L
             _durationMs.value = t.durationMs
@@ -1092,6 +1159,7 @@ object JarvisAudioPlayer {
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             syncPlaying()
+            player?.let(::watchStall)
             if (playbackState == Player.STATE_ENDED) closeEffectSession()
             if (playbackState == Player.STATE_READY) {
                 netRetries = 0
@@ -1100,7 +1168,25 @@ object JarvisAudioPlayer {
             }
         }
 
-        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = syncPlaying()
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (playWhenReady) {
+                if (_interruption.value != Interruption.TRANSIENT) clearInterruption()
+            } else if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) {
+                _interruption.value = Interruption.LOST
+            } else if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY) {
+                _interruption.value = Interruption.NOISY
+            }
+            syncPlaying()
+        }
+
+        override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+            if (playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS) {
+                _interruption.value = Interruption.TRANSIENT
+            } else if (_interruption.value == Interruption.TRANSIENT) {
+                clearInterruption()
+            }
+            syncPlaying()
+        }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             syncPlaying()

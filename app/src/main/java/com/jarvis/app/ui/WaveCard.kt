@@ -41,7 +41,6 @@ import com.jarvis.app.ui.theme.J
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.abs
-import kotlinx.coroutines.delay
 import com.jarvis.app.ui.dotify.SystemMediaBridge
 import com.jarvis.app.player.waveLimit
 import com.jarvis.app.player.requiredTier
@@ -169,7 +168,7 @@ fun WaveCard(modifier: Modifier = Modifier) {
                 }
             }
             LazyRow(contentPadding = PaddingValues(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(WaveMood.values().toList(), key = { it.name }) { m ->
+                items(WaveMood.values().toList(), key = { it.name }, contentType = { "row" }) { m ->
                     val locked = !m.allowedFor(tier)
                     Row(
                         Modifier.clip(RoundedCornerShape(50))
@@ -266,12 +265,17 @@ private fun DotMatrix(mood: WaveMood, first: State<Color>, second: State<Color>,
         if (eco || !visible) return@LaunchedEffect
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             var last = 0L
+            var pending = 0f
             while (true) withFrameNanos { now ->
                 val dt = if (last == 0L) 0f else ((now - last) / 1_000_000_000f).coerceAtMost(0.05f)
                 last = now
                 val target = if (JarvisAudioPlayer.isPlayingNow()) (AudioEnergyBus.bass * 2.5f).coerceIn(0f, 1f) else 0f
-                energy.floatValue += (target - energy.floatValue) * (dt * 10f).coerceAtMost(1f)
-                time.floatValue += dt * (0.6f + energy.floatValue)
+                pending += dt
+                // музыка молчит — «дыхание» рисуем ~30 раз в секунду, на 120 Гц это вчетверо меньше работы
+                if (target == 0f && energy.floatValue < 0.01f && pending < 0.032f) return@withFrameNanos
+                energy.floatValue += (target - energy.floatValue) * (pending * 10f).coerceAtMost(1f)
+                time.floatValue += pending * (0.6f + energy.floatValue)
+                pending = 0f
             }
         }
     }
@@ -292,16 +296,21 @@ private fun DotMatrix(mood: WaveMood, first: State<Color>, second: State<Color>,
                     }
                 }
                 val half = size.height / 2f
+                // координаты точек зависят только от размера — считаем один раз
+                val pxs = FloatArray(cols) { (it + 0.5f) * step }
+                val pys = FloatArray(rows) { (it + 0.5f) * step }
+                val xs = FloatArray(cols) { (pxs[it] - size.width / 2f) / half }
+                val ys = FloatArray(rows) { (pys[it] - half * 0.9f) / half }
                 onDrawBehind {
                     val t = time.floatValue
                     val e = energy.floatValue
                     val breath = 1f + 0.06f * sin(t * 2f) + 0.28f * e
                     counts.fill(0)
                     for (row in 0 until rows) for (col in 0 until cols) {
-                        val px = (col + 0.5f) * step
-                        val py = (row + 0.5f) * step
-                        val x = (px - size.width / 2f) / half
-                        val y = (py - half * 0.9f) / half
+                        val px = pxs[col]
+                        val py = pys[row]
+                        val x = xs[col]
+                        val y = ys[row]
                         val inside = when (mood) {
                             WaveMood.FAMILIAR -> {
                                 val hx = x / (0.55f * breath)

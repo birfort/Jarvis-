@@ -48,7 +48,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -73,7 +72,6 @@ import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DoneAll
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -96,8 +94,6 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -156,7 +152,6 @@ import com.jarvis.app.island.LyricsTranslator
 import com.jarvis.app.island.TrackHistory
 import com.jarvis.app.player.JarvisAudioPlayer
 import com.jarvis.app.ui.LocalJarvisBuiltInPlayer
-import com.jarvis.app.v101.JarvisBuiltInPlayer
 import com.jarvis.app.lyrics.LyricsClock
 import com.jarvis.app.lyrics.LyricsOffsets
 import com.jarvis.app.lyrics.lyricsTrackKey
@@ -413,6 +408,7 @@ fun DotifyNowPlayingSheet(
                         }
                     }
                 }
+                com.jarvis.app.ui.listen.RoomEntryButton(accentColor)
                 Box {
                     IconButton(onClick = { showMenu = true }) {
                         Icon(Icons.Rounded.MoreVert, contentDescription = "Меню", tint = Color.White)
@@ -998,7 +994,8 @@ private fun LyricsPane(
     val lyricsTextAlign by prefs.textAlign.collectAsState()
     val inactiveAlpha by prefs.inactiveAlpha.collectAsState()
     val lyricsKey = lyricsTrackKey(state.artist, state.title)
-    var offsetMs by remember(lyricsKey) { mutableLongStateOf(prefs.getTrackOffsetMs(lyricsKey)) }
+    val offsetRevision by com.jarvis.app.lyrics.LyricsOffsets.revision.collectAsState()
+    var offsetMs by remember(lyricsKey, offsetRevision) { mutableLongStateOf(prefs.getTrackOffsetMs(lyricsKey)) }
     // ЕДИНЫЕ часы текста: свои на каждый трек (старый снимок позиции чужого трека не доживёт до нового)
     val provider by rememberUpdatedState(anchorProvider)
     val clock = remember(lyricsKey) { LyricsClock().also { it.submit(anchorProvider()) } }
@@ -2325,6 +2322,10 @@ private fun SoundSheet(
                         onValueChange = { update(cur().withSpeed(it)) },
                         onValueChangeFinished = { update(cur().withSpeed(cur().speed), true) },
                         valueRange = 0.5f..2.0f,
+                        colors = androidx.compose.material3.SliderDefaults.colors(
+                            thumbColor = Color.White, activeTrackColor = Color.White,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.15f)
+                        ),
                         modifier = Modifier.weight(1f)
                     )
                     Spacer(Modifier.width(10.dp))
@@ -2404,6 +2405,10 @@ private fun SoundSheet(
                         value = shownHz.coerceIn(0.05f, 1.0f),
                         onValueChange = { update(cur().copy(spin = it)) },
                         valueRange = 0.05f..1.0f,
+                        colors = androidx.compose.material3.SliderDefaults.colors(
+                            thumbColor = Color.White, activeTrackColor = Color.White,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.15f)
+                        ),
                         modifier = Modifier.weight(1f).padding(horizontal = 10.dp)
                     )
                     PText("%.2f Гц".format(shownHz), size = 15.sp, family = family)

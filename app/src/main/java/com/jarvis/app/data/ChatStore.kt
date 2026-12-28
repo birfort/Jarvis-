@@ -1,5 +1,7 @@
 package com.jarvis.app.data
 
+import kotlin.concurrent.thread
+import java.util.concurrent.Executors
 import android.content.Context
 import com.jarvis.app.model.ChatMessage
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -12,10 +14,15 @@ import java.io.File
 class ChatStore(context: Context) {
     private val file = File(context.applicationContext.filesDir, "chat.json")
     private val images = File(context.applicationContext.filesDir, "images")
-    private val flow = MutableStateFlow(load())
+    private val flow = MutableStateFlow<List<ChatMessage>>(emptyList())
+    private val io = Executors.newSingleThreadExecutor()
+    // история читается в фоне; все изменения сначала дожидаются загрузки, иначе затрут файл
+    private val loader = thread(name = "chat-load") { flow.value = load() }
     val messages: StateFlow<List<ChatMessage>> = flow
 
+    @Synchronized
     fun add(role: String, text: String, imagePath: String = "", mediaPath: String = "", mediaKind: String = ""): ChatMessage {
+        loader.join()
         val item = ChatMessage(
             id = (flow.value.maxOfOrNull { it.id } ?: 0L) + 1,
             role = role,
@@ -31,7 +38,9 @@ class ChatStore(context: Context) {
         return item
     }
 
+    @Synchronized
     fun dropAfterLastUser() {
+        loader.join()
         val list = flow.value.toMutableList()
         val idx = list.indexOfLast { it.role == "user" }
         if (idx < 0 || idx == list.lastIndex) return
@@ -42,20 +51,27 @@ class ChatStore(context: Context) {
         persist(list)
     }
 
+    @Synchronized
     fun clear() {
+        loader.join()
         flow.value.forEach { deleteImage(it.imagePath) }
         flow.value = emptyList()
         persist(emptyList())
     }
 
+    @Synchronized
     fun clearImages() {
+        loader.join()
         if (images.exists()) images.listFiles()?.forEach { it.delete() }
         val next = flow.value.map { if (it.imagePath.isBlank()) it else it.copy(imagePath = "") }
         flow.value = next
         persist(next)
     }
 
-    fun recent(limit: Int): List<ChatMessage> = flow.value.takeLast(limit)
+    fun recent(limit: Int): List<ChatMessage> {
+        loader.join()
+        return flow.value.takeLast(limit)
+    }
 
     private fun deleteImage(path: String) {
         if (path.isBlank()) return
@@ -92,6 +108,10 @@ class ChatStore(context: Context) {
     }
 
     private fun persist(items: List<ChatMessage>) {
+        io.execute { write(items) }
+    }
+
+    private fun write(items: List<ChatMessage>) {
         val arr = JSONArray()
         items.forEach {
             arr.put(
@@ -106,7 +126,9 @@ class ChatStore(context: Context) {
             )
         }
         try {
-            file.writeText(JSONObject().put("items", arr).toString())
+            val tmp = File(file.path + ".tmp")
+            tmp.writeText(JSONObject().put("items", arr).toString())
+            if (!tmp.renameTo(file)) file.writeText(tmp.readText())
         } catch (_: Exception) {
         }
     }

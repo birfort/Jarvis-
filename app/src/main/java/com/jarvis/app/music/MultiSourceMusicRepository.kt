@@ -6,7 +6,6 @@ import com.jarvis.app.island.Entitlements
 import com.jarvis.app.player.StreamResolver
 import com.jarvis.app.ui.dotify.TrackArtworkCache
 import com.jarvis.app.v101.JarvisTrack
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob

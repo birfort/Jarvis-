@@ -158,6 +158,10 @@ object AudioCache {
             .setUpstreamDataSourceFactory(resolving)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
+    /** Источник для предзагрузки начала трека в общий LRU-кэш. */
+    fun prefetchDataSource(context: Context): CacheDataSource =
+        lruCachedFactory(context.applicationContext, resolvingFactory()).createDataSource()
+
     /** Готовая фабрика источников данных для DefaultMediaSourceFactory. */
     fun dataSourceFactory(context: Context): DataSource.Factory {
         val app = context.applicationContext

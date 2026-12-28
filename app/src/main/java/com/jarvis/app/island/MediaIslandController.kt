@@ -293,7 +293,14 @@ object MediaIslandController {
     // ---- позиция текста: для обычных текстов часы идут только пока есть вокал ----
 
     /** Позиция для расчёта активной строки: реальная для LRC, «вокальные часы» для текстов без таймкодов. */
+    private var offsetRevision = 0
+
     fun lyricPosition(): Long {
+        val revision = LyricsOffsets.revision.value
+        if (revision != offsetRevision && lyricsKey.isNotBlank()) {
+            offsetRevision = revision
+            lyricsOffsetMs = loadOffset()
+        }
         val real = positionMs()
         val ly = lyrics
         if (ly == null || !ly.virtual) return real + lyricsOffsetMs

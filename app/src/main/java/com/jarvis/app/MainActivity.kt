@@ -49,6 +49,8 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra(EXTRA_ENABLE_BG, false) == true) {
             listenRequests.value = listenRequests.value + 1000
         }
+        // только первый запуск: при пересоздании ссылка не обрабатывается повторно
+        if (savedInstanceState == null) consumeShared(intent) else intent?.removeExtra(EXTRA_SHARED)
         setContent {
             val vm: JarvisViewModel = viewModel()
             val request by listenRequests.collectAsState()
@@ -63,6 +65,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        consumeShared(intent)
         if (intent.getBooleanExtra(EXTRA_LISTEN, false)) {
             listenRequests.value = listenRequests.value + 1
         }
@@ -71,9 +74,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun consumeShared(intent: Intent?) {
+        val text = intent?.getStringExtra(EXTRA_SHARED) ?: return
+        intent.removeExtra(EXTRA_SHARED)
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) {
+            com.jarvis.app.share.SharedInput.accept(text)
+        }
+    }
+
     override fun onStart() {
         super.onStart()
         AppForeground.isForeground = true
+        com.jarvis.app.listen.room.ListeningRoomManager.onForeground()
         // после обновления APK система не всегда сама переподключает слушатель уведомлений
         com.jarvis.app.island.BirfortMediaListenerService.ensureBound(this)
         if ((application as? JarvisApp)?.secure?.onboardingDone() == true) {
@@ -92,6 +104,7 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        const val EXTRA_SHARED = "shared_text"
         const val EXTRA_LISTEN = "start_listen"
         const val EXTRA_ENABLE_BG = "enable_bg"
     }

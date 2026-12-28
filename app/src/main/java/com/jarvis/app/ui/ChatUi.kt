@@ -1,5 +1,12 @@
 package com.jarvis.app.ui
 
+import kotlinx.coroutines.flow.distinctUntilChanged
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.TextRange
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.MutableState
+import androidx.compose.foundation.gestures.scrollBy
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
@@ -30,7 +37,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -87,6 +93,22 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
+private const val CHAT_PAGE = 15
+
+/**
+ * Локальное TextFieldValue для поля, текст которого живёт в StateFlow: курсор и композиция IME
+ * не сбрасываются из-за запоздавшего состояния. Внешние изменения (отправка, голос) подхватываются.
+ */
+@Composable
+internal fun rememberSyncedField(external: String, latest: () -> String): MutableState<TextFieldValue> {
+    val field = remember { mutableStateOf(TextFieldValue(external, TextRange(external.length))) }
+    LaunchedEffect(external) {
+        val now = latest()
+        if (now != field.value.text) field.value = TextFieldValue(now, TextRange(now.length))
+    }
+    return field
+}
+
 @Composable
 fun ChatBody(state: UiState, vm: JarvisViewModel, modifier: Modifier) {
     val j = J()
@@ -100,10 +122,52 @@ fun ChatBody(state: UiState, vm: JarvisViewModel, modifier: Modifier) {
     var drawMode by remember { mutableStateOf(false) }
     val lastAssistant = state.chat.lastOrNull { it.role == "assistant" }?.id
 
-    LaunchedEffect(state.chat.size, state.busy) {
-        val n = state.chat.size + if (state.busy) 1 else 0
-        if (n > 0) list.animateScrollToItem(n - 1)
+    // окно сообщений: открываем с последними CHAT_PAGE, старые добавляются при скролле вверх
+    var firstId by remember { mutableStateOf<Long?>(null) }
+    val visible = remember(state.chat, firstId) {
+        val from = state.chat.indexOfFirst { it.id == firstId }
+        if (from >= 0) state.chat.subList(from, state.chat.size) else state.chat.takeLast(CHAT_PAGE)
     }
+    LaunchedEffect(state.chat) {
+        if (state.chat.isEmpty()) firstId = null
+        else if (state.chat.none { it.id == firstId }) firstId = state.chat.takeLast(CHAT_PAGE).first().id
+    }
+
+    var positioned by remember { mutableStateOf(false) }
+    val lastId = state.chat.lastOrNull()?.id
+    LaunchedEffect(lastId, state.busy) {
+        val n = visible.size + if (state.busy) 1 else 0
+        if (n == 0) return@LaunchedEffect
+        if (positioned) list.animateScrollToItem(n - 1)
+        else {
+            list.scrollToItem(n - 1, Int.MAX_VALUE / 2)
+            positioned = true
+        }
+    }
+
+    val allMessages by rememberUpdatedState(state.chat)
+    LaunchedEffect(list) {
+        snapshotFlow {
+            val info = list.layoutInfo
+            val top = info.visibleItemsInfo.firstOrNull()?.index ?: Int.MAX_VALUE
+            if (positioned && top <= 2) info.totalItemsCount else -1
+        }.distinctUntilChanged().collect { total ->
+            if (total < 0) return@collect
+            val i = allMessages.indexOfFirst { it.id == firstId }
+            if (i > 0) firstId = allMessages[(i - CHAT_PAGE).coerceAtLeast(0)].id
+        }
+    }
+
+    // клавиатура уменьшает список — сдвигаем контент, чтобы низ оставался на месте
+    LaunchedEffect(list) {
+        var previous = 0
+        snapshotFlow { list.layoutInfo.viewportSize.height }.collect { height ->
+            if (height in 1 until previous) list.scrollBy((previous - height).toFloat())
+            previous = height
+        }
+    }
+
+    var field by rememberSyncedField(state.input) { vm.state.value.input }
 
     rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         Thread {
@@ -170,11 +234,11 @@ fun ChatBody(state: UiState, vm: JarvisViewModel, modifier: Modifier) {
             modifier = Modifier.weight(1f).padding(vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            items(state.chat, key = { it.id }) { msg ->
+            items(visible, key = { it.id }, contentType = { it.role }) { msg ->
                 Bubble(msg, msg.id == lastAssistant, vm, accent)
             }
             if (state.busy) {
-                item {
+                item(key = "typing", contentType = "typing") {
                     Box(
                         Modifier
                             .clip(RoundedCornerShape(50))
@@ -220,8 +284,11 @@ fun ChatBody(state: UiState, vm: JarvisViewModel, modifier: Modifier) {
                 )
             }
             OutlinedTextField(
-                value = state.input,
-                onValueChange = vm::setInput,
+                value = field,
+                onValueChange = {
+                    field = it
+                    vm.setInput(it.text)
+                },
                 modifier = Modifier.weight(1f),
                 placeholder = {
                     Text(
@@ -257,7 +324,7 @@ fun ChatBody(state: UiState, vm: JarvisViewModel, modifier: Modifier) {
                         .clip(CircleShape)
                         .background(accent)
                         .clickable {
-                            val text0 = state.input.trim()
+                            val text0 = vm.state.value.input.trim()
                             val text = if (text0.isEmpty() && AttachHub.items.isNotEmpty()) "Опиши, что на этих фото" else text0
                             if (text.isNotEmpty()) {
                                 val payload = if (drawMode && !text.startsWith("нарисуй", true)) "нарисуй $text" else text
@@ -430,7 +497,14 @@ private fun ChatImage(path: String) {
     val bmp by produceState<Bitmap?>(null, path) {
         value = withContext(Dispatchers.IO) {
             val f = File(path)
-            if (!f.exists()) null else BitmapFactory.decodeFile(f.absolutePath)
+            if (!f.exists()) null else {
+                // уменьшаем при декодировании: полноразмерные картинки роняют кадры
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(f.absolutePath, bounds)
+                var sample = 1
+                while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 1080) sample *= 2
+                BitmapFactory.decodeFile(f.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+            }
         }
     }
     val image = bmp

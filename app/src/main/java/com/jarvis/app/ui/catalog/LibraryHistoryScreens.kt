@@ -1,5 +1,16 @@
 package com.jarvis.app.ui.catalog
 
+import android.content.Intent
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import com.jarvis.app.music.MusicDb
+import com.jarvis.app.music.imports.TextExport
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -54,10 +65,23 @@ fun LibraryScreen(
     val tracks by vm.tracks.collectAsStateWithLifecycle()
     val bottomPad = rememberListBottomPadding(overlayBottomBars)
     val list = tracks
+    var playlists by remember { mutableStateOf<PlaylistStart?>(null) }
 
     Column(modifier.fillMaxSize()) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             CText("Библиотека", size = 28.sp, weight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FilterPill("Плейлисты", false) { playlists = PlaylistStart.LIST }
+                FilterPill("Импорт плейлиста", false) { playlists = PlaylistStart.IMPORT }
+            }
+            val app = androidx.compose.ui.platform.LocalContext.current.applicationContext
+            // всегда вся библиотека, а не результат поиска
+            ExportActions("Мои лайки") {
+                withContext(Dispatchers.IO) {
+                    MusicDb.get(app).music().libraryNow().sortedByDescending { it.addedAt }
+                        .map { it.toMusicTrack() }.map { it.artist to it.title }
+                }
+            }
             GlassSearchField(vm.filter, "Поиск в библиотеке", { vm.filter = it }, { vm.filter = "" }, {}, Modifier.fillMaxWidth())
             if (list != null && list.isNotEmpty()) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -76,6 +100,8 @@ fun LibraryScreen(
             emptySubtitle = if (vm.filter.isBlank()) "Добавляй треки через ⋮ в поиске: они появятся здесь сразу." else "Попробуй другое название или артиста."
         )
     }
+
+    playlists?.let { PlaylistsDialog(it) { playlists = null } }
 }
 
 // ───────────────────────── История ─────────────────────────
@@ -194,4 +220,41 @@ private fun trackCountText(n: Int): String {
         else -> "треков"
     }
     return "$n $word"
+}
+
+/** «Поделиться списком» и «Сохранить .txt» (SAF). Треки читаются только по нажатию. */
+@Composable
+internal fun ExportActions(name: String, tracks: suspend () -> List<Pair<String, String>>) {
+    val app = LocalContext.current.applicationContext
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    fun toast(text: String) = Toast.makeText(app, text, Toast.LENGTH_SHORT).show()
+
+    val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri != null) scope.launch {
+            val ok = runCatching {
+                val body = TextExport.text(tracks())
+                check(body.isNotEmpty())
+                withContext(Dispatchers.IO) {
+                    app.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                }
+            }.isSuccess
+            toast(if (ok) "Список сохранён" else "Не удалось сохранить")
+        }
+    }
+
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        FilterPill("Поделиться списком", false) {
+            scope.launch {
+                val body = runCatching { TextExport.text(tracks()) }.getOrDefault("")
+                if (body.isEmpty()) return@launch toast("Список пуст")
+                val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, body)
+                runCatching { ctx.startActivity(Intent.createChooser(send, name)) }.onFailure { toast("Не удалось поделиться") }
+            }
+        }
+        FilterPill("Сохранить .txt", false) {
+            val file = name.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().take(60).ifEmpty { "playlist" }
+            saver.launch("$file.txt")
+        }
+    }
 }

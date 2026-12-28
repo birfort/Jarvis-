@@ -2,7 +2,6 @@ package com.jarvis.app.bip
 
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Bitmap
-import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -11,7 +10,6 @@ import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import com.jarvis.app.JarvisApp
 import com.jarvis.app.agent.JarvisA11yService
-import com.jarvis.app.agent.SeenNode
 import com.jarvis.app.agent.Safety
 import com.jarvis.app.agent.ScreenShot
 import com.jarvis.app.brain.ChatTurn

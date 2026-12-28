@@ -147,6 +147,26 @@
             </intent-filter>
         </service>
 
+        <!-- «Поделиться» из других приложений и birfort://room/CODE -->
+        <activity
+            android:name=".share.ShareReceiverActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="birfort" android:host="room" />
+            </intent-filter>
+        </activity>
+
         <activity
             android:name=".island.ClipProbeActivity"
             android:exported="false"

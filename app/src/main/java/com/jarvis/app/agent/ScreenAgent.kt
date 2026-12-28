@@ -1,6 +1,5 @@
 package com.jarvis.app.agent
 
-import android.util.Base64
 import com.jarvis.app.JarvisApp
 import com.jarvis.app.brain.LlmClient
 import com.jarvis.app.brain.LlmException

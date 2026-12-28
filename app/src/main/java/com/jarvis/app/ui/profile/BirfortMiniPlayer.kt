@@ -28,7 +28,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -253,6 +252,7 @@ private fun MiniBody(
                         Text(state.artist, color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
+                com.jarvis.app.ui.listen.RoomBadge(accent)
                 CassetteHold(accent)
                 IconButton(onClick = { flipLiked(); onToggleLike() }, modifier = Modifier.size(42.dp)) {
                     Icon(

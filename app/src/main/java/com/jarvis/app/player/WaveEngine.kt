@@ -6,7 +6,6 @@ import android.os.SystemClock
 import com.jarvis.app.cloud.Tier
 import com.jarvis.app.music.MultiSourceMusicRepository
 import com.jarvis.app.music.MusicDb
-import com.jarvis.app.music.likeKeyOf
 import com.jarvis.app.v101.JarvisTrack
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -51,7 +50,7 @@ const val WAVE_APEX_PREFILL = 50
  */
 object WaveEngine {
     private const val PREFS = "wave_engine"
-    private const val RECENT_MAX = 80
+    private const val RECENT_MAX = 200
     private const val ARTIST_GAP = 4 // любой артист: не чаще 1 раза на 5 треков
     private const val SEED_GAP = 7 // артист сида: не чаще 1 раза на 8 треков
     private const val SKIP_MS = 15_000L
@@ -98,13 +97,24 @@ object WaveEngine {
     // явный мусор — в любом месте названия
     private val junk = Regex(
         "(?<![\\p{L}\\p{N}])(karaoke|караоке|instrumental|минус|минусовка|8d|16d|slowed|sped[ -]?up|speed[ -]?up|" +
-            "nightcore|bass[ -]?boost(ed)?|reaction|реакция|podcast|подкаст|(1|one) hour|1 час|mix 1 hour)(?![\\p{L}\\p{N}])"
+            "nightcore|bass[ -]?boost(ed)?|reaction|реакция|podcast|подкаст|(1|one) hour|1 час|mix 1 hour|" +
+            "teaser|тизер|snippet|сниппет|отрывок|compilation|сборник|full album|весь альбом|tutorial|разбор)(?![\\p{L}\\p{N}])|#(shorts|tiktok)"
     )
     // cover / live — только как пометка: в скобках или после тире, чтобы не выкинуть «Live Your Life»
     private val junkTag = Regex(
         "[(\\[][^)\\]]*(?<![\\p{L}\\p{N}])(cover|кавер|live)(?![\\p{L}\\p{N}])[^)\\]]*[)\\]]|" +
             "[-|–—]\\s*(cover|кавер|live)(?![\\p{L}\\p{N}])|(?<![\\p{L}\\p{N}])(cover by|live (at|in|from))(?![\\p{L}\\p{N}])"
     )
+
+    // хвост «- DJ X Remix» / «- Radio Edit»: для ключа это тот же трек
+    private val versionTail = Regex("\\s+[-–—|]\\s+[^-–—|]*(?<![\\p{L}\\p{N}])(remix|ремикс|rework|mashup|bootleg|edit|version)(?![\\p{L}\\p{N}])[^-–—|]*$")
+    private val remixMark = Regex("(?<![\\p{L}\\p{N}])(remix|ремикс|rework|mashup|bootleg)(?![\\p{L}\\p{N}])")
+
+    private fun isRemix(t: JarvisTrack) = remixMark.containsMatchIn(t.title.lowercase())
+
+    /** Длинное название (3+ слова) ловит перезаливы одной песни с другим «артистом»; короткие не трогаем. */
+    private fun longTitle(key: String): String? =
+        key.substringAfter('|').takeIf { it.length >= 14 && it.count { c -> c == ' ' } >= 2 }
 
     private fun clean(s: String) = s.replace(notWord, " ").trim()
 
@@ -120,7 +130,7 @@ object WaveEngine {
         // YouTube / SoundCloud часто пишут «Артист - Название»
         val parts = t.split(" - ", " – ", " — ", limit = 2)
         if (parts.size == 2 && clean(parts[0]) == artistOf(artist)) t = parts[1]
-        return clean(t.replace(featTail, " ").replace(noise, " ")).ifEmpty { clean(title.lowercase()) }
+        return clean(t.replace(versionTail, " ").replace(featTail, " ").replace(noise, " ")).ifEmpty { clean(title.lowercase()) }
     }
 
     fun keyOf(artist: String, title: String): String = "${artistOf(artist)}|${titleOf(artist, title)}"
@@ -227,13 +237,16 @@ object WaveEngine {
                 history.forEach { taken.add(keyOf(it.artist, it.title)) }
             }
 
+            val takenTitles = taken.mapNotNullTo(HashSet()) { longTitle(it) }
+
             val seedArtist = seed?.let { artistOf(it.artist) }.orEmpty()
             val seedTitle = seed?.let { titleOf(it.artist, it.title) }.orEmpty()
 
             fun usable(t: JarvisTrack): Boolean {
                 if (t.title.isBlank() || isJunk(t)) return false
                 val key = keyOf(t)
-                return key !in taken && key !in dislikedKeys && !isBanned(t)
+                return key !in taken && longTitle(key)?.let { it in takenTitles } != true &&
+                    key !in dislikedKeys && !isBanned(t)
             }
 
             // артисты (включая фиты) по порядку очереди — для лимитов повторов
@@ -276,6 +289,7 @@ object WaveEngine {
                     pool.remove(chosen)
                     out.add(chosen.track)
                     taken.add(keyOf(chosen.track))
+                    longTitle(keyOf(chosen.track))?.let { takenTitles.add(it) }
                     timeline.add(artistsOf(chosen.track.artist))
                     added++
                 }
@@ -298,7 +312,7 @@ object WaveEngine {
             if (out.size < count) {
                 val suffixes = when (wanted) {
                     WaveMood.CHILL -> listOf("chill", "acoustic", "lofi")
-                    WaveMood.DRIVE -> listOf("remix", "energy", "phonk")
+                    WaveMood.DRIVE -> listOf("drive", "energy", "phonk")
                     WaveMood.DARK -> listOf("dark", "night", "мрачное")
                     else -> listOf("", "similar")
                 }
@@ -338,7 +352,12 @@ object WaveEngine {
                     // нужен не только объём, но и разные артисты
                     if (unique.size >= enough && unique.distinctBy { artistOf(it.track.artist) }.size >= count + ARTIST_GAP) break
                 }
-                pick(pool.distinctBy { keyOf(it.track) }.toMutableList(), count)
+                // оригинал важнее ремикса: при одном ключе остаётся он; ремикс с чужим «артистом» тоже уходит
+                val originalTitles = pool.filter { !isRemix(it.track) }
+                    .mapTo(HashSet()) { keyOf(it.track).substringAfter('|') }
+                val preferred = pool.sortedBy { isRemix(it.track) }.distinctBy { keyOf(it.track) }
+                    .filter { !isRemix(it.track) || keyOf(it.track).substringAfter('|') !in originalTitles }
+                pick(preferred.toMutableList(), count)
             }
             out
         }
