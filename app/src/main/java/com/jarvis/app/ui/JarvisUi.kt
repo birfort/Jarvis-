@@ -1,4 +1,5 @@
 package com.jarvis.app.ui
+import com.jarvis.app.ui.listen.ListeningRoomHost
 import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.isImeVisible
@@ -456,7 +457,7 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
             UpdateHost()
 
             // парные комнаты: шторка и уведомление хоста (док-бар не меняется)
-            com.jarvis.app.ui.listen.ListeningRoomHost(
+            ListeningRoomHost(
                 accent = accent,
                 onBrowse = { section ->
                     showNowPlaying = false
