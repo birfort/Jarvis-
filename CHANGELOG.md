@@ -1,5 +1,10 @@
 # Changelog
 
+## 11.5.0
+- `versionName = "11.5.0"`, `versionCode = 1150`; синхронизированы `GithubUpdater.APP_VERSION`, `JarvisAppMeta.VERSION_NAME`, экран «Что нового».
+- Комнаты прослушивания: бренд «Birfort» в `RoomLink.invite`, безопасный `onDispose` в `ListeningRoomSheet`, обновлён `supabase/listening_rooms.sql`.
+- Импорт плейлистов (`TextImport.kt`): удаление `\u200B`/`\uFEFF` в начале строки.
+
 ## 10.6.0
 - `versionName = "10.6.0"`, `versionCode = 1060`; синхронизированы `GithubUpdater.APP_VERSION`, `JarvisAppMeta.VERSION_NAME`, окно «Что нового».
 - Этап 1: Media3 (см. исходные файлы плеера). Этап 2: ProfileScreen и EditProfileScreen (`CHANGES_stage2.md`). Этап 3: текст песен без relayout, неоновое свечение, ноты на паузах, новые настройки (`CHANGES_stage3.md`).

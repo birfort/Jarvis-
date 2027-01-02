@@ -70,8 +70,8 @@ import kotlin.math.roundToInt
 // ============================================================================
 
 object JarvisAppMeta {
-    const val VERSION_NAME = "11.4.0"
-    const val VERSION_CODE = 1140
+    const val VERSION_NAME = "11.5.0"
+    const val VERSION_CODE = 1150
     const val GITHUB_REPO = "birfort/Jarvis-"
 }
 
@@ -1896,9 +1896,9 @@ fun ProfileAndSettingsScreen(
                 }
                 Text(
                     text = "Что нового в ${JarvisAppMeta.VERSION_NAME}:\n" +
-                           "• Live: в очереди работают ElevenLabs и Gemini, на экране виден движок голоса\n" +
-                           "• Ответы длиннее и по ситуации, переключатель «Без фильтра»\n" +
-                           "• Быстрее системный голос, устойчивее цикл прослушивания",
+                           "• Совместные комнаты прослушивания и приглашения Birfort\n" +
+                           "• Импорт и экспорт плейлистов (исправлен импорт строк с нулевым пробелом)\n" +
+                           "• Безопасная передача уведомлений комнаты в Dynamic Island при закрытии экрана",
                     color = Color.White.copy(alpha = 0.78f),
                     fontSize = 13.sp,
                     lineHeight = 19.sp
