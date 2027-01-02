@@ -816,7 +816,7 @@ fun OrbitSocialScreen(
         } else {
             item {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(items = rooms, key = { it.roomId }) { room ->
+                    items(items = rooms, key = { it.roomId }, contentType = { "row" }) { room ->
                         RoomCard(
                             room = room,
                             accent = accentColor,
@@ -900,7 +900,7 @@ fun OrbitSocialScreen(
         if (friends.isEmpty()) {
             item { EmptyHint("Орбита пуста. Найди друга по #ID и добавь его.") }
         } else {
-            items(items = friends, key = { it.userId }) { friend ->
+            items(items = friends, key = { it.userId }, contentType = { "row" }) { friend ->
                 FriendCard(
                     friend = friend,
                     mySkin = myEquippedSkin,
@@ -1671,7 +1671,7 @@ fun TasteScreen(
                     modifier = Modifier.padding(top = 6.dp, start = 2.dp)
                 )
             }
-            items(items = shades, key = { it.key }) { sh ->
+            items(items = shades, key = { it.key }, contentType = { "row" }) { sh ->
                 val idx = shades.indexOf(sh)
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment = Alignment.Top) {

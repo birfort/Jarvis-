@@ -4,7 +4,6 @@ import androidx.compose.ui.graphics.luminance
 import com.jarvis.app.ui.theme.LocalJColors
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.util.LruCache
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -47,11 +46,6 @@ import com.jarvis.app.ui.LocalThemeController
 import com.jarvis.app.ui.dotify.TrackArtworkCache
 import com.jarvis.app.ui.dotify.rememberFontFamily
 import com.jarvis.app.ui.theme.J
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runInterruptible
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
-import okhttp3.Request
 
 // ───────────────────────── шрифт и текст ─────────────────────────
 

@@ -1,10 +1,8 @@
 package com.jarvis.app.island
 
 import android.Manifest
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.MediaRecorder
-import android.net.Uri
 import android.os.Build
 import com.jarvis.app.JarvisApp
 import com.jarvis.app.listen.ListenHub
@@ -14,7 +12,6 @@ import java.io.DataOutputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
-import java.net.URLEncoder
 
 /** «Что играет?»: короткая запись с микрофона и распознавание через AudD, запасной вариант — данные плеера. */
 object TrackId {

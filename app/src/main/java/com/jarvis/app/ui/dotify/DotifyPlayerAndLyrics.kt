@@ -1,5 +1,7 @@
 package com.jarvis.app.ui.dotify
 
+import androidx.compose.material.icons.rounded.Done
+import androidx.compose.material.icons.rounded.Download
 import com.jarvis.app.island.IslandAi
 import com.jarvis.app.JarvisApp
 import kotlinx.coroutines.launch
@@ -48,7 +50,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -73,7 +74,6 @@ import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DoneAll
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -96,8 +96,6 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -156,7 +154,6 @@ import com.jarvis.app.island.LyricsTranslator
 import com.jarvis.app.island.TrackHistory
 import com.jarvis.app.player.JarvisAudioPlayer
 import com.jarvis.app.ui.LocalJarvisBuiltInPlayer
-import com.jarvis.app.v101.JarvisBuiltInPlayer
 import com.jarvis.app.lyrics.LyricsClock
 import com.jarvis.app.lyrics.LyricsOffsets
 import com.jarvis.app.lyrics.lyricsTrackKey
@@ -228,6 +225,9 @@ interface NowPlayingControls : MiniTransport {
     fun toggleFlag(kind: String): Boolean
     fun openSource(): Boolean
     fun sourceIcon(): android.graphics.Bitmap?
+    /** Кнопка офлайна есть только у встроенного плеера. */
+    val supportsOfflineCache: Boolean get() = false
+    fun offlineTrack(): com.jarvis.app.v101.JarvisTrack? = null
 }
 
 class SystemControls(private val bridge: SystemMediaBridge) : NowPlayingControls {
@@ -309,7 +309,10 @@ fun DotifyNowPlayingSheet(
     val (shownRepeat, flipRepeat) = rememberOptimistic(state.repeatOn, Unit)
     val (shownShuffle, flipShuffle) = rememberOptimistic(state.shuffleOn, Unit)
     var disliked by remember(trackKey) { mutableStateOf(ctl.flag("dis")) }
-    var listened by remember(trackKey) { mutableStateOf(ctl.flag("done")) }
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    fun tick() = haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+    val builtInBuffering by com.jarvis.app.player.JarvisAudioPlayer.isBuffering.collectAsState()
+    val buffering = ctl.supportsOfflineCache && builtInBuffering
     val srcIcon = remember(state.packageName) { ctl.sourceIcon() }
 
     LaunchedEffect(state.title, state.artist, state.isPlaying, state.durationMs, page) {
@@ -406,13 +409,14 @@ fun DotifyNowPlayingSheet(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(Icons.Rounded.QueueMusic, null, tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(20.dp))
-                            PText(state.queueTitle.ifBlank { "Плейлист" }, size = 17.sp, weight = FontWeight.Bold, family = family, maxLines = 1, modifier = Modifier.widthIn(max = 130.dp))
+                            PText(state.queueTitle.ifBlank { "Плеер" }, size = 17.sp, weight = FontWeight.Bold, family = family, maxLines = 1, modifier = Modifier.widthIn(max = 130.dp))
                             Box(Modifier.size(26.dp).clip(CircleShape).background(accentColor), contentAlignment = Alignment.Center) {
                                 PText(maxOf(1, state.queueItems.size, state.queue.size).toString(), size = 13.sp, color = Color.Black, weight = FontWeight.Bold, family = family)
                             }
                         }
                     }
                 }
+                com.jarvis.app.ui.listen.RoomEntryButton(accentColor)
                 Box {
                     IconButton(onClick = { showMenu = true }) {
                         Icon(Icons.Rounded.MoreVert, contentDescription = "Меню", tint = Color.White)
@@ -503,6 +507,9 @@ fun DotifyNowPlayingSheet(
                 Modifier.fillMaxWidth(),
                 contentAlignment = androidx.compose.ui.BiasAlignment(dragFrac * 2f - 1f, 0f)
             ) { TimeText(fmtTime((dragFrac * state.durationMs).toLong()), accentColor) }
+            if (buffering) androidx.compose.material3.LinearProgressIndicator(
+                Modifier.fillMaxWidth().height(2.dp), color = accentColor.copy(alpha = 0.7f), trackColor = Color.Transparent
+            )
             JarvisSeekBar(
                 style = effSeek, fraction = frac, accent = if (page == 1) lyricsSeekColor else accentColor, playing = state.isPlaying, thumb = thumbImg,
                 interactive = state.durationMs > 0L,
@@ -568,11 +575,16 @@ fun DotifyNowPlayingSheet(
                 IconButton(onClick = { flipRepeat(); ctl.setRepeat(!shownRepeat) }, modifier = Modifier.size(42.dp)) {
                     Icon(Icons.Rounded.Repeat, "Повтор", tint = if (shownRepeat) accentColor else Color.White.copy(alpha = 0.55f), modifier = Modifier.size(24.dp))
                 }
-                IconButton(onClick = { ctl.previous() }, modifier = Modifier.size(46.dp)) {
+                IconButton(onClick = { tick(); ctl.previous() }, modifier = Modifier.size(46.dp)) {
                     Icon(Icons.Rounded.SkipPrevious, "Назад", tint = Color.White, modifier = Modifier.size(34.dp))
                 }
-                PlayButton(shownPlaying, playShape, accentColor) { flipPlaying(); ctl.togglePlayPause() }
-                IconButton(onClick = { ctl.next() }, modifier = Modifier.size(46.dp)) {
+                Box(contentAlignment = Alignment.Center) {
+                    PlayButton(shownPlaying, playShape, accentColor) { tick(); flipPlaying(); ctl.togglePlayPause() }
+                    if (buffering) androidx.compose.material3.CircularProgressIndicator(
+                        Modifier.size(54.dp), color = Color.White.copy(alpha = 0.8f), strokeWidth = 2.dp
+                    )
+                }
+                IconButton(onClick = { tick(); ctl.next() }, modifier = Modifier.size(46.dp)) {
                     Icon(Icons.Rounded.SkipNext, "Вперёд", tint = Color.White, modifier = Modifier.size(34.dp))
                 }
                 IconButton(onClick = { flipShuffle(); ctl.setShuffle(!shownShuffle) }, modifier = Modifier.size(42.dp)) {
@@ -596,9 +608,7 @@ fun DotifyNowPlayingSheet(
                     IconButton(onClick = { disliked = ctl.toggleFlag("dis") }, modifier = Modifier.size(42.dp)) {
                         Icon(Icons.Rounded.HeartBroken, "Не нравится", tint = if (disliked) Color(0xFFFF5C7A) else Color.White.copy(alpha = 0.75f), modifier = Modifier.size(22.dp))
                     }
-                    IconButton(onClick = { listened = ctl.toggleFlag("done") }, modifier = Modifier.size(42.dp)) {
-                        Icon(Icons.Rounded.DoneAll, "Прослушано", tint = if (listened) accentColor else Color.White.copy(alpha = 0.75f), modifier = Modifier.size(22.dp))
-                    }
+                    if (ctl.supportsOfflineCache) ctl.offlineTrack()?.let { OfflineButton(it) }
                 }
                     Box(
                         Modifier.size(44.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.10f)).border(1.dp, edge, CircleShape)
@@ -669,10 +679,14 @@ private fun TrackTitle(state: DotifyMediaState, pos: Int, family: FontFamily?) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = if (start) Arrangement.Start else Arrangement.Center
             ) {
-                Box(Modifier.size(22.dp).clip(RoundedCornerShape(5.dp)).background(Color.White.copy(alpha = 0.28f)), contentAlignment = Alignment.Center) {
-                    PText("E", size = 13.sp, color = Color.White, weight = FontWeight.Bold, family = family)
+                // раньше «E» рисовалась всегда; теперь только у explicit-трека
+                val playing by com.jarvis.app.player.JarvisAudioPlayer.currentTrack.collectAsState()
+                val note by com.jarvis.app.player.JarvisAudioPlayer.sourceNote.collectAsState()
+                val same = playing.title == state.title && playing.artist == state.artist
+                if (same && playing.isExplicit) {
+                    com.jarvis.app.ui.catalog.ExplicitBadge()
+                    Spacer(Modifier.width(8.dp))
                 }
-                Spacer(Modifier.width(8.dp))
                 Box(Modifier.size(28.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
                     val a = state.art
                     if (a != null) Image(a.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
@@ -681,8 +695,12 @@ private fun TrackTitle(state: DotifyMediaState, pos: Int, family: FontFamily?) {
                 Spacer(Modifier.width(8.dp))
                 PText(
                     state.artist, size = 18.sp, color = Color.White.copy(alpha = 0.65f), family = family, maxLines = 1,
-                    modifier = Modifier.clickable { com.jarvis.app.ui.catalog.ArtistNav.open(state.artist) }
+                    modifier = Modifier.weight(1f, fill = false).clickable { com.jarvis.app.ui.catalog.ArtistNav.open(state.artist) }
                 )
+                if (same && note in listOf("YouTube", "SoundCloud", "Audius")) {
+                    Spacer(Modifier.width(8.dp))
+                    PText(if (note == "YouTube") "YT" else note, size = 11.sp, color = Color.White.copy(alpha = 0.5f), family = family, maxLines = 1)
+                }
             }
         }
     }
@@ -761,6 +779,55 @@ private fun CoverArea(
                 if (art != null) Image(art.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 else Icon(Icons.Rounded.MusicNote, null, tint = accent, modifier = Modifier.size(64.dp))
             }
+        }
+    }
+}
+
+/** Один переключатель тарифной проверки офлайна. */
+private const val OFFLINE_GATE = true
+
+@Composable
+private fun OfflineButton(t: com.jarvis.app.v101.JarvisTrack) {
+    val ctx = LocalContext.current
+    val uri = t.streamUri ?: return
+    if (!com.jarvis.app.player.StreamResolver.isResolveUri(uri)) return
+    val music = remember(t.id, t.title, t.artist) {
+        val source = com.jarvis.app.music.MusicSource.values().firstOrNull { it.name == t.id.substringBefore(':') }
+        com.jarvis.app.music.MusicTrack(
+            source ?: com.jarvis.app.music.MusicSource.LOCAL,
+            if (source != null) t.id.substringAfter(':') else t.id,
+            t.title, t.artist, coverUrl = t.artworkUrl, durationMs = t.durationMs, isExplicit = t.isExplicit
+        )
+    }
+    val flow = remember(music.id) { com.jarvis.app.player.OfflineDownloads.badgeStateFlow(ctx.applicationContext, music) }
+    // key: при смене трека не показываем значок предыдущего
+    val state = androidx.compose.runtime.key(music.id) {
+        val s by flow.collectAsState(initial = com.jarvis.app.player.CacheBadgeState.None)
+        s
+    }
+    IconButton(
+        onClick = {
+            val app = ctx.applicationContext
+            when (state) {
+                is com.jarvis.app.player.CacheBadgeState.Downloading -> com.jarvis.app.player.OfflineDownloads.cancel(music)
+                com.jarvis.app.player.CacheBadgeState.OfflineDone -> com.jarvis.app.player.OfflineDownloads.remove(app, music)
+                else -> if (!OFFLINE_GATE || com.jarvis.app.ui.TierGate.check(com.jarvis.app.island.Feature.OFFLINE_DOWNLOAD))
+                    com.jarvis.app.player.OfflineDownloads.download(app, music)
+            }
+        },
+        modifier = Modifier.size(42.dp)
+    ) {
+        val m = Modifier.size(22.dp)
+        when (state) {
+            com.jarvis.app.player.CacheBadgeState.None ->
+                Icon(Icons.Rounded.Download, "Сохранить в кэш/офлайн", tint = Color.White.copy(alpha = 0.72f), modifier = m)
+            com.jarvis.app.player.CacheBadgeState.LruCached ->
+                Icon(Icons.Rounded.Done, "Есть во временном кэше. Нажми, чтобы закрепить офлайн", tint = Color(0xFFB7F7CF).copy(alpha = 0.9f), modifier = m)
+            is com.jarvis.app.player.CacheBadgeState.Downloading ->
+                if (state.progress < 0f) androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
+                else androidx.compose.material3.CircularProgressIndicator(progress = { state.progress }, modifier = Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
+            com.jarvis.app.player.CacheBadgeState.OfflineDone ->
+                Icon(Icons.Rounded.DoneAll, "Скачано в офлайн", tint = Color(0xFF22C55E), modifier = m)
         }
     }
 }
@@ -998,7 +1065,8 @@ private fun LyricsPane(
     val lyricsTextAlign by prefs.textAlign.collectAsState()
     val inactiveAlpha by prefs.inactiveAlpha.collectAsState()
     val lyricsKey = lyricsTrackKey(state.artist, state.title)
-    var offsetMs by remember(lyricsKey) { mutableLongStateOf(prefs.getTrackOffsetMs(lyricsKey)) }
+    val offsetRevision by com.jarvis.app.lyrics.LyricsOffsets.revision.collectAsState()
+    var offsetMs by remember(lyricsKey, offsetRevision) { mutableLongStateOf(prefs.getTrackOffsetMs(lyricsKey)) }
     // ЕДИНЫЕ часы текста: свои на каждый трек (старый снимок позиции чужого трека не доживёт до нового)
     val provider by rememberUpdatedState(anchorProvider)
     val clock = remember(lyricsKey) { LyricsClock().also { it.submit(anchorProvider()) } }
@@ -2325,6 +2393,10 @@ private fun SoundSheet(
                         onValueChange = { update(cur().withSpeed(it)) },
                         onValueChangeFinished = { update(cur().withSpeed(cur().speed), true) },
                         valueRange = 0.5f..2.0f,
+                        colors = androidx.compose.material3.SliderDefaults.colors(
+                            thumbColor = Color.White, activeTrackColor = Color.White,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.15f)
+                        ),
                         modifier = Modifier.weight(1f)
                     )
                     Spacer(Modifier.width(10.dp))
@@ -2404,6 +2476,10 @@ private fun SoundSheet(
                         value = shownHz.coerceIn(0.05f, 1.0f),
                         onValueChange = { update(cur().copy(spin = it)) },
                         valueRange = 0.05f..1.0f,
+                        colors = androidx.compose.material3.SliderDefaults.colors(
+                            thumbColor = Color.White, activeTrackColor = Color.White,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.15f)
+                        ),
                         modifier = Modifier.weight(1f).padding(horizontal = 10.dp)
                     )
                     PText("%.2f Гц".format(shownHz), size = 15.sp, family = family)

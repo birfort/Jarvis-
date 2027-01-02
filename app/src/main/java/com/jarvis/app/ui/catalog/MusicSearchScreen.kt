@@ -158,7 +158,9 @@ fun MusicSearchScreen(
                             SourceStatusRow(c.failures, onRetry = vm::retry)
                         }
                     }
-                    if (c.isEmpty) {
+                    if (c.isEmpty && state.loading) {
+                        item(key = "still-loading") { SearchSkeleton() }
+                    } else if (c.isEmpty) {
                         item(key = "empty") { EmptyState("Ничего не нашлось", "Попробуй другой запрос или смени источники.") }
                     } else when (state.tab) {
                         SearchTab.ALL -> {
@@ -173,6 +175,22 @@ fun MusicSearchScreen(
                                     SectionTitle("Треки", action = if (c.tracks.size > c.previewTracks.size) "Все" else null, onAction = { vm.selectTab(SearchTab.TRACKS) })
                                 }
                                 items(c.previewTracks, key = { "t:${it.id}" }, contentType = { "track_row" }) { t -> TrackRow(t, t.id in libraryIds, vm) }
+                            }
+                            if (c.albums.isNotEmpty()) {
+                                item(key = "h-albums") {
+                                    SectionTitle("Альбомы", action = "Все", onAction = { vm.selectTab(SearchTab.ALBUMS) })
+                                }
+                                item(key = "row-albums") {
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
+                                        items(c.albums.take(8), key = { "ac:${it.id}" }, contentType = { "album_card" }) { a ->
+                                            Column(Modifier.width(120.dp).clip(RoundedCornerShape(14.dp)).clickable { vm.openAlbum(a) }) {
+                                                CoverBox(a.coverUrl, a.artist, a.title, 120.dp, CoverShape12)
+                                                CText(a.title, size = 14.sp)
+                                                CText(a.artist, size = 12.sp, color = j.muted)
+                                            }
+                                        }
+                                    }
+                                }
                             }
                             if (c.previewArtists.isNotEmpty()) {
                                 item(key = "h-artists") {

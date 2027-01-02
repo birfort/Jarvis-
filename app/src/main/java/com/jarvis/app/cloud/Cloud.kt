@@ -548,7 +548,10 @@ object Cloud {
             val builtInPlaying = com.jarvis.app.player.JarvisAudioPlayer.isPlaying.value
             if (t.isNotBlank() && fameKey != lastFameKey) {
                 lastFameKey = fameKey
-                if (!builtInPlaying) app?.let {
+                // на паузе встроенный плеер тоже считает сам (после порога) — иначе XP задвоится
+                val own = com.jarvis.app.player.JarvisAudioPlayer.hasStarted.value &&
+                    com.jarvis.app.player.JarvisAudioPlayer.currentTrack.value.title == t
+                if (!builtInPlaying && !own) app?.let {
                     com.jarvis.app.ui.dotify.FameCipherEngine.recordTrackPlay(it, a, t)
                     com.jarvis.app.ui.dotify.TasteStatsTracker.recordListen(it, a, t)
                     CloudBridge.onListenRecorded(it, a, t)
@@ -1015,6 +1018,7 @@ object Cloud {
     fun adminLoadTreasury() = act {
         if (!requireRoot()) return@act
         _s.update { it.copy(loadErrors = it.loadErrors - "treasury") }
+        var staleSchema = false
         repeat(2) { attempt ->
             try {
                 val rows = Supa.get(Schema.TREASURY, "select" to "*", "order" to "created_at.desc", "limit" to "200").objects()
@@ -1023,9 +1027,12 @@ object Cloud {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                staleSchema = e is SupaException && isMissingSchemaError(e.code, e.message)
                 if (attempt == 0) delay(1500L)
             }
         }
-        _s.update { it.copy(loadErrors = it.loadErrors + ("treasury" to "Не удалось загрузить казну. Нажмите «Обновить».")) }
+        _s.update { it.copy(loadErrors = it.loadErrors + ("treasury" to if (staleSchema)
+            "Supabase не видит public.treasury_ledger. В SQL Editor выполните: NOTIFY pgrst, 'reload schema'; (reload schema cache) и нажмите «Обновить»."
+        else "Не удалось загрузить казну. Нажмите «Обновить».")) }
     }
 }

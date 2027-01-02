@@ -1,5 +1,7 @@
 package com.jarvis.app.lyrics
 
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import android.content.Context
 import android.media.session.PlaybackState
 import android.os.SystemClock
@@ -116,6 +118,10 @@ object LyricsOffsets {
     const val LIMIT_MS = 1500L
     private const val PREFS = "birfort_lyric_offsets"
 
+    /** Растёт при каждом сохранении: Остров и плеер перечитывают смещение сразу, а не на следующем треке. */
+    private val _revision = MutableStateFlow(0)
+    val revision: StateFlow<Int> = _revision
+
     fun get(ctx: Context, trackKey: String, legacy: Long? = null): Long {
         if (trackKey.isBlank()) return DEFAULT_LEAD_MS
         val sp = ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -129,6 +135,7 @@ object LyricsOffsets {
         if (trackKey.isBlank()) return
         ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putLong(trackKey.trim().lowercase(), offsetMs.coerceIn(-LIMIT_MS, LIMIT_MS)).apply()
+        _revision.value += 1
     }
 }
 

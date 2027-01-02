@@ -93,7 +93,7 @@ class MusicSearchViewModel(app: Application) : CatalogBaseViewModel(app) {
             // репозиторий склеивает и дедуплицирует выдачу в вызывающем контексте, поэтому уводим всё с главного потока
             val content = withContext(Dispatchers.Default) {
                 val b = repo.search(q, srcs, onPartial = { part ->
-                    if (!part.isEmpty) _state.update { it.copy(content = toContent(part)) }
+                    if (!part.isEmpty || part.failures.isNotEmpty()) _state.update { it.copy(content = toContent(part)) }
                 })
                 rememberArt(b.tracks)
                 repo.remember(b.tracks.take(40))

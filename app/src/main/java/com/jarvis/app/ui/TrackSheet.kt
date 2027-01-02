@@ -119,8 +119,16 @@ internal fun TrackSheet(
                 }
             }
             Spacer(Modifier.height(8.dp))
+            if (com.jarvis.app.ui.listen.rememberIsRoomGuest()) {
+                SheetRow(Icons.Rounded.Groups, "Предложить в комнату") {
+                    close { com.jarvis.app.ui.listen.suggestToRoom(ctx, track) }
+                }
+            }
             SheetRow(Icons.Rounded.Waves, "Волна по треку") {
                 close { JarvisAudioPlayer.startWave(WaveMood.ALL, seedTrack = track, ctx = ctx.applicationContext) }
+            }
+            SheetRow(Icons.Rounded.Explicit, "Найти без цензуры") {
+                close { JarvisAudioPlayer.findUncensored(ctx.applicationContext, track) }
             }
             SheetRow(Icons.Rounded.ThumbDown, "Не интересно") { close { dislikeTrack(ctx, track) } }
             if (track.artist.isNotBlank()) SheetRow(Icons.Rounded.Person, "Перейти к артисту") {

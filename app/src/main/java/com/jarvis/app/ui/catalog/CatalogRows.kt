@@ -3,7 +3,6 @@ package com.jarvis.app.ui.catalog
 import com.jarvis.app.ui.obsidian
 import androidx.compose.runtime.Immutable
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,8 +28,6 @@ import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -285,7 +282,11 @@ fun TrackRow(track: MusicTrack, inLibrary: Boolean, actions: TrackActions, modif
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (track.isExplicit) ExplicitBadge()
                 CText(track.artist, size = 15.sp, color = j.muted, modifier = Modifier.weight(1f, fill = false))
-                if (track.alsoIn.isNotEmpty()) (listOf(track.source) + track.alsoIn).forEach { SourceIcon(it, 13.dp) }
+                if (track.alsoIn.isNotEmpty()) {
+                    SourceIcon(track.source, 13.dp)
+                    SourceIcon(track.alsoIn.first(), 13.dp)
+                    if (track.alsoIn.size > 1) CText("+${track.alsoIn.size - 1}", size = 11.sp, color = j.muted)
+                }
             }
         }
         Spacer(Modifier.width(8.dp))

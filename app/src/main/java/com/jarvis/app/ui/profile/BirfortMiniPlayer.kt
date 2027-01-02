@@ -1,5 +1,6 @@
 package com.jarvis.app.ui.profile
 
+import androidx.compose.runtime.collectAsState
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.drawBehind
@@ -28,7 +29,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -165,6 +165,8 @@ private fun MiniBody(
     val (playing, flipPlaying) = com.jarvis.app.ui.dotify.rememberOptimistic(state.isPlaying, Unit)
     val (liked, flipLiked) = com.jarvis.app.ui.dotify.rememberOptimistic(state.isLiked, state.artist + "|" + state.title)
     val eco = com.jarvis.app.ui.Vibe.eco
+    val buffering by com.jarvis.app.player.JarvisAudioPlayer.isBuffering.collectAsState()
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val colors = J()
     val glass = androidx.compose.ui.graphics.lerp(colors.card, Color.Black, if (colors.dark) 0.3f else 0.85f)
     var beat by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
@@ -253,6 +255,7 @@ private fun MiniBody(
                         Text(state.artist, color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
+                com.jarvis.app.ui.listen.RoomBadge(accent)
                 CassetteHold(accent)
                 IconButton(onClick = { flipLiked(); onToggleLike() }, modifier = Modifier.size(42.dp)) {
                     Icon(
@@ -264,7 +267,10 @@ private fun MiniBody(
                 }
                 Spacer(Modifier.width(2.dp))
                 Box(
-                    Modifier.size(42.dp).clip(CircleShape).background(accent).clickable { flipPlaying(); onTogglePlay() },
+                    Modifier.size(42.dp).clip(CircleShape).background(accent).clickable {
+                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                        flipPlaying(); onTogglePlay()
+                    },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -272,6 +278,9 @@ private fun MiniBody(
                         contentDescription = if (playing) "Пауза" else "Играть",
                         tint = onAccent,
                         modifier = Modifier.size(26.dp)
+                    )
+                    if (buffering) androidx.compose.material3.CircularProgressIndicator(
+                        Modifier.size(38.dp), color = onAccent.copy(alpha = 0.7f), strokeWidth = 2.dp
                     )
                 }
             }
@@ -287,6 +296,9 @@ private fun MiniBody(
                 val done = Modifier.align(Alignment.CenterStart).fillMaxWidth(frac).clip(RoundedCornerShape(50))
                 Box(done.height(4.dp).background(glow.copy(alpha = 0.25f)))
                 Box(done.height(2.dp).background(glow))
+                if (buffering) androidx.compose.material3.LinearProgressIndicator(
+                    bar.height(2.dp), color = glow.copy(alpha = 0.6f), trackColor = Color.Transparent
+                )
             }
         }
     }

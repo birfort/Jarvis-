@@ -6,7 +6,6 @@ import com.jarvis.app.island.Entitlements
 import com.jarvis.app.player.StreamResolver
 import com.jarvis.app.ui.dotify.TrackArtworkCache
 import com.jarvis.app.v101.JarvisTrack
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -46,7 +45,7 @@ class MultiSourceMusicRepository private constructor(context: Context) {
     val config = MusicConfig(app)
 
     private val catalogs: Map<MusicSource, MusicCatalog> = listOf(
-        youTubeCatalog(), soundCloudCatalog(), SpotifyCatalog(config), DeezerCatalog(), AppleCatalog(), YandexCatalog(config), VkCatalog(config)
+        youTubeCatalog(), soundCloudCatalog(), SpotifyCatalog(config), DeezerCatalog(), AppleCatalog(), YandexCatalog(config), VkCatalog(config), AudiusCatalog()
     ).associateBy { it.source }
 
     init {
@@ -93,7 +92,7 @@ class MultiSourceMusicRepository private constructor(context: Context) {
         val srcs = usable(sources, Entitlements.tier)
         if (q.isEmpty()) return SearchResultBundle.empty(q, srcs)
 
-        val cacheKey = q.lowercase() + "|" + srcs.joinToString(",") { it.name } + "|" + limit
+        val cacheKey = q.lowercase() + "|" + srcs.joinToString(",") { it.name } + "|" + limit + "|" + MusicConfig.uncensoredNow
         searchCache.get(cacheKey)?.let { if (System.currentTimeMillis() - it.at < SEARCH_CACHE_TTL_MS) return it.bundle }
 
         if (record) scope.launch { runCatching { dao.recordQuery(q, System.currentTimeMillis()); dao.trimQueries(MAX_QUERIES) } }
@@ -105,7 +104,7 @@ class MultiSourceMusicRepository private constructor(context: Context) {
             repeat(srcs.size) {
                 val (s, r) = answers.receive()
                 done[s] = r
-                if (done.size < srcs.size && r.isSuccess) onPartial?.invoke(merge(q, srcs, done))
+                if (done.size < srcs.size) onPartial?.invoke(merge(q, srcs, done))
             }
         }
         val bundle = merge(q, srcs, done)
@@ -116,6 +115,11 @@ class MultiSourceMusicRepository private constructor(context: Context) {
         // ошибочные ответы не кэшируем: следующая попытка должна идти в сеть
         if (failures.isEmpty()) searchCache.put(cacheKey, CachedBundle(bundle, System.currentTimeMillis()))
         return bundle
+    }
+
+    /** Тестовый поиск на 1 трек для кнопки «Проверить». null — работает, иначе текст ошибки. */
+    suspend fun testSource(source: MusicSource): String? = withContext(Dispatchers.IO) {
+        safeSearch(source, "test", 1).exceptionOrNull()?.let { it.message ?: "временно не работает" }
     }
 
     private fun merge(q: String, srcs: List<MusicSource>, done: Map<MusicSource, Result<CatalogResult>>): SearchResultBundle {
@@ -174,8 +178,7 @@ class MultiSourceMusicRepository private constructor(context: Context) {
         val seen = HashMap<String, MutableList<Int>>()
         val out = ArrayList<MusicTrack>(list.size)
         for (t in list) {
-            // пометки в скобках (Live, Remix) различают версии, поэтому norm() здесь не подходит
-            val key = t.artist.lowercase().trim() + "|" + t.title.lowercase().trim()
+            val key = dedupeKey(t.artist) + "|" + dedupeKey(t.title)
             val indexes = seen.getOrPut(key) { ArrayList() }
             val at = indexes.firstOrNull { i ->
                 val d = out[i].durationMs
@@ -187,13 +190,26 @@ class MultiSourceMusicRepository private constructor(context: Context) {
                 continue
             }
             val old = out[at]
-            val main = if (!old.source.hasOwnStreams && t.source.hasOwnStreams) t else old
+            val main = if (rankMain(t) > rankMain(old)) t else old
             val cover = listOf(old, t).filter { !it.coverUrl.isNullOrBlank() }
                 .maxByOrNull { coverRank(it) }?.coverUrl
             val all = (listOf(old.source) + old.alsoIn + t.source).distinct()
-            out[at] = main.copy(coverUrl = cover, alsoIn = all - main.source)
+            out[at] = main.copy(coverUrl = cover, alsoIn = all - main.source, isExplicit = old.isExplicit || t.isExplicit)
         }
         return out
+    }
+
+    /** Убирает только безвредные пометки; live / remix / clean / «часть 2» остаются и различают версии. */
+    private fun dedupeKey(s: String): String = s.lowercase()
+        .replace(HARMLESS_TAGS, " ")
+        .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
+        .trim()
+
+    /** Чей трек оставить основным при склейке. */
+    private fun rankMain(t: MusicTrack): Int {
+        val own = if (t.source.hasOwnStreams) 2 else 0
+        if (!MusicConfig.uncensoredNow) return own
+        return (if (t.isExplicit) 4 else 0) + own + (if (t.source == MusicSource.SOUNDCLOUD) 1 else 0)
     }
 
     /** Квадратные обложки каталогов лучше превью видео. */
@@ -380,6 +396,7 @@ class MultiSourceMusicRepository private constructor(context: Context) {
 
     companion object {
         const val DEFAULT_LIMIT = 20
+        private val HARMLESS_TAGS = Regex("[(\\[]\\s*(explicit|uncensored|без цензуры|official[^)\\]]*|feat\\.?[^)\\]]*|ft\\.[^)\\]]*)[)\\]]")
         private const val SOURCE_TIMEOUT_MS = 7_000L
         private const val SEARCH_CACHE_TTL_MS = 5 * 60_000L
         private const val MAX_QUERIES = 100

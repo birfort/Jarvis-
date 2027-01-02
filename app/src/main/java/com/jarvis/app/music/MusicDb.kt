@@ -337,6 +337,9 @@ abstract class MusicDao {
     @Query("UPDATE tracks SET streamUrl = NULL, streamExpiresAt = 0 WHERE streamExpiresAt < :now AND streamUrl IS NOT NULL")
     abstract fun dropExpiredLinks(now: Long): Int
 
+    @Query("UPDATE tracks SET streamUrl = NULL, streamExpiresAt = 0 WHERE streamUrl IS NOT NULL")
+    abstract fun dropAllLinks(): Int
+
     // ── история запросов ──
 
     @Query("UPDATE search_history SET lastUsedAt = :now, useCount = useCount + 1 WHERE text = :text")
@@ -368,10 +371,102 @@ abstract class MusicDao {
     abstract fun trimQueries(keep: Int): Int
 }
 
+// ───────────────────────── плейлисты ─────────────────────────
+
+@Entity(tableName = "playlists")
+@Immutable
+data class PlaylistEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val coverUrl: String? = null,
+    val sourceUrl: String? = null,
+    val createdAt: Long
+)
+
+/** Своя копия метаданных: очистка таблицы tracks (purgeUnused) плейлисты не задевает. */
+@Entity(tableName = "playlist_tracks", primaryKeys = ["playlistId", "position"])
+@Immutable
+data class PlaylistTrackEntity(
+    val playlistId: Long,
+    val position: Int,
+    val source: String,
+    val externalId: String,
+    val title: String,
+    val artist: String,
+    val coverUrl: String?,
+    val durationMs: Long
+) {
+    fun toMusicTrack() = MusicTrack(
+        source = runCatching { MusicSource.valueOf(source) }.getOrDefault(MusicSource.LOCAL),
+        externalId = externalId, title = title, artist = artist, coverUrl = coverUrl, durationMs = durationMs
+    )
+}
+
+@Immutable
+data class PlaylistSummary(val id: Long, val name: String, val coverUrl: String?, val sourceUrl: String?, val count: Int)
+
+@Dao
+abstract class PlaylistDao {
+    @Query(
+        "SELECT p.id, p.name, p.coverUrl, p.sourceUrl, COUNT(t.position) AS count FROM playlists p " +
+            "LEFT JOIN playlist_tracks t ON t.playlistId = p.id GROUP BY p.id ORDER BY p.createdAt DESC"
+    )
+    abstract fun summaries(): Flow<List<PlaylistSummary>>
+
+    @Query("SELECT * FROM playlist_tracks WHERE playlistId = :id ORDER BY position")
+    abstract fun tracks(id: Long): List<PlaylistTrackEntity>
+
+    @Query("SELECT * FROM playlists")
+    abstract fun all(): List<PlaylistEntity>
+
+    @Insert
+    abstract fun insert(p: PlaylistEntity): Long
+
+    @Insert
+    abstract fun insertTracks(list: List<PlaylistTrackEntity>)
+
+    @Query("DELETE FROM playlists WHERE id = :id")
+    abstract fun deletePlaylist(id: Long)
+
+    @Query("DELETE FROM playlist_tracks WHERE playlistId = :id")
+    abstract fun deleteTracks(id: Long)
+
+    @Transaction
+    open fun delete(id: Long) {
+        deleteTracks(id)
+        deletePlaylist(id)
+    }
+
+    /** Дописывает в конец только те треки, которых в плейлисте ещё нет. */
+    @Transaction
+    open fun append(id: Long, list: List<MusicTrack>): Int {
+        val have = tracks(id)
+        val keys = have.mapTo(HashSet()) { likeKeyOf(it.artist, it.title) }
+        val fresh = list.filter { keys.add(likeKeyOf(it.artist, it.title)) }
+        var position = (have.maxOfOrNull { it.position } ?: -1) + 1
+        insertTracks(fresh.map { t ->
+            PlaylistTrackEntity(id, position++, t.source.name, t.externalId, t.title, t.artist, t.coverUrl, t.durationMs)
+        })
+        return fresh.size
+    }
+
+    /** [replaceId] — заменить существующий плейлист одной транзакцией. */
+    @Transaction
+    open fun save(p: PlaylistEntity, list: List<MusicTrack>, replaceId: Long?): Long {
+        if (replaceId != null) delete(replaceId)
+        val id = insert(p)
+        insertTracks(list.mapIndexed { i, t ->
+            PlaylistTrackEntity(id, i, t.source.name, t.externalId, t.title, t.artist, t.coverUrl, t.durationMs)
+        })
+        return id
+    }
+}
+
 /** Отдельная база музыки: не трогает JarvisDb (память, CRM) и не требует её миграций. */
-@Database(entities = [SearchHistoryEntity::class, TrackEntity::class], version = 2, exportSchema = false)
+@Database(entities = [SearchHistoryEntity::class, TrackEntity::class, PlaylistEntity::class, PlaylistTrackEntity::class], version = 3, exportSchema = false)
 abstract class MusicDb : RoomDatabase() {
     abstract fun music(): MusicDao
+    abstract fun playlists(): PlaylistDao
 
     companion object {
         @Volatile
@@ -406,10 +501,24 @@ abstract class MusicDb : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `playlists` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`name` TEXT NOT NULL, `coverUrl` TEXT, `sourceUrl` TEXT, `createdAt` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `playlist_tracks` (`playlistId` INTEGER NOT NULL, `position` INTEGER NOT NULL, " +
+                        "`source` TEXT NOT NULL, `externalId` TEXT NOT NULL, `title` TEXT NOT NULL, `artist` TEXT NOT NULL, " +
+                        "`coverUrl` TEXT, `durationMs` INTEGER NOT NULL, PRIMARY KEY(`playlistId`, `position`))"
+                )
+            }
+        }
+
         fun get(context: Context): MusicDb =
             inst ?: synchronized(this) {
                 inst ?: Room.databaseBuilder(context.applicationContext, MusicDb::class.java, "jarvis_music.db")
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { inst = it }
             }

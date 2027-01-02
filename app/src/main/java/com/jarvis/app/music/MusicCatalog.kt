@@ -35,6 +35,18 @@ interface MusicCatalog {
 class MusicConfig(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("jarvis_music_cfg", Context.MODE_PRIVATE)
 
+    /** Предпочитать оригиналы без цензуры. */
+    val preferUncensored: StateFlow<Boolean> = uncensored.asStateFlow()
+
+    init {
+        uncensored.value = prefs.getBoolean("prefer_uncensored", true)
+    }
+
+    fun setPreferUncensored(on: Boolean) {
+        prefs.edit().putBoolean("prefer_uncensored", on).apply()
+        uncensored.value = on
+    }
+
     private val _sources = MutableStateFlow(loadSources())
     val activeSources: StateFlow<List<MusicSource>> = _sources.asStateFlow()
 
@@ -129,6 +141,10 @@ class MusicConfig(context: Context) {
             .distinct().ifEmpty { listOf(MusicSource.YOUTUBE) }
 
     companion object {
+        /** Один на процесс: читается и из подбора потока, где нет Context. */
+        private val uncensored = MutableStateFlow(true)
+        val uncensoredNow: Boolean get() = uncensored.value
+
         private val KEY_NAMES = listOf("spotify_id", "spotify_secret", "yandex_token", "vk_token")
 
         /**

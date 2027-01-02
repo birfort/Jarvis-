@@ -2,7 +2,6 @@
 
 package com.jarvis.app.ui
 
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,24 +22,13 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Login
-import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AdminPanelSettings
-import androidx.compose.material.icons.filled.AlternateEmail
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.CalendarToday
-import androidx.compose.material.icons.filled.Checkroom
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Hub
-import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.SystemUpdate
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -63,32 +51,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush as ComposeBrush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.jarvis.app.cloud.Cloud
-import com.jarvis.app.cloud.CloudBridge
 import com.jarvis.app.cloud.CloudState
 import com.jarvis.app.cloud.GithubUpdater
 import com.jarvis.app.cloud.Schema
 import com.jarvis.app.cloud.Tier
 import com.jarvis.app.cloud.currentTier
 import com.jarvis.app.island.Entitlements
-import com.jarvis.app.ui.auth.JarvisAuthScreen
 import com.jarvis.app.ui.dotify.BadgeSpec
 import com.jarvis.app.ui.dotify.DotifyCustomizationHost
-import com.jarvis.app.ui.dotify.FameBottomSheet
 import com.jarvis.app.ui.dotify.FameCipherEngine
-import com.jarvis.app.ui.dotify.FameProgressPill
 import com.jarvis.app.ui.dotify.GlassCard
 import com.jarvis.app.ui.dotify.LibraryHistorySheet
 import com.jarvis.app.ui.dotify.ListeningRoomUi
@@ -99,15 +78,11 @@ import com.jarvis.app.ui.dotify.RewardSlot
 import com.jarvis.app.ui.dotify.TasteScreen
 import com.jarvis.app.ui.dotify.ThemeController
 import com.jarvis.app.ui.dotify.UserBadgeNameRow
-import com.jarvis.app.ui.dotify.rarityColor
 import com.jarvis.app.ui.dotify.rememberFontFamily
 import com.jarvis.app.ui.profile.ProfileHost
 import com.jarvis.app.ui.theme.J
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import com.jarvis.app.v101.InventoryCardsGridWithPreview
 import com.jarvis.app.v101.JarvisV101
 

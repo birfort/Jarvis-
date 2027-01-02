@@ -1,5 +1,8 @@
 package com.jarvis.app.ui.catalog
 
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.material3.Switch
 import com.jarvis.app.ui.obsidian
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.RepeatMode
@@ -88,6 +91,7 @@ fun MusicSource.shortLabel(): String = when (this) {
     MusicSource.APPLE -> "Apple"
     MusicSource.YANDEX -> "Yandex"
     MusicSource.VK -> "VK"
+    MusicSource.AUDIUS -> "Audius"
     MusicSource.LOCAL -> "Моя"
 }
 
@@ -150,6 +154,11 @@ fun SourceIcon(source: MusicSource, size: Dp, modifier: Modifier = Modifier) {
                 drawLine(Color.White, Offset(12.3f * u, 7.2f * u), Offset(16.4f * u, 8.6f * u), 1.6f * u, StrokeCap.Round)
             }
             MusicSource.VK -> Unit
+            MusicSource.AUDIUS -> {
+                drawCircle(Color(0xFF7E1BCC), 12f * u, Offset(12f * u, 12f * u))
+                val a = Path().apply { moveTo(12f * u, 5.5f * u); lineTo(18.5f * u, 17f * u); lineTo(5.5f * u, 17f * u); close() }
+                drawPath(a, Color.White, style = Stroke(2f * u, cap = StrokeCap.Round))
+            }
         }
     }
 }
@@ -232,7 +241,8 @@ fun SourcePickerSheet(
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
         Column(
-            Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp).padding(bottom = 12.dp),
+            Modifier.fillMaxWidth().navigationBarsPadding()
+                .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -277,6 +287,23 @@ fun SourcePickerSheet(
                     if (on) Icon(Icons.Rounded.Check, contentDescription = "Выбрано", tint = j.accent, modifier = Modifier.size(24.dp))
                 }
             }
+            listOf(MusicSource.SPOTIFY, MusicSource.YANDEX, MusicSource.VK).filter { it !in all }.forEach { s ->
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer { alpha = 0.5f }
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Color.White.copy(alpha = 0.04f))
+                        .clickable { showKeys = true }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SourceIcon(s, 30.dp)
+                    Spacer(Modifier.size(16.dp))
+                    CText(s.shortLabel(), size = 17.sp, modifier = Modifier.weight(1f))
+                    CText("нужен ключ", size = 12.sp, color = j.muted)
+                }
+            }
             Spacer(Modifier.height(6.dp))
             ApiSettingsEntry(onClick = { showKeys = true })
             if (showKeys) SourceSettingsSheet(onDismiss = { showKeys = false })
@@ -301,7 +328,7 @@ fun ApiSettingsEntry(onClick: () -> Unit, modifier: Modifier = Modifier) {
         Spacer(Modifier.size(16.dp))
         Column(Modifier.weight(1f)) {
             CText("Дополнительно (свои ключи)", size = 16.sp, weight = FontWeight.SemiBold)
-            CText("Spotify, VK, Яндекс: появятся после ввода ключа", size = 12.sp, color = j.muted)
+            CText("Spotify, VK, Яндекс и режим без цензуры", size = 12.sp, color = j.muted)
         }
     }
 }
@@ -340,21 +367,40 @@ fun SourceSettingsSheet(onDismiss: () -> Unit) {
         ) {
             CText("Дополнительно (свои ключи)", size = 20.sp, weight = FontWeight.Bold)
             CText(
-                "YouTube, SoundCloud, Deezer и Apple Music работают без ключей. Остальные появятся в списке, когда задан ключ.",
+                "YouTube, SoundCloud, Deezer, Apple Music и Audius работают без ключей.",
                 size = 12.sp, color = j.muted, maxLines = 3
             )
+
+            val uncensored by config.preferUncensored.collectAsState()
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CText("Оригиналы без цензуры (E)", size = 16.sp, modifier = Modifier.weight(1f))
+                Switch(checked = uncensored, onCheckedChange = { config.setPreferUncensored(it); repo.clearSearchCache() })
+            }
+
+            // «Проверить» сначала сохраняет введённые ключи: каталоги читают их из настроек
+            val saveKeys = {
+                config.spotifyClientId = spId
+                config.spotifyClientSecret = spSecret
+                config.vkToken = vk
+                config.yandexToken = ya
+                repo.clearSearchCache()
+            }
 
             KeySection("Spotify", icon = { SourceIcon(MusicSource.SPOTIFY, 24.dp) }, filled = spId.isNotBlank() && spSecret.isNotBlank()) {
                 KeyField("Client ID", spId, { spId = it })
                 KeyField("Client Secret", spSecret, { spSecret = it }, secret = true)
                 LinkChip("Получить ключи: developer.spotify.com") { runCatching { uri.openUri("https://developer.spotify.com/dashboard") } }
+                CText("Web API отдаёт не больше 10 элементов на тип.", size = 12.sp, color = j.muted, maxLines = 2)
+                SourceTest(MusicSource.SPOTIFY, repo, saveKeys)
             }
             KeySection("VK Музыка", icon = { SourceIcon(MusicSource.VK, 24.dp) }, filled = vk.isNotBlank()) {
                 KeyField("Токен пользователя (access_token)", vk, { vk = it }, secret = true)
                 CText("Нужен токен пользователя с доступом к аудио: поиск по VK без него не работает.", size = 12.sp, color = j.muted, maxLines = 3)
+                SourceTest(MusicSource.VK, repo, saveKeys)
             }
             KeySection("Яндекс Музыка", icon = { SourceIcon(MusicSource.YANDEX, 24.dp) }, filled = ya.isNotBlank()) {
                 KeyField("OAuth-токен", ya, { ya = it }, secret = true)
+                SourceTest(MusicSource.YANDEX, repo, saveKeys)
             }
 
             val shape = RoundedCornerShape(50)
@@ -362,11 +408,7 @@ fun SourceSettingsSheet(onDismiss: () -> Unit) {
                 Modifier.fillMaxWidth().height(52.dp)
                     .clip(shape).background(j.accent.al(0.9f))
                     .clickable {
-                        config.spotifyClientId = spId
-                        config.spotifyClientSecret = spSecret
-                        config.vkToken = vk
-                        config.yandexToken = ya
-                        repo.clearSearchCache()
+                        saveKeys()
                         Toast.makeText(ctx, "Ключи сохранены", Toast.LENGTH_SHORT).show()
                         onDismiss()
                     },
@@ -374,6 +416,25 @@ fun SourceSettingsSheet(onDismiss: () -> Unit) {
             ) { CText("Сохранить", size = 17.sp, weight = FontWeight.Bold, color = Color(0xFF0B0E10)) }
         }
     }
+}
+
+@Composable
+private fun SourceTest(source: MusicSource, repo: MultiSourceMusicRepository, save: () -> Unit) {
+    val j = J()
+    val scope = rememberCoroutineScope()
+    var status by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    CText(if (busy) "Проверяю…" else "Проверить", size = 14.sp, color = j.accent,
+        modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable(enabled = !busy) {
+            save()
+            busy = true
+            status = null
+            scope.launch {
+                status = repo.testSource(source) ?: "Работает"
+                busy = false
+            }
+        }.padding(vertical = 8.dp))
+    status?.let { CText(it, size = 12.sp, color = if (it == "Работает") Color(0xFF3DDC84) else j.warn, maxLines = 3) }
 }
 
 @Composable
@@ -466,6 +527,7 @@ fun SearchSkeleton() {
     )
     val color = Color.White
     Column(Modifier.fillMaxWidth().padding(top = 12.dp).graphicsLayer { this.alpha = alpha }, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Box(Modifier.fillMaxWidth().height(132.dp).clip(RoundedCornerShape(26.dp)).background(color))
         repeat(6) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)).background(color))

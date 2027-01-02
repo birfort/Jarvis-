@@ -179,6 +179,34 @@ object StreamResolver {
         forced[cacheKeyOf(uri)] = Force.FALLBACK
     }
 
+    /** Сброс ссылок в памяти (после очистки кэша). */
+    fun clearLinks() = cache.evictAll()
+
+    // ── без цензуры ──
+
+    /** Ищет другую версию без цензуры (блокирующе, только Dispatchers.IO). Кэш не трогает. */
+    fun findUncensored(uri: Uri): ResolvedStream? {
+        if (!isResolveUri(uri)) return null
+        val avoid = HashSet<String>()
+        AudioCache.pinOf(cacheKeyOf(uri))?.split('|')?.getOrNull(1)?.let(avoid::add)
+        uri.getQueryParameter("ext")?.let(avoid::add)
+        return StreamMatcher.matchUncensored(
+            uri.getQueryParameter("artist").orEmpty(), uri.getQueryParameter("title").orEmpty(),
+            uri.getQueryParameter("dur")?.toLongOrNull() ?: 0L, avoid
+        )
+    }
+
+    /** Заменяет старый pin / кэш / ссылку найденной версией. */
+    fun forceUncensored(uri: Uri, stream: ResolvedStream) {
+        val key = cacheKeyOf(uri)
+        val id = uri.getQueryParameter("id").orEmpty()
+        forced.remove(key)
+        invalidate(uri)
+        AudioCache.evict(key)
+        if (uri.getQueryParameter("src") != null) MusicStreamResolver.saveLink(id, stream)
+        publish(id, key, stream, savePin = true)
+    }
+
     // ── разрешение ──
 
     /**

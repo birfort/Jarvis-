@@ -14,6 +14,7 @@ enum class MusicSource(val label: String) {
     APPLE("Apple Music"),
     YANDEX("Яндекс Музыка"),
     VK("VK Музыка"),
+    AUDIUS("Audius"),
 
     /**
      * Служебный «источник» для треков, перенесённых из старого хранилища (лайки и история профиля):
@@ -22,7 +23,7 @@ enum class MusicSource(val label: String) {
     LOCAL("Моя библиотека");
 
     /** true — источник отдаёт сразу полные потоки; false — только метаданные, поток ищется при Play. */
-    val hasOwnStreams: Boolean get() = this == YOUTUBE || this == SOUNDCLOUD
+    val hasOwnStreams: Boolean get() = this == YOUTUBE || this == SOUNDCLOUD || this == AUDIUS
 
     /** Участвует в поиске и в переключателе площадок. */
     val searchable: Boolean get() = this != LOCAL

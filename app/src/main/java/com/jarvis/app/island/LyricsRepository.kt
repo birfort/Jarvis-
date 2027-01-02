@@ -1,5 +1,8 @@
 package com.jarvis.app.island
 
+import com.jarvis.app.lyrics.toSyncedLines
+import com.jarvis.app.lyrics.buildLyricDisplayItems
+import com.jarvis.app.lyrics.LyricDisplayItem
 import android.content.Context
 import android.util.LruCache
 import com.jarvis.app.JarvisApp
@@ -28,6 +31,34 @@ class Lyrics(
     val autoSynced: Boolean = false,
     val rawPlain: String? = null
 ) {
+    private var displayDuration = -1L
+    private var display: List<LyricDisplayItem> = emptyList()
+    private var fillEnds = LongArray(0)
+
+    /** Те же строки и проигрыши, что строит основной плеер; пересчёт только при смене длительности. */
+    private fun prepare(durationMs: Long) {
+        if (durationMs == displayDuration) return
+        displayDuration = durationMs
+        display = buildLyricDisplayItems(toSyncedLines(durationMs), durationMs)
+        fillEnds = LongArray(lines.size)
+        display.forEach { if (it is LyricDisplayItem.Line && it.sourceIndex in fillEnds.indices) fillEnds[it.sourceIndex] = it.line.endTimeMs }
+    }
+
+    /** Проигрыш / вступление / аутро в позиции [posMs]; null — сейчас вокал или текст без таймкодов. */
+    fun gapAt(posMs: Long, durationMs: Long): LyricDisplayItem.Gap? {
+        if (virtual) return null
+        prepare(durationMs)
+        val i = com.jarvis.app.lyrics.LyricsTiming.indexAtOrBefore(display.size, posMs.toDouble()) { display[it].startMs }
+        return display.getOrNull(i) as? LyricDisplayItem.Gap
+    }
+
+    /** Конец заливки строки по общим правилам; 0 — неизвестен. */
+    fun fillEndMs(index: Int, durationMs: Long): Long {
+        if (virtual) return 0L
+        prepare(durationMs)
+        return fillEnds.getOrElse(index) { 0L }
+    }
+
     /** Индекс активной строки для позиции [posMs]; -1 — песня ещё не началась. */
     fun activeIndex(posMs: Long): Int {
         if (lines.isEmpty()) return -1
@@ -39,7 +70,7 @@ class Lyrics(
      * Пословные таймкоды используются, если они есть; иначе заливка равномерно
      * растягивается до следующей строки, но не дольше 6 секунд.
      */
-    fun litChars(index: Int, posMs: Long): Float {
+    fun litChars(index: Int, posMs: Long, fillEndMs: Long = 0L): Float {
         if (index < 0 || index >= lines.size) return 0f
         val line = lines[index]
         val total = line.text.length
@@ -59,7 +90,8 @@ class Lyrics(
             }
             return lit.coerceIn(0f, total.toFloat())
         }
-        val span = minOf((nextStart - line.timeMs).coerceAtLeast(1L), MAX_FILL_MS)
+        val span = if (fillEndMs > line.timeMs) fillEndMs - line.timeMs
+        else minOf((nextStart - line.timeMs).coerceAtLeast(1L), MAX_FILL_MS)
         val f = ((posMs - line.timeMs).toFloat() / span).coerceIn(0f, 1f)
         return total * f
     }

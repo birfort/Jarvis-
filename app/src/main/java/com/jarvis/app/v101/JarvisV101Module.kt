@@ -1,11 +1,9 @@
 package com.jarvis.app.v101
 
+import androidx.compose.runtime.derivedStateOf
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
 import android.content.Context
-import android.media.audiofx.BassBoost
-import android.media.audiofx.Equalizer
-import android.media.audiofx.LoudnessEnhancer
-import android.media.audiofx.PresetReverb
-import android.media.audiofx.Virtualizer
 import android.net.Uri
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
@@ -41,29 +39,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.media3.common.AudioAttributes
-import androidx.media3.common.C
-import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackParameters
-import androidx.media3.common.Player
-import androidx.media3.common.audio.AudioProcessor
-import androidx.media3.common.audio.BaseAudioProcessor
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.audio.AudioSink
-import androidx.media3.exoplayer.audio.DefaultAudioSink
 import com.jarvis.app.player.JarvisAudioPlayer
-import java.nio.ByteBuffer
 import io.github.jan.supabase.SupabaseClient
-import io.github.jan.supabase.auth.Auth
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.providers.builtin.Email
-import io.github.jan.supabase.postgrest.Postgrest
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.rpc
-import io.github.jan.supabase.realtime.Realtime
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
@@ -72,11 +55,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.ln
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 // ============================================================================
 // JARVIS v10.1.0 — ALL-IN-ONE KOTLIN MODULE (com.jarvis.app)
@@ -1033,11 +1012,11 @@ fun JarvisPlayerScreen(
     if (showQueueSheet) {
         QueueAndHistorySheet(
             currentTrackId = track.id,
-            upcomingTracks = queue.map {
-                QueueTrackUi(it.id, it.title, it.artist, it.durationText, it.isExplicit, it.isDownloaded)
+            upcomingTracks = remember(queue) {
+                queue.map { QueueTrackUi(it.id, it.title, it.artist, it.durationText, it.isExplicit, it.isDownloaded) }
             },
-            historyTracks = history.map {
-                QueueTrackUi(it.id, it.title, it.artist, it.durationText, it.isExplicit, it.isDownloaded)
+            historyTracks = remember(history) {
+                history.map { QueueTrackUi(it.id, it.title, it.artist, it.durationText, it.isExplicit, it.isDownloaded) }
             },
             onSelectTrack = { picked ->
                 queue.find { it.id == picked.id }?.let { player.playTrack(it) }
@@ -1108,7 +1087,7 @@ fun EqualizerBottomSheet(
                     value = state.customSpeed,
                     onValueChange = { engine.setSpeedMode(SpeedMode.CUSTOM, it) },
                     valueRange = 0.65f..1.55f,
-                    colors = SliderDefaults.colors(thumbColor = Emerald, activeTrackColor = Emerald)
+                    colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White, inactiveTrackColor = Color.White.copy(alpha = 0.15f))
                 )
             }
 
@@ -1214,7 +1193,7 @@ fun EqualizerBottomSheet(
                     modifier = Modifier
                         .fillMaxHeight()
                         .fillMaxWidth(state.reverbPercent.coerceIn(0.02f, 1f))
-                        .background(Color(0xFFD5E1DA))
+                        .background(Color.White)
                 )
                 Slider(
                     value = state.reverbPercent,
@@ -1277,6 +1256,20 @@ fun QueueAndHistorySheet(
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
     val list = if (selectedTab == 0) upcomingTracks else historyTracks
+    // повторы одного трека различаются номером вхождения — ключи не должны совпадать
+    val keys = remember(list) {
+        val seen = HashMap<String, Int>()
+        list.map { "${it.id}#${seen.merge(it.id, 1, Int::plus)}" }
+    }
+    val currentIndex = remember(upcomingTracks, currentTrackId) { upcomingTracks.indexOfFirst { it.id == currentTrackId } }
+    // стартовая позиция задаётся сразу при создании состояния — без рывка после открытия
+    val queueState = rememberLazyListState((currentIndex - 1).coerceAtLeast(0))
+    val historyState = rememberLazyListState()
+    val listState = if (selectedTab == 0) queueState else historyState
+    val scope = rememberCoroutineScope()
+    val currentOnScreen by remember(currentIndex, queueState) {
+        derivedStateOf { queueState.layoutInfo.visibleItemsInfo.any { it.index == currentIndex } }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1311,8 +1304,22 @@ fun QueueAndHistorySheet(
                 }
             }
 
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
-                itemsIndexed(list, contentType = { _, _ -> "row" }) { _, item ->
+            if (selectedTab == 0 && currentIndex >= 0 && !currentOnScreen) {
+                Text(
+                    "К текущему",
+                    color = Emerald,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .align(Alignment.End)
+                        .clip(CircleShape)
+                        .clickable { scope.launch { queueState.animateScrollToItem((currentIndex - 1).coerceAtLeast(0)) } }
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+
+            LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
+                itemsIndexed(list, key = { i, _ -> keys[i] }, contentType = { _, _ -> "row" }) { _, item ->
                     val isCurrent = item.id == currentTrackId
                     Row(
                         modifier = Modifier
@@ -1390,7 +1397,7 @@ fun SmoothKaraokeLyrics(
         verticalArrangement = Arrangement.spacedBy(18.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        itemsIndexed(lines, key = { idx, line -> "${idx}_${line.timeMs}" }) { index, line ->
+        itemsIndexed(lines, key = { idx, line -> "${idx}_${line.timeMs}" }, contentType = { _, _ -> "row" }) { index, line ->
             val isActive = index == activeIndex
             val scale by animateFloatAsState(
                 targetValue = if (isActive) 1.07f else 0.96f,
@@ -1440,7 +1447,7 @@ fun InventoryCardsGridWithPreview(
         verticalArrangement = Arrangement.spacedBy(14.dp),
         contentPadding = PaddingValues(12.dp)
     ) {
-        items(items, key = { it.id }) { item ->
+        items(items, key = { it.id }, contentType = { "row" }) { item ->
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

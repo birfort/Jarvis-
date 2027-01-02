@@ -1,5 +1,7 @@
 package com.jarvis.app.music
 
+import org.schabi.newpipe.extractor.localization.ContentCountry
+import org.schabi.newpipe.extractor.localization.Localization
 import android.content.Context
 import android.content.SharedPreferences
 import com.jarvis.app.player.MediaHttp
@@ -42,7 +44,7 @@ object NewPipeClient {
         if (ready) return
         synchronized(this) {
             if (!ready) {
-                NewPipe.init(OkDownloader)
+                NewPipe.init(OkDownloader, Localization("ru", "UA"), ContentCountry("UA"))
                 ready = true
             }
         }
@@ -128,9 +130,9 @@ object NewPipeClient {
      */
     private fun youtubeUserAgent(url: String): String? = try {
         val helper = Class.forName("org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper")
-        val localization = Class.forName("org.schabi.newpipe.extractor.localization.Localization")
+        val localizationClass = Class.forName("org.schabi.newpipe.extractor.localization.Localization")
         fun isUrl(method: String) = helper.getMethod(method, String::class.java).invoke(null, url) as Boolean
-        fun agent(method: String) = helper.getMethod(method, localization).invoke(null, null as Any?) as String
+        fun agent(method: String) = helper.getMethod(method, localizationClass).invoke(null, null as Any?) as String
         when {
             isUrl("isAndroidStreamingUrl") -> agent("getAndroidUserAgent")
             isUrl("isIosStreamingUrl") -> agent("getIosUserAgent")

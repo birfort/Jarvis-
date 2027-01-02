@@ -154,7 +154,6 @@ private val sections = listOf(
         Sl("colorSat", "Насыщенность цвета обложки", 0f, 2f, "x", 1),
         Ch("lyricMode", "Текст песни", listOf("three" to "3 строки караоке", "full" to "Весь текст (5 строк)", "hide" to "Скрыть")),
         Sw("miniCover", "Обложка в мини-режиме"),
-        Sw("videoTrans", "Автоперевод субтитров видео в шторке"),
         Nt("Субтитры читаются с экрана через службу доступности; их текст отправляется на translate.googleapis.com.")
     )),
     Sec("Что играет? (Track ID)", listOf(

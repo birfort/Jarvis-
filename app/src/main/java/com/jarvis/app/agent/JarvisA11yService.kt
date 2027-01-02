@@ -63,21 +63,6 @@ class JarvisA11yService : AccessibilityService() {
             com.jarvis.app.bip.BipScreenObserver.onEvent(event)
         } catch (_: Exception) {
         }
-        // автоперевод субтитров видео
-        if (event != null) {
-            try {
-                val vpkg = event.packageName?.toString().orEmpty()
-                if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && vpkg.isNotEmpty() &&
-                    vpkg != "com.android.systemui" && vpkg != packageName) {
-                    com.jarvis.app.island.VideoSubTranslator.leave(vpkg)
-                }
-                if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
-                    com.jarvis.app.island.VideoSubTranslator.wants(vpkg)) {
-                    com.jarvis.app.island.VideoSubTranslator.onScreen(vpkg, rootInActiveWindow, resources.displayMetrics.heightPixels)
-                }
-            } catch (_: Exception) {
-            }
-        }
         // для острова: экранная клавиатура и переднее приложение (полноэкранное видео и игры)
         if (event != null && (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
                 event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED)) {

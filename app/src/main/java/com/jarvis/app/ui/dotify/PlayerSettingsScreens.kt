@@ -1,5 +1,6 @@
 package com.jarvis.app.ui.dotify
 
+import kotlinx.coroutines.launch
 import com.jarvis.app.ui.WeatherLayer
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -60,7 +61,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -71,7 +71,6 @@ import com.jarvis.app.cloud.UNLIMITED
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import java.io.File
 
 // ---------- палитра экранов (как на референсах Dotify) ----------
 private val CardBg = Color(0xFF0F1A17).copy(alpha = 0.90f)
@@ -334,6 +333,8 @@ private fun HomeScreen(
         }
     }
 
+    CacheCard(accent, family)
+
     // --- Подэкраны ---
     Label("Плеер", family)
     Card {
@@ -341,6 +342,61 @@ private fun HomeScreen(
         ValueRow("Мини плеер", "Стиль · фон · форма · прогресс", MINI_STYLES.getOrElse(miniStyleNow) { "" }, family) { onRoute("mini") }
         ValueRow("Жесты", "Свайпы и нажатия по обложке", "", family) { onRoute("gestures") }
     }
+}
+
+@Composable
+private fun CacheCard(accent: Color, family: FontFamily?) {
+    val app = LocalContext.current.applicationContext
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var refresh by remember { mutableStateOf(0) }
+    var confirm by remember { mutableStateOf(false) }
+    var temp by remember { mutableStateOf(0L) }
+    var offline by remember { mutableStateOf(0L) }
+    var count by remember { mutableStateOf(0) }
+    androidx.compose.runtime.LaunchedEffect(refresh) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.jarvis.app.player.AudioCache.get(app)
+            com.jarvis.app.player.AudioCache.offline(app)
+            temp = com.jarvis.app.player.AudioCache.usedBytes()
+            offline = com.jarvis.app.player.AudioCache.offlineUsedBytes()
+            count = com.jarvis.app.music.MultiSourceMusicRepository.get(app).downloadedTracks().size
+        }
+    }
+    val mb = 1024L * 1024L
+    Label("Кэш и память", family)
+    Card {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            PText("Временный кэш: ${temp / mb} МБ / ${com.jarvis.app.player.AudioCache.MAX_BYTES / mb} МБ", size = 15.sp, family = family)
+            PText("Офлайн: ${offline / mb} МБ · $count треков", size = 15.sp, family = family)
+            Pill("Очистить временный кэш", accent, family) {
+                scope.launch {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        com.jarvis.app.player.AudioCache.clear()
+                        com.jarvis.app.player.StreamResolver.clearLinks()
+                        runCatching { com.jarvis.app.music.MusicDb.get(app).music().dropAllLinks() }
+                        com.jarvis.app.player.OfflineDownloads.verify(app)
+                    }
+                    refresh++
+                }
+            }
+            Pill("Удалить все офлайн-загрузки", accent, family) { confirm = true }
+        }
+    }
+    if (confirm) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { confirm = false },
+        title = { androidx.compose.material3.Text("Удалить все загрузки?") },
+        text = { androidx.compose.material3.Text("Треки придётся скачивать заново.") },
+        confirmButton = {
+            androidx.compose.material3.TextButton(onClick = {
+                confirm = false
+                scope.launch {
+                    com.jarvis.app.player.OfflineDownloads.removeAll(app)
+                    refresh++
+                }
+            }) { androidx.compose.material3.Text("Удалить") }
+        },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = { confirm = false }) { androidx.compose.material3.Text("Отмена") } }
+    )
 }
 
 // ============================ ПЛЕЕР ============================

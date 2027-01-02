@@ -34,6 +34,8 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import com.jarvis.app.player.AudioCache
 
 /** Окно очереди: ExoPlayer грузит весь плейлист в главном потоке, поэтому библиотеку на 3000 треков целиком не отдаём. */
 internal object CatalogPlayback {
@@ -149,6 +151,8 @@ abstract class CatalogBaseViewModel(app: Application) : AndroidViewModel(app), T
 
 // ───────────────────────── библиотека ─────────────────────────
 
+enum class LibrarySection { LIKED, OFFLINE }
+
 class LibraryViewModel(app: Application) : CatalogBaseViewModel(app) {
 
     var filter by mutableStateOf("")
@@ -179,7 +183,49 @@ class LibraryViewModel(app: Application) : CatalogBaseViewModel(app) {
         }
     }
 
-    override fun queueContext(track: MusicTrack): List<MusicTrack> = tracks.value.orEmpty()
+    /** Все лайки без учёта фильтра: для визитки. */
+    private val liked: StateFlow<List<MusicTrack>> = combine(repo.library, hidden) { all, hide -> all.filter { it.id !in hide } }
+        .flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private fun <T> Flow<T>.state(initial: T): StateFlow<T> =
+        distinctUntilChanged().flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), initial)
+
+    val likedCount = liked.map { it.size }.state(0)
+    val likedTotalDurationMs = liked.map { l -> l.sumOf { it.durationMs } }.state(0L)
+    val likedCovers = liked.map { l -> l.asSequence().mapNotNull { t -> t.coverUrl?.takeIf { it.isNotBlank() } }.take(4).toList() }
+        .state(emptyList())
+    val recentLiked = liked.map { it.take(6) }.state(emptyList())
+
+    private val allOffline: StateFlow<List<MusicTrack>> = repo.downloadedIds
+        .map { repo.downloadedTracks() }
+        .onEach { rememberArt(it) }
+        .state(emptyList())
+
+    val offlineTracks: StateFlow<List<MusicTrack>> = combine(allOffline, filterFlow) { all, q ->
+        all.filter { q.isEmpty() || it.title.lowercase().contains(q) || it.artist.lowercase().contains(q) }
+    }.state(emptyList())
+
+    val downloadedCount = repo.downloadedIds.map { it.size }.state(0)
+    val offlineTotalDurationMs = allOffline.map { l -> l.sumOf { it.durationMs } }.state(0L)
+    val offlineBytes = repo.downloadedIds.map {
+        withContext(Dispatchers.IO) {
+            AudioCache.offline(getApplication<Application>())
+            AudioCache.offlineUsedBytes()
+        }
+    }.state(0L)
+
+    /** Открытый подэкран; от него зависит очередь при тапе по треку. */
+    var section by mutableStateOf<LibrarySection?>(null)
+        private set
+
+    fun open(s: LibrarySection?) {
+        filter = ""
+        section = s
+    }
+
+    override fun queueContext(track: MusicTrack): List<MusicTrack> =
+        if (section == LibrarySection.OFFLINE) offlineTracks.value
+        else tracks.value.orEmpty().takeIf { l -> l.any { it.id == track.id } } ?: liked.value
 
     override fun toggleLibrary(track: MusicTrack, currentlyInLibrary: Boolean) {
         if (currentlyInLibrary) hidden.update { it + track.id }
@@ -190,8 +236,11 @@ class LibraryViewModel(app: Application) : CatalogBaseViewModel(app) {
         if (inLibrary) hidden.update { it - track.id }
     }
 
-    fun playAll(shuffle: Boolean) {
-        val all = tracks.value.orEmpty()
+    fun playAll(shuffle: Boolean) = playList(if (filter.isBlank()) liked.value else tracks.value.orEmpty(), shuffle)
+
+    fun playOfflineAll(shuffle: Boolean) = playList(offlineTracks.value, shuffle)
+
+    private fun playList(all: List<MusicTrack>, shuffle: Boolean) {
         if (all.isEmpty()) return
         viewModelScope.launch(Dispatchers.Default) {
             val list = if (shuffle) all.shuffled().take(CatalogPlayback.WINDOW) else all.take(CatalogPlayback.WINDOW)

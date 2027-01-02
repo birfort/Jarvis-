@@ -85,6 +85,8 @@ internal class BuiltInControls(
         return "$kind:like:${t.artist.lowercase()}|${t.title.lowercase()}"
     }
 
+    override val supportsOfflineCache: Boolean get() = true
+    override fun offlineTrack(): JarvisTrack = player.currentTrack.value
     override fun next() = player.nextTrack()
     override fun previous() = player.prevTrack()
     override fun togglePlayPause() = player.togglePlayPause()
@@ -110,7 +112,7 @@ internal class BuiltInControls(
         return v
     }
     override fun openSource(): Boolean {
-        android.widget.Toast.makeText(app, "Встроенный плеер Jarvis", android.widget.Toast.LENGTH_SHORT).show()
+        android.widget.Toast.makeText(app, "Birfort Плеер", android.widget.Toast.LENGTH_SHORT).show()
         return true
     }
     override fun sourceIcon(): android.graphics.Bitmap? = try {
@@ -185,7 +187,7 @@ internal fun rememberBuiltInMediaState(
         queue = titles,
         queueIndex = idx,
         queueItems = items,
-        queueTitle = "Jarvis Player",
+        queueTitle = "Birfort Плеер",
         repeatOn = repeat,
         shuffleOn = shuffle
     )

@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.jarvis.app.cloud.CloudBridge
 import com.jarvis.app.cloud.Profile
-import com.jarvis.app.cloud.Schema
 import com.jarvis.app.ui.dotify.FameCipherEngine
 import com.jarvis.app.v101.JarvisV101
 import org.json.JSONArray

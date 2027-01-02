@@ -1,5 +1,9 @@
 package com.jarvis.app.player
 
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.delay
 import android.content.Context
 import android.net.Uri
 import android.os.Handler
@@ -19,7 +23,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 
@@ -33,6 +36,14 @@ sealed interface OfflineState {
 
     /** Целиком лежит в офлайн-кэше. */
     data object Done : OfflineState
+}
+
+/** Значок кэша в большом плеере. */
+sealed interface CacheBadgeState {
+    data object None : CacheBadgeState
+    data object LruCached : CacheBadgeState
+    data class Downloading(val progress: Float) : CacheBadgeState
+    data object OfflineDone : CacheBadgeState
 }
 
 /**
@@ -75,18 +86,49 @@ object OfflineDownloads {
         }.distinctUntilChanged()
     }
 
+    fun badgeStateFlow(context: Context, track: MusicTrack): Flow<CacheBadgeState> {
+        val app = context.applicationContext
+        val key = track.toJarvisTrack().streamUri?.let(StreamResolver::cacheKeyOf)
+        // LRU не шлёт событий о завершении: опрашиваем раз в 2 с
+        val lru = flow {
+            while (true) {
+                emit(key != null && AudioCache.isLruFullyCached(app, key))
+                delay(2_000L)
+            }
+        }.flowOn(Dispatchers.IO)
+        return kotlinx.coroutines.flow.combine(stateFlow(app, track.id), lru) { s, cached ->
+            when (s) {
+                is OfflineState.Downloading -> CacheBadgeState.Downloading(s.progress)
+                OfflineState.Done -> CacheBadgeState.OfflineDone
+                OfflineState.None -> if (cached) CacheBadgeState.LruCached else CacheBadgeState.None
+            }
+        }.distinctUntilChanged()
+    }
+
+    /** Удаляет все офлайн-загрузки. */
+    suspend fun removeAll(context: Context) = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        writers.values.forEach { it.cancel() }
+        active.values.forEach { it.cancel() }
+        val repo = MultiSourceMusicRepository.get(app)
+        for (t in repo.downloadedTracks()) {
+            t.toJarvisTrack().streamUri?.let { AudioCache.evictOffline(app, StreamResolver.cacheKeyOf(it)) }
+            repo.markDownloaded(t, 0L)
+        }
+    }
+
     fun isBusy(id: String): Boolean = active.containsKey(id)
 
     /** Запускает скачивание (повторный вызов для трека, который уже качается, ничего не делает). */
     fun download(context: Context, track: MusicTrack) {
         val app = context.applicationContext
         if (active.containsKey(track.id)) return
+        val uri: Uri = track.toJarvisTrack().streamUri ?: return
+        val key = StreamResolver.cacheKeyOf(uri)
         setProgress(track.id, 0f)
         val job = scope.launch {
             try {
                 val repo = MultiSourceMusicRepository.get(app)
-                val uri: Uri = track.toJarvisTrack().streamUri ?: throw java.io.IOException("Нет ссылки на трек")
-                val key = StreamResolver.cacheKeyOf(uri)
                 val spec = DataSpec.Builder().setUri(uri).setKey(key).build()
                 val writer = CacheWriter(
                     AudioCache.offlineWriterDataSource(app), spec, null
@@ -103,11 +145,11 @@ object OfflineDownloads {
                 repo.markDownloaded(track, System.currentTimeMillis())
                 toast(app, "Скачано: ${track.title}")
             } catch (e: CancellationException) {
-                AudioCache.evictOffline(app, StreamResolver.cacheKeyOf(track.toJarvisTrack().streamUri!!))
+                AudioCache.evictOffline(app, key)
                 throw e
             } catch (e: Exception) {
                 // недокачанные байты не оставляем: «скачан» должно значить «целиком»
-                runCatching { AudioCache.evictOffline(app, StreamResolver.cacheKeyOf(track.toJarvisTrack().streamUri!!)) }
+                runCatching { AudioCache.evictOffline(app, key) }
                 toast(app, "Не удалось скачать: ${track.title}")
             } finally {
                 writers.remove(track.id)
@@ -130,7 +172,8 @@ object OfflineDownloads {
         cancel(track)
         scope.launch {
             runCatching {
-                AudioCache.evictOffline(app, StreamResolver.cacheKeyOf(track.toJarvisTrack().streamUri!!))
+                val uri = track.toJarvisTrack().streamUri ?: return@runCatching
+                AudioCache.evictOffline(app, StreamResolver.cacheKeyOf(uri))
                 MultiSourceMusicRepository.get(app).markDownloaded(track, 0L)
             }
             toast(app, "Удалено из офлайна")

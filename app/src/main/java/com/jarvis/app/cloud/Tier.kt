@@ -58,3 +58,16 @@ data class TierLimits(
 
 /** Тариф профиля с учётом истёкшей подписки и владельца. */
 fun Profile.currentTier(now: Long): Tier = if (isRoot) Tier.APEX else Tier.parse(effectiveTier(now))
+
+/** Участников в парной комнате, включая хоста (по тарифу ХОСТА). */
+const val ROOM_MEMBERS_FREE = 3
+const val ROOM_MEMBERS_CORE = 6
+const val ROOM_MEMBERS_APEX = 15
+
+/** null — без лимита (только аккаунт владельца #000000). */
+fun roomMemberLimit(tier: Tier, publicId: String?): Int? = when {
+    publicId == Schema.ROOT_ID -> null
+    tier == Tier.APEX -> ROOM_MEMBERS_APEX
+    tier == Tier.CORE -> ROOM_MEMBERS_CORE
+    else -> ROOM_MEMBERS_FREE
+}

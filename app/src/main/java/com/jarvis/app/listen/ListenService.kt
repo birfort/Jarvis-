@@ -18,7 +18,6 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import com.jarvis.app.JarvisApp
 import com.jarvis.app.data.AppForeground
-import com.jarvis.app.notify.Notifier
 import com.jarvis.app.voice.LocalParser
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers

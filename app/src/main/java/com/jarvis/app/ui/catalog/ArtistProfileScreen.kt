@@ -3,7 +3,6 @@ package com.jarvis.app.ui.catalog
 import android.app.Application
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -179,7 +178,7 @@ private fun ArtistPage(artist: MusicArtist, vm: ArtistViewModel = viewModel()) {
                         )
                     }
                 }
-                items(if (allTracks) data.tracks else data.tracks.take(8), key = { "t:${it.id}" }) { t ->
+                items(if (allTracks) data.tracks else data.tracks.take(8), key = { "t:${it.id}" }, contentType = { "row" }) { t ->
                     val actions = remember(t.id) {
                         object : TrackActions by vm {
                             override fun play(track: MusicTrack) {
@@ -193,7 +192,7 @@ private fun ArtistPage(artist: MusicArtist, vm: ArtistViewModel = viewModel()) {
             }
             if (data.albums.isNotEmpty()) {
                 item(key = "h-albums") { Box(Modifier.padding(horizontal = 16.dp)) { SectionTitle("Альбомы и релизы") } }
-                items(data.albums.take(12), key = { "al:${it.id}" }) { a ->
+                items(data.albums.take(12), key = { "al:${it.id}" }, contentType = { "row" }) { a ->
                     AlbumRow(a, onClick = { vm.playAlbum(a) }, modifier = Modifier.padding(horizontal = 16.dp))
                 }
             }
@@ -201,7 +200,7 @@ private fun ArtistPage(artist: MusicArtist, vm: ArtistViewModel = viewModel()) {
                 item(key = "h-similar") { Box(Modifier.padding(horizontal = 16.dp)) { SectionTitle("Похожие") } }
                 item(key = "similar") {
                     LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(data.similar, key = { it.id }) { a -> ArtistCircleCard(a) { ArtistNav.open(a) } }
+                        items(data.similar, key = { it.id }, contentType = { "row" }) { a -> ArtistCircleCard(a) { ArtistNav.open(a) } }
                     }
                 }
             }

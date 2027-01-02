@@ -79,6 +79,15 @@ object AudioCache {
         false
     }
 
+    /** Целиком ли трек во временном LRU-кэше. */
+    fun isLruFullyCached(context: Context, key: String): Boolean = try {
+        val c = get(context)
+        val len = ContentMetadata.getContentLength(c.getContentMetadata(key))
+        len > 0L && c.isCached(key, 0L, len)
+    } catch (_: Exception) {
+        false
+    }
+
     /** Удаляет трек из офлайн-кэша. */
     fun evictOffline(context: Context, key: String) {
         try {
@@ -157,6 +166,10 @@ object AudioCache {
             .setCache(get(app))
             .setUpstreamDataSourceFactory(resolving)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+
+    /** Источник для предзагрузки начала трека в общий LRU-кэш. */
+    fun prefetchDataSource(context: Context): CacheDataSource =
+        lruCachedFactory(context.applicationContext, resolvingFactory()).createDataSource()
 
     /** Готовая фабрика источников данных для DefaultMediaSourceFactory. */
     fun dataSourceFactory(context: Context): DataSource.Factory {

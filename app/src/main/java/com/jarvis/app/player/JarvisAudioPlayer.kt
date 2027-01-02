@@ -1,5 +1,8 @@
 package com.jarvis.app.player
 
+import kotlinx.coroutines.ensureActive
+import androidx.media3.datasource.cache.CacheWriter
+import androidx.media3.datasource.DataSpec
 import com.jarvis.app.island.Entitlements
 import android.content.ComponentName
 import android.app.Activity
@@ -76,10 +79,12 @@ import com.jarvis.app.v101.AudioFxEngine as PlayerFx
  */
 @androidx.annotation.OptIn(UnstableApi::class)
 object JarvisAudioPlayer {
+    private const val WARM_BYTES = 512L * 1024L
 
     private const val XP_AFTER_MS = 25_000L
     private const val MAX_FAILURES = 5
     private val DEAD_LINK_CODES = setOf(401, 403, 404, 410, 429)
+    private const val STALL_MS = 30_000L
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -188,6 +193,9 @@ object JarvisAudioPlayer {
     private var waveRetryAt = 0L
     private var skipPending = false
     private var prefetchedId: String? = null
+    private var warmKey: String? = null
+    private var warmJob: Job? = null
+    @Volatile private var warmWriter: CacheWriter? = null
 
     /** Бесконечная волна. С [seedTrack] начинает с него, иначе — с первой подобранной порции. */
     fun startWave(mood: WaveMood, seedTrack: JarvisTrack? = null, ctx: Context? = null) = withPlayer(ctx) { e ->
@@ -296,24 +304,55 @@ object JarvisAudioPlayer {
         return order.firstOrNull { it != from && !WaveEngine.isBanned(q[it]) } ?: -1
     }
 
-    /** За 15 с до конца заранее ищет поток следующего трека. */
+    /** Прогрев: через 2 с игры готовим следующий трек (ссылка + 512 КБ), за 15 с до конца ещё и next+1. */
     private fun prefetchNext(e: ExoPlayer, pos: Long) {
-        val d = e.duration
-        if (d == C.TIME_UNSET || d <= 0L || d - pos > 15_000L) return
-        val next = _queue.value.getOrNull(e.nextMediaItemIndex) ?: return
-        if (prefetchedId == next.id) return
-        prefetchedId = next.id
-        val uri = next.streamUri ?: StreamResolver.metaUri(next.id, next.artist, next.title)
-        if (!StreamResolver.isResolveUri(uri)) return
-        scope.launch(Dispatchers.IO) {
-            try {
-                StreamResolver.resolveBlocking(uri)
-            } catch (_: NoStreamException) {
-                WaveEngine.ban(next)
-            } catch (_: Exception) {
-                // сеть моргнула: ExoPlayer попробует сам
+        val q = _queue.value
+        val cur = e.currentMediaItemIndex
+        val nextIdx = e.nextMediaItemIndex // учитывает shuffle
+        val next = q.getOrNull(nextIdx)?.takeIf { nextIdx != cur } ?: return
+        val pair = "${q.getOrNull(cur)?.id}>${next.id}"
+        if (warmKey != null && warmKey != pair) cancelWarm()
+        val app = appCtx ?: return
+        if (pos >= 2_000L && warmKey != pair) {
+            warmKey = pair
+            val uri = next.streamUri ?: StreamResolver.metaUri(next.id, next.artist, next.title)
+            if (StreamResolver.isResolveUri(uri)) warmJob = scope.launch(Dispatchers.IO) {
+                try {
+                    val source = AudioCache.prefetchDataSource(app)
+                    StreamResolver.resolveBlocking(uri)
+                    ensureActive()
+                    val key = StreamResolver.cacheKeyOf(uri)
+                    if (!AudioCache.isOfflineCached(app, key) && !AudioCache.isLruFullyCached(app, key)) {
+                        val spec = DataSpec.Builder().setUri(uri).setKey(key).setLength(WARM_BYTES).build()
+                        val writer = CacheWriter(source, spec, null, null)
+                        warmWriter = writer
+                        ensureActive()
+                        writer.cache()
+                    }
+                } catch (_: NoStreamException) {
+                    WaveEngine.ban(next)
+                } catch (_: Exception) {
+                    // отмена или сеть моргнула: ExoPlayer загрузит сам
+                }
             }
         }
+        val d = e.duration
+        if (d == C.TIME_UNSET || d <= 0L || d - pos > 15_000L) return
+        val afterIdx = if (_shuffleOn.value && shuffle.size == q.size) shuffle.after(nextIdx).firstOrNull() ?: return
+        else (nextIdx + 1) % q.size
+        val after = q.getOrNull(afterIdx)?.takeIf { afterIdx != cur } ?: return
+        if (prefetchedId == after.id) return
+        prefetchedId = after.id
+        val uri = after.streamUri ?: StreamResolver.metaUri(after.id, after.artist, after.title)
+        if (StreamResolver.isResolveUri(uri)) scope.launch(Dispatchers.IO) { runCatching { StreamResolver.resolveBlocking(uri) } }
+    }
+
+    private fun cancelWarm() {
+        warmWriter?.cancel()
+        warmWriter = null
+        warmJob?.cancel()
+        warmJob = null
+        warmKey = null
     }
 
     // ── shuffle ──
@@ -338,6 +377,14 @@ object JarvisAudioPlayer {
     }
 
     /** Что заиграет следующим (для «Далее»). Главный поток. */
+    /** Почему звук прервали извне: звонок/голосовое, другое приложение, выдернутые наушники. */
+    enum class Interruption { NONE, TRANSIENT, LOST, NOISY }
+
+    private val _interruption = MutableStateFlow(Interruption.NONE)
+    val interruption: StateFlow<Interruption> = _interruption.asStateFlow()
+
+    fun clearInterruption() { _interruption.value = Interruption.NONE }
+
     fun upNextIndex(): Int {
         val q = _queue.value
         val e = player
@@ -402,6 +449,34 @@ object JarvisAudioPlayer {
     // ── сеть ──
 
     private var netRetries = 0
+
+    private var stallJob: Job? = null
+    /** Растёт при каждом запуске трека: поздний ответ старого playUri не перебивает новый выбор. */
+    private var playRequest = 0
+
+    /** Буферизация дольше [STALL_MS] при живой сети — ссылка зависла: берём новую с той же позиции. */
+    private fun watchStall(e: ExoPlayer) {
+        stallJob?.cancel()
+        if (e.playbackState != Player.STATE_BUFFERING) return
+        val item = e.currentMediaItem ?: return
+        stallJob = scope.launch {
+            delay(STALL_MS)
+            if (e.playbackState != Player.STATE_BUFFERING || !e.playWhenReady || !isOnline()) return@launch
+            if (e.currentMediaItem?.mediaId != item.mediaId) return@launch
+            val uri = item.localConfiguration?.uri ?: return@launch
+            if (!StreamResolver.isResolveUri(uri)) return@launch
+            val stage = recoveryStage[item.mediaId] ?: 0
+            if (stage >= 2) return@launch
+            if (stage == 0) StreamResolver.forceRefresh(uri) else StreamResolver.forceFallback(uri)
+            recoveryStage[item.mediaId] = stage + 1
+            val idx = e.currentMediaItemIndex
+            val pos = e.currentPosition.coerceAtLeast(0L)
+            e.stop()
+            e.seekTo(idx, pos)
+            e.prepare()
+            e.play()
+        }
+    }
 
     private fun isOnline(): Boolean {
         val cm = appCtx?.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
@@ -515,7 +590,9 @@ object JarvisAudioPlayer {
         }
         // буфер поменьше, чем по умолчанию (50 с): меньше памяти, а с дисковым кэшем перемотка всё равно быстрая
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 40_000, 1_500, 3_000)
+            .setBufferDurationsMs(10_000, 45_000, 500, 1_200)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .setBackBuffer(15_000, true)
             .build()
 
         val renderers = JarvisRenderersFactory(app, spatial, reverb).setEnableDecoderFallback(true)
@@ -643,6 +720,7 @@ object JarvisAudioPlayer {
     fun playUri(ctx: Context, uri: Uri, title: String = "", artist: String = "") {
         val app = ctx.applicationContext
         scope.launch {
+            val request = ++playRequest
             var name = title
             var by = artist
             var duration = 0L
@@ -652,6 +730,7 @@ object JarvisAudioPlayer {
                 if (by.isBlank()) by = meta.artist.orEmpty()
                 duration = meta.durationMs
             }
+            if (request != playRequest) return@launch
             if (name.isBlank()) name = uri.lastPathSegment?.substringBeforeLast('.')?.takeIf { it.isNotBlank() } ?: "Аудиопоток"
             val id = "u:" + uri.toString().hashCode().toUInt().toString(16)
             playTrack(
@@ -704,6 +783,31 @@ object JarvisAudioPlayer {
             e.play()
         }
         syncPlaying()
+    }
+
+    /** Идемпотентные пауза / продолжение (нужны комнатам прослушивания). */
+    fun pause() = withPlayer(null) { e ->
+        e.pause()
+        syncPlaying()
+    }
+
+    fun resume() = withPlayer(null) { e ->
+        val active = e.playWhenReady && e.playbackState != Player.STATE_IDLE && e.playbackState != Player.STATE_ENDED
+        if (!active) togglePlayPause()
+    }
+
+    /** Убирает трек из очереди; играющий сейчас не трогаем. */
+    fun removeFromQueue(id: String) = withPlayer(null) { e ->
+        val q = _queue.value
+        val at = q.indexOfFirst { it.id == id }
+        if (at < 0 || at == _index.value) return@withPlayer
+        val loaded = e.mediaItemCount == q.size
+        _queue.value = q.toMutableList().also { it.removeAt(at) }
+        if (at < _index.value) _index.value = _index.value - 1
+        if (loaded) {
+            e.removeMediaItem(at)
+            pushShuffle(e, regenerate = true)
+        }
     }
 
     /**
@@ -861,10 +965,15 @@ object JarvisAudioPlayer {
 
     private fun startPlayback(e: ExoPlayer, idx: Int) {
         if (idx !in _queue.value.indices) return
+        playRequest++
         ensureLoaded(e, idx)
         bindService()
         _hasStarted.value = true
         _positionMs.value = 0L
+        cancelWarm()
+        // оптимистично: название и обложка меняются сразу, не дожидаясь ExoPlayer
+        _index.value = idx
+        _durationMs.value = _queue.value[idx].durationMs
         if (e.currentMediaItemIndex != idx) e.seekToDefaultPosition(idx) else e.seekTo(0L)
         if (e.playbackState == Player.STATE_IDLE) e.prepare()
         e.play()
@@ -1053,12 +1162,15 @@ object JarvisAudioPlayer {
             val e = player ?: return
             val idx = e.currentMediaItemIndex
             val t = _queue.value.getOrNull(idx) ?: return
+            cancelWarm()
             val repeated = reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
             val prev = lastPlayed
             if (prev != null && prev.id != t.id && !repeated) pushHistory(prev)
             lastPlayed = t
             if (!repeated) trackCountedFor = null
             transitionSeq++
+            netRetries = 0
+            watchStall(e)
             _index.value = idx
             _positionMs.value = 0L
             _durationMs.value = t.durationMs
@@ -1092,6 +1204,7 @@ object JarvisAudioPlayer {
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             syncPlaying()
+            player?.let(::watchStall)
             if (playbackState == Player.STATE_ENDED) closeEffectSession()
             if (playbackState == Player.STATE_READY) {
                 netRetries = 0
@@ -1100,7 +1213,25 @@ object JarvisAudioPlayer {
             }
         }
 
-        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = syncPlaying()
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (playWhenReady) {
+                if (_interruption.value != Interruption.TRANSIENT) clearInterruption()
+            } else if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) {
+                _interruption.value = Interruption.LOST
+            } else if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY) {
+                _interruption.value = Interruption.NOISY
+            }
+            syncPlaying()
+        }
+
+        override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+            if (playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS) {
+                _interruption.value = Interruption.TRANSIENT
+            } else if (_interruption.value == Interruption.TRANSIENT) {
+                clearInterruption()
+            }
+            syncPlaying()
+        }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             syncPlaying()
@@ -1170,6 +1301,44 @@ object JarvisAudioPlayer {
     private fun fmt(ms: Long): String {
         val s = (ms / 1000L).coerceAtLeast(0L)
         return "%d:%02d".format(s / 60L, s % 60L)
+    }
+
+    /** «Найти без цензуры»: сначала ищем, и только при успехе меняем поток. */
+    fun findUncensored(ctx: Context, track: JarvisTrack) {
+        val app = ctx.applicationContext
+        val uri = track.streamUri
+        if (uri == null || !StreamResolver.isResolveUri(uri)) {
+            toastWith(app, "Для этого файла замена недоступна")
+            return
+        }
+        val key = StreamResolver.cacheKeyOf(uri)
+        scope.launch(Dispatchers.Main) {
+            if (withContext(Dispatchers.IO) { AudioCache.isOfflineCached(app, key) }) {
+                toastWith(app, "Сначала удали трек из офлайна")
+                return@launch
+            }
+            toastWith(app, "Ищу версию без цензуры…")
+            val found = withContext(Dispatchers.IO) { runCatching { StreamResolver.findUncensored(uri) }.getOrNull() }
+            if (found == null) {
+                toastWith(app, "Альтернативная версия без цензуры не найдена")
+                return@launch
+            }
+            val e = player
+            val current = e?.currentMediaItem?.localConfiguration?.uri
+                ?.let { StreamResolver.isResolveUri(it) && StreamResolver.cacheKeyOf(it) == key } == true
+            if (e != null && current) {
+                val idx = e.currentMediaItemIndex
+                val resume = e.playWhenReady
+                e.stop()
+                withContext(Dispatchers.IO) { StreamResolver.forceUncensored(uri, found) }
+                e.seekTo(idx, 0L)
+                e.prepare()
+                e.playWhenReady = resume
+            } else {
+                withContext(Dispatchers.IO) { StreamResolver.forceUncensored(uri, found) }
+            }
+            toastWith(app, "Нашёл другую версию")
+        }
     }
 
     private fun toast(msg: String) {

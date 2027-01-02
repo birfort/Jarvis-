@@ -1,5 +1,27 @@
 package com.jarvis.app.ui.catalog
 
+import android.content.Intent
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.QueueMusic
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.unit.Dp
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import com.jarvis.app.music.MusicDb
+import com.jarvis.app.music.imports.TextExport
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -50,31 +72,194 @@ fun LibraryScreen(
     overlayBottomBars: Boolean = true,
     vm: LibraryViewModel = viewModel()
 ) = CatalogHost {
-    val j = J()
-    val tracks by vm.tracks.collectAsStateWithLifecycle()
     val bottomPad = rememberListBottomPadding(overlayBottomBars)
-    val list = tracks
+    var playlists by remember { mutableStateOf<PlaylistStart?>(null) }
+    var opened by remember { mutableStateOf<LibrarySection?>(null) }
+    fun open(s: LibrarySection?) { opened = s; vm.open(s) }
+    // VM переживает уход с вкладки, а opened нет: синхронизируем при входе
+    LaunchedEffect(Unit) { vm.open(null) }
 
-    Column(modifier.fillMaxSize()) {
+    BackHandler(enabled = opened != null) { open(null) }
+
+    Box(modifier.fillMaxSize()) {
+        when (val s = opened) {
+            null -> LibraryHome(vm, bottomPad, onOpen = { open(it) }, onPlaylists = { playlists = it })
+            else -> LibrarySectionScreen(s, vm, bottomPad) { open(null) }
+        }
+    }
+
+    playlists?.let { PlaylistsDialog(it) { playlists = null } }
+}
+
+@Composable
+private fun LibraryHome(
+    vm: LibraryViewModel,
+    bottomPad: Dp,
+    onOpen: (LibrarySection) -> Unit,
+    onPlaylists: (PlaylistStart) -> Unit
+) {
+    val j = J()
+    val count by vm.likedCount.collectAsStateWithLifecycle()
+    val duration by vm.likedTotalDurationMs.collectAsStateWithLifecycle()
+    val covers by vm.likedCovers.collectAsStateWithLifecycle()
+    val recent by vm.recentLiked.collectAsStateWithLifecycle()
+    val downloaded by vm.downloadedCount.collectAsStateWithLifecycle()
+    val bytes by vm.offlineBytes.collectAsStateWithLifecycle()
+    val filtered by vm.tracks.collectAsStateWithLifecycle()
+
+    Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             CText("Библиотека", size = 28.sp, weight = FontWeight.Bold)
             GlassSearchField(vm.filter, "Поиск в библиотеке", { vm.filter = it }, { vm.filter = "" }, {}, Modifier.fillMaxWidth())
-            if (list != null && list.isNotEmpty()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    CText(trackCountText(list.size), size = 14.sp, color = j.muted, modifier = Modifier.weight(1f))
+        }
+        if (vm.filter.isNotBlank()) {
+            TrackListBody(
+                filtered, vm.libraryIds.collectAsStateWithLifecycle().value, vm, bottomPad,
+                "Ничего не нашлось", "Попробуй другое название или артиста."
+            )
+        } else Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottomPad),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            val hero = RoundedCornerShape(22.dp)
+            Column(
+                Modifier.fillMaxWidth().clip(hero)
+                    .glass(hero, dark = true, tint = j.accent.al(0.05f), strength = 0.4f)
+                    .background(Brush.linearGradient(listOf(j.accent.al(0.22f), Color.Transparent)))
+                    .clickable { onOpen(LibrarySection.LIKED) }
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    LikedCover(covers, 84.dp)
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        CText("Любимые треки", size = 20.sp, weight = FontWeight.Bold)
+                        CText(summary(count, duration), size = 13.sp, color = j.muted, maxLines = 2)
+                        if (downloaded > 0) CText(
+                            "Скачано: $downloaded", size = 11.sp, color = OfflineGreen,
+                            modifier = Modifier.clip(RoundedCornerShape(50)).background(OfflineGreen.copy(alpha = 0.14f))
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+                if (count > 0) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     ActionPill("Играть", Icons.Rounded.PlayArrow, filled = true) { vm.playAll(shuffle = false) }
                     ActionPill("Вперемешку", Icons.Rounded.Shuffle, filled = false) { vm.playAll(shuffle = true) }
                 }
             }
+            LibraryRow(
+                Icons.Rounded.DoneAll, OfflineGreen, "Скачанные",
+                "${trackCountText(downloaded)} · ${bytes / (1024L * 1024L)} МБ"
+            ) { onOpen(LibrarySection.OFFLINE) }
+            LibraryRow(Icons.Rounded.QueueMusic, j.accent, "Плейлисты", "Твои подборки") { onPlaylists(PlaylistStart.LIST) }
+            LibraryRow(Icons.Rounded.Download, j.accent, "Импорт плейлиста", "Из других сервисов и текста") { onPlaylists(PlaylistStart.IMPORT) }
+            if (recent.isNotEmpty()) {
+                CText("Недавно добавленные", size = 16.sp, weight = FontWeight.SemiBold)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    recent.forEach { t ->
+                        Column(Modifier.width(104.dp).clip(RoundedCornerShape(12.dp)).clickable { vm.play(t) }) {
+                            CoverBox(t.coverUrl, t.artist, t.title, 104.dp, CoverShape12)
+                            CText(t.title, size = 13.sp)
+                            CText(t.artist, size = 11.sp, color = j.muted)
+                        }
+                    }
+                }
+            }
         }
-        TrackListBody(
-            tracks = list,
-            libraryIds = vm.libraryIds.collectAsStateWithLifecycle().value,
-            actions = vm,
-            bottomPad = bottomPad,
-            emptyTitle = if (vm.filter.isBlank()) "Библиотека пуста" else "Ничего не нашлось",
-            emptySubtitle = if (vm.filter.isBlank()) "Добавляй треки через ⋮ в поиске: они появятся здесь сразу." else "Попробуй другое название или артиста."
-        )
+    }
+}
+
+@Composable
+private fun LibrarySectionScreen(section: LibrarySection, vm: LibraryViewModel, bottomPad: Dp, onBack: () -> Unit) {
+    val j = J()
+    val likedSection = section == LibrarySection.LIKED
+    val likedTracks by vm.tracks.collectAsStateWithLifecycle()
+    val offline by vm.offlineTracks.collectAsStateWithLifecycle()
+    val count by (if (likedSection) vm.likedCount else vm.downloadedCount).collectAsStateWithLifecycle()
+    val duration by (if (likedSection) vm.likedTotalDurationMs else vm.offlineTotalDurationMs).collectAsStateWithLifecycle()
+    val covers by vm.likedCovers.collectAsStateWithLifecycle()
+    val app = LocalContext.current.applicationContext
+
+    TrackListBody(
+        if (likedSection) likedTracks else offline,
+        vm.libraryIds.collectAsStateWithLifecycle().value, vm, bottomPad,
+        if (vm.filter.isNotBlank()) "Ничего не нашлось" else "Пока пусто",
+        if (likedSection) "Лайкай треки, и они появятся здесь." else "Скачай трек, и он будет играть без сети."
+    ) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            CText("←", size = 28.sp, modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onBack).padding(horizontal = 10.dp, vertical = 4.dp))
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (likedSection) LikedCover(covers, 160.dp)
+                else Box(
+                    Modifier.size(160.dp).clip(RoundedCornerShape(14.dp)).background(OfflineGreen.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) { Icon(Icons.Rounded.DoneAll, null, tint = OfflineGreen, modifier = Modifier.size(64.dp)) }
+                CText(if (likedSection) "Любимые треки" else "Скачанные", size = 22.sp, weight = FontWeight.Bold)
+                CText(summary(count, duration), size = 13.sp, color = j.muted)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ActionPill("Играть", Icons.Rounded.PlayArrow, filled = true) {
+                        if (likedSection) vm.playAll(false) else vm.playOfflineAll(false)
+                    }
+                    ActionPill("Вперемешку", Icons.Rounded.Shuffle, filled = false) {
+                        if (likedSection) vm.playAll(true) else vm.playOfflineAll(true)
+                    }
+                }
+            }
+            if (likedSection) ExportActions("Мои лайки") {
+                withContext(Dispatchers.IO) {
+                    MusicDb.get(app).music().libraryNow().sortedByDescending { it.addedAt }
+                        .map { it.toMusicTrack() }.map { it.artist to it.title }
+                }
+            }
+            GlassSearchField(vm.filter, "Поиск в разделе", { vm.filter = it }, { vm.filter = "" }, {}, Modifier.fillMaxWidth())
+        }
+    }
+}
+
+private val OfflineGreen = Color(0xFF22C55E)
+
+private fun summary(count: Int, ms: Long): String {
+    val min = ms / 60_000L
+    val time = when {
+        min <= 0L -> ""
+        min < 60L -> " · ~$min мин"
+        else -> " · ${min / 60} ч ${min % 60} мин"
+    }
+    return trackCountText(count) + time
+}
+
+@Composable
+private fun LikedCover(covers: List<String>, size: Dp) {
+    val j = J()
+    Box(Modifier.size(size).clip(RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
+        if (covers.size >= 4) Column {
+            covers.take(4).chunked(2).forEach { pair ->
+                Row { pair.forEach { CoverBox(it, "", "", size / 2, RectangleShape, trackFallback = false) } }
+            }
+        } else Box(
+            Modifier.fillMaxSize().background(Brush.linearGradient(listOf(j.accent, j.accent.al(0.35f)))),
+            contentAlignment = Alignment.Center
+        ) { Icon(Icons.Rounded.Favorite, null, tint = Color.White, modifier = Modifier.size(size * 0.45f)) }
+    }
+}
+
+@Composable
+private fun LibraryRow(icon: ImageVector, tint: Color, title: String, subtitle: String, onClick: () -> Unit) {
+    val j = J()
+    val shape = RoundedCornerShape(18.dp)
+    Row(
+        Modifier.fillMaxWidth().clip(shape).glass(shape, dark = true, tint = tint.copy(alpha = 0.05f), strength = 0.35f)
+            .clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, null, tint = tint, modifier = Modifier.size(26.dp))
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            CText(title, size = 16.sp, weight = FontWeight.SemiBold)
+            CText(subtitle, size = 12.sp, color = j.muted)
+        }
     }
 }
 
@@ -144,9 +329,11 @@ private fun TrackListBody(
     actions: TrackActions,
     bottomPad: androidx.compose.ui.unit.Dp,
     emptyTitle: String,
-    emptySubtitle: String
+    emptySubtitle: String,
+    header: (@Composable () -> Unit)? = null
 ) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottomPad)) {
+        if (header != null) item(key = "header") { header() }
         when {
             tracks == null -> items(6, key = { "sk$it" }, contentType = { "skeleton" }) { SkeletonRow() }
             tracks.isEmpty() -> item(key = "empty") { EmptyState(emptyTitle, emptySubtitle) }
@@ -194,4 +381,41 @@ private fun trackCountText(n: Int): String {
         else -> "треков"
     }
     return "$n $word"
+}
+
+/** «Поделиться списком» и «Сохранить .txt» (SAF). Треки читаются только по нажатию. */
+@Composable
+internal fun ExportActions(name: String, tracks: suspend () -> List<Pair<String, String>>) {
+    val app = LocalContext.current.applicationContext
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    fun toast(text: String) = Toast.makeText(app, text, Toast.LENGTH_SHORT).show()
+
+    val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri != null) scope.launch {
+            val ok = runCatching {
+                val body = TextExport.text(tracks())
+                check(body.isNotEmpty())
+                withContext(Dispatchers.IO) {
+                    app.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                }
+            }.isSuccess
+            toast(if (ok) "Список сохранён" else "Не удалось сохранить")
+        }
+    }
+
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        FilterPill("Поделиться списком", false) {
+            scope.launch {
+                val body = runCatching { TextExport.text(tracks()) }.getOrDefault("")
+                if (body.isEmpty()) return@launch toast("Список пуст")
+                val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, body)
+                runCatching { ctx.startActivity(Intent.createChooser(send, name)) }.onFailure { toast("Не удалось поделиться") }
+            }
+        }
+        FilterPill("Сохранить .txt", false) {
+            val file = name.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().take(60).ifEmpty { "playlist" }
+            saver.launch("$file.txt")
+        }
+    }
 }

@@ -1,5 +1,9 @@
 package com.jarvis.app.ui.dotify
 
+import kotlin.math.sin
+import kotlin.math.PI
+import android.os.Looper
+import android.os.Handler
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -85,9 +89,9 @@ data class SoundSettings(
  * Плеер-источник (Spotify и т.п.) играет в своём процессе, поэтому сессии берём из широковещательных
  * ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION, которые плееры рассылают; плюс глобальный микс (сессия 0),
  * если не активен встроенный плеер.
- * Для режимов 8D и 16D (внешние плееры) выставляется СТАТИЧНЫЙ объём один раз: Virtualizer (450 / 650)
- * и LoudnessEnhancer (+350 / +500 mB). Никаких фоновых циклов и модуляции системных эффектов —
- * частые вызовы setBandLevel/setStrength рвут буфер и дают щелчки.
+ * Для режимов 8D и 16D (внешние плееры) сила Virtualizer плавно качается по синусоиде вокруг 450 / 650
+ * мелкими шагами; LoudnessEnhancer (+350 / +500 mB) постоянный, поэтому громкость не проседает.
+ * Эквалайзер в цикле не трогается. Virtualizer меняет ширину сцены, а не панораму: настоящее вращение — только во встроенном плеере.
  * Встроенный плеер (ignoredSessionId) пропускается: там скорость/тон идут через PlaybackParameters,
  * панорама — через Spatial8dAudioProcessor, реверб — через ReverbAudioProcessor (см. JarvisAudioFx.kt).
  */
@@ -281,6 +285,33 @@ object AudioFxEngine {
         }
     }
 
+    private const val SPIN_STEP_MS = 80L
+    private val spinHandler = Handler(Looper.getMainLooper())
+    private var spinPhase = 0.0
+    private var spinning = false
+
+    private fun virtStrength(s: SoundSettings): Short =
+        ((if (s.space == 1) 450 else 650) + (200 * sin(spinPhase)).toInt()).coerceIn(0, 1000).toShort()
+
+    private val spinTick = object : Runnable {
+        override fun run() {
+            synchronized(lock) {
+                val s = current
+                if (s.space == 0 || chains.values.none { it.virt != null }) {
+                    spinning = false
+                    return
+                }
+                val hz = if (s.spin > 0f) s.spin else if (s.space == 2) 0.38f else 0.16f
+                spinPhase = (spinPhase + 2 * PI * hz * SPIN_STEP_MS / 1000.0) % (2 * PI)
+                val strength = virtStrength(s)
+                chains.values.forEach { c ->
+                    try { c.virt?.let { if (it.strengthSupported) it.setStrength(strength) } } catch (_: Exception) {}
+                }
+            }
+            spinHandler.postDelayed(this, SPIN_STEP_MS)
+        }
+    }
+
     private fun applyInternal() {
         val s = current
         var ok = 0
@@ -333,7 +364,7 @@ object AudioFxEngine {
                             if (v.strengthSupported) v.setStrength(0)
                             v.enabled = false
                         } else {
-                            if (v.strengthSupported) v.setStrength(if (s.space == 1) 450 else 650)
+                            if (v.strengthSupported) v.setStrength(virtStrength(s))
                             v.enabled = true
                         }
                         worked = true
@@ -360,6 +391,13 @@ object AudioFxEngine {
                 } catch (_: Exception) {}
                 if (worked && id != 0) ok++
                 if (worked && id == 0 && sessions.isEmpty()) ok++
+            }
+        }
+        synchronized(lock) {
+            if (s.space != 0 && !spinning && chains.values.any { it.virt != null }) {
+                spinning = true
+                spinPhase = 0.0
+                spinHandler.postDelayed(spinTick, SPIN_STEP_MS)
             }
         }
         lastAppliedSessionsOk = ok

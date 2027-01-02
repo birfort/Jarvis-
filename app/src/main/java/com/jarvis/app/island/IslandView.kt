@@ -849,7 +849,8 @@ class IslandView(ctx: Context, private val host: IslandHost) : View(ctx) {
             if (ly == null) {
                 return if (MediaIslandController.videoSubRu.isNotEmpty()) dp(168f + extra + 50f) else dp(168f + extra)
             }
-            val g = lyricGeo(ly, ly.activeIndex(MediaIslandController.lyricPosition()), w - 2 * dp(16f))
+            val pos = MediaIslandController.lyricPosition()
+            val g = lyricGeo(ly, ly.activeIndex(pos), w - 2 * dp(16f), ly.gapAt(pos, MediaIslandController.durationMs) != null)
             return dp(190f + extra) + g.height + dp(6f)
         }
         var h = dp(16f) + dp(44f)
@@ -2245,9 +2246,10 @@ class IslandView(ctx: Context, private val host: IslandHost) : View(ctx) {
         else -> 12f
     }
 
-    private fun lyricGeo(ly: Lyrics, idx: Int, textW: Float): LyGeo {
-        val act = if (idx >= 0) ly.lines[idx].text else ""
-        val key = idx.toString() + "|" + textW.toInt() + "|" + lyricMode + "|" + act.hashCode()
+    private fun lyricGeo(ly: Lyrics, idx: Int, textW: Float, gap: Boolean): LyGeo {
+        // на проигрыше вместо активной строки — нота, а спетая строка уходит наверх
+        val act = if (idx >= 0 && !gap) ly.lines[idx].text else ""
+        val key = idx.toString() + "|" + textW.toInt() + "|" + lyricMode + "|" + gap + "|" + act.hashCode()
         if (key == lyGeo.key) return lyGeo
         val full = lyricMode == "full"
         val size = dp(activeSizeDp(act.length))
@@ -2257,8 +2259,8 @@ class IslandView(ctx: Context, private val host: IslandHost) : View(ctx) {
             if (i in ly.lines.indices && ly.lines[i].text.isNotBlank()) layoutOf(ly.lines[i].text, lyricPrevP, textW, lines, true) else null
         val g = lyGeo
         g.key = key
-        g.prev2 = if (full) dim(idx - 2, 1) else null
-        g.prev = dim(idx - 1, 1)
+        g.prev2 = if (full) dim(if (gap) idx - 1 else idx - 2, 1) else null
+        g.prev = dim(if (gap) idx else idx - 1, 1)
         // активная строка переносится целиком, без многоточия
         g.dimAct = if (act.isNotEmpty()) layoutOf(act, dimTP, textW, 2, true) else null
         g.litAct = if (act.isNotEmpty()) layoutOf(act, litTP, textW, 2, true) else null
@@ -2278,7 +2280,8 @@ class IslandView(ctx: Context, private val host: IslandHost) : View(ctx) {
     /** Предыдущая и следующая строки тусклые (до 2 строк), активная с побуквенной заливкой. Возвращает высоту блока. */
     private fun drawLyrics(c: Canvas, ly: Lyrics, W: Float, top: Float, pad: Float, pos: Long): Float {
         val idx = ly.activeIndex(pos)
-        val g = lyricGeo(ly, idx, W - 2 * pad)
+        val gap = ly.gapAt(pos, MediaIslandController.durationMs)
+        val g = lyricGeo(ly, idx, W - 2 * pad, gap != null)
         var y = top
         bandN = 0
         fun band(l: StaticLayout, yy: Float, lineIdx: Int) {
@@ -2300,8 +2303,8 @@ class IslandView(ctx: Context, private val host: IslandHost) : View(ctx) {
             c.restoreToCount(s0)
             y += l.height + gapAfter
         }
-        put(g.prev2, dp(2f), idx - 2)
-        put(g.prev, dp(4f), idx - 1)
+        put(g.prev2, dp(2f), if (gap != null) idx - 1 else idx - 2)
+        put(g.prev, dp(4f), if (gap != null) idx else idx - 1)
         val dim = g.dimAct
         val lit = g.litAct
         if (dim == null || lit == null) {
@@ -2309,6 +2312,16 @@ class IslandView(ctx: Context, private val host: IslandHost) : View(ctx) {
             glyphP.textSize = dp(19f)
             glyphP.color = DIM
             c.drawText("\u266A", pad, y + dp(18f), glyphP)
+            if (gap != null) {
+                // нота заливается снизу вверх по мере паузы, как в плеере
+                val span = (gap.gapEndMs - gap.gapStartMs).coerceAtLeast(1L)
+                val progress = ((pos - gap.gapStartMs).toFloat() / span).coerceIn(0f, 1f)
+                val save = c.save()
+                c.clipRect(pad, y + dp(22f) * (1f - progress), pad + dp(24f), y + dp(22f))
+                glyphP.color = accent
+                c.drawText("\u266A", pad, y + dp(18f), glyphP)
+                c.restoreToCount(save)
+            }
             glyphP.textAlign = Paint.Align.CENTER
             y += dp(22f)
         } else {
@@ -2317,7 +2330,7 @@ class IslandView(ctx: Context, private val host: IslandHost) : View(ctx) {
             c.translate(pad, y)
             dim.draw(c)
             // плавная заливка по тайму строки: не дёргается от ударных общего микса
-            val litChars = ly.litChars(idx, pos)
+            val litChars = ly.litChars(idx, pos, ly.fillEndMs(idx, MediaIslandController.durationMs))
             for (i in 0 until lit.lineCount) {
                 val ls = lit.getLineStart(i)
                 val le = lit.getLineEnd(i)

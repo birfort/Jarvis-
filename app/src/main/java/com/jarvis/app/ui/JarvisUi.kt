@@ -1,4 +1,9 @@
 package com.jarvis.app.ui
+import androidx.compose.material3.ScaffoldDefaults
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.exclude
+import androidx.compose.foundation.layout.WindowInsets
 import com.jarvis.app.cloud.UNLIMITED
 import androidx.compose.ui.draw.alpha
 import com.jarvis.app.ui.WeatherLayer
@@ -16,7 +21,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -106,9 +110,7 @@ import com.jarvis.app.model.Tab
 import com.jarvis.app.cloud.currentTier
 import com.jarvis.app.ui.dotify.DotifyNowPlayingSheet
 import com.jarvis.app.ui.dotify.DynamicIslandMusicOverlay
-import com.jarvis.app.ui.dotify.FameCipherEngine
 import com.jarvis.app.ui.dotify.GlassCard
-import com.jarvis.app.ui.dotify.GlassMiniPlayerPill
 import androidx.compose.ui.zIndex
 import com.jarvis.app.ui.profile.BoundBirfortMiniPlayer
 import com.jarvis.app.ui.profile.EditProfileScreen
@@ -121,7 +123,6 @@ import com.jarvis.app.ui.dotify.performGesture
 import com.jarvis.app.ui.dotify.LiveGlassBackground
 import com.jarvis.app.ui.dotify.MiniTransport
 import com.jarvis.app.ui.dotify.SystemMediaBridge
-import com.jarvis.app.ui.dotify.TasteStatsTracker
 import com.jarvis.app.ui.dotify.ThemeController
 import com.jarvis.app.ui.theme.J
 import com.jarvis.app.ui.theme.JarvisTheme
@@ -204,6 +205,7 @@ fun JarvisRoot(vm: JarvisViewModel) {
     }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeController) {
     val fxCtx = LocalContext.current
@@ -336,12 +338,17 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
             ProfileBackdropLayer(Modifier.fillMaxSize())
             VibeLayer(false, Modifier.fillMaxSize())
             WeatherLayer(false, Modifier.fillMaxSize())
+            val keyboardOpen = WindowInsets.isImeVisible
             Scaffold(
                 modifier = Modifier.fillMaxSize().imePadding(),
+                // при открытой клавиатуре отступ под навбар уже входит в imePadding
+                contentWindowInsets = if (keyboardOpen) ScaffoldDefaults.contentWindowInsets.exclude(WindowInsets.navigationBars)
+                    else ScaffoldDefaults.contentWindowInsets,
                 containerColor = Color.Transparent,
                 bottomBar = {
                     Column {
                         state.undo?.let { UndoBar(it.description, it.secondsLeft, vm::cancelUndo) }
+                        if (!keyboardOpen) {
                         BoundBirfortMiniPlayer(
                             media = nowPlaying,
                             bridge = if (builtInOwnsUi) null else mediaBridge,
@@ -357,6 +364,7 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
                                 DOCK_PROFILE -> { DockNav.cloudSection = "profile"; vm.selectTab(Tab.CLOUD) }
                                 else -> { DockNav.cloudSection = "music"; vm.selectTab(Tab.CLOUD) }
                             }
+                        }
                         }
                     }
                 }
@@ -381,6 +389,8 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
                         if (firstScreen.value) firstScreen.value = false
                         else Vibe.glitchAt = android.os.SystemClock.uptimeMillis()
                     }
+                    // держит rememberSaveable (скролл, подвкладки) каждой вкладки, пока экран не на виду
+                    val tabStates = rememberSaveableStateHolder()
                     AnimatedContent(
                         targetState = screenKey,
                         modifier = Modifier.weight(1f),
@@ -392,6 +402,7 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
                         label = "dockScreen"
                     ) { key ->
                         val m = Modifier.fillMaxSize()
+                        tabStates.SaveableStateProvider(key) {
                         when {
                             key == DOCK_STUDIO * 10 -> ChatScreen(state, vm, m)
                             key == DOCK_MARKET * 10 -> CloudScreen(m, "market", theme, onOpenPlayer = openPlayer, bridge = mediaBridge)
@@ -404,6 +415,7 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
                                 Tab.SETTINGS -> SettingsScreen(state, vm, m)
                                 else -> HomeScreen(state, vm, m, theme)
                             }
+                        }
                         }
                     }
                 }
@@ -442,6 +454,18 @@ private fun MainShell(state: UiState, vm: JarvisViewModel, theme: ThemeControlle
 
             SiteHub.html?.let { h -> SitePreview(h) { SiteHub.html = null } }
             UpdateHost()
+
+            // парные комнаты: шторка и уведомление хоста (док-бар не меняется)
+            com.jarvis.app.ui.listen.ListeningRoomHost(
+                accent = accent,
+                onBrowse = { section ->
+                    showNowPlaying = false
+                    DockNav.cloudSection = "music"; DockNav.musicSection = section; vm.selectTab(Tab.CLOUD)
+                },
+                onUpgrade = { showNowPlaying = false; DockNav.cloudSection = "profile"; vm.selectTab(Tab.CLOUD) }
+            )
+
+            com.jarvis.app.share.IncomingShareHost()
 
             // Плашка «функция доступна с тарифа CORE / APEX»: открывается из любого экрана через TierGate.
             TierUpsellHost(
@@ -838,6 +862,7 @@ private fun HomeScreen(state: UiState, vm: JarvisViewModel, modifier: Modifier, 
     val preset by theme.currentPreset.collectAsState()
     val accent = preset.accent
     val list = rememberLazyListState()
+    var commandField by rememberSyncedField(state.input) { vm.state.value.input }
     LaunchedEffect(state.feed.size) {
         if (state.feed.isNotEmpty()) list.animateScrollToItem(state.feed.lastIndex)
     }
@@ -944,7 +969,7 @@ private fun HomeScreen(state: UiState, vm: JarvisViewModel, modifier: Modifier, 
                     }
                 } else {
                     LazyColumn(state = list, modifier = Modifier.weight(1f).padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(state.feed, key = { it.id }) { FeedCard(it) }
+                        items(state.feed, key = { it.id }, contentType = { "feed" }) { FeedCard(it) }
                     }
                 }
             }
@@ -960,8 +985,8 @@ private fun HomeScreen(state: UiState, vm: JarvisViewModel, modifier: Modifier, 
             verticalAlignment = Alignment.CenterVertically
         ) {
             OutlinedTextField(
-                value = state.input,
-                onValueChange = vm::setInput,
+                value = commandField,
+                onValueChange = { commandField = it; vm.setInput(it.text) },
                 modifier = Modifier.weight(1f),
                 placeholder = { Text(stringResource(R.string.input_hint), color = Color.White.copy(alpha = 0.45f)) },
                 colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
@@ -999,7 +1024,7 @@ private fun TasksScreen(state: UiState, vm: JarvisViewModel, modifier: Modifier,
         if (state.tasks.isEmpty()) {
             item { Text("Экранных задач нет. Простые команды сюда не встают — они выполняются сразу.", color = Color.White.copy(alpha = 0.55f), fontSize = 13.sp) }
         }
-        items(state.tasks, contentType = { "task" }) { task ->
+        items(state.tasks, key = { "task:${it.id}" }, contentType = { "task" }) { task ->
             GlassCard(theme, Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(task.title, color = Color.White, fontWeight = FontWeight.SemiBold)
@@ -1074,6 +1099,7 @@ private fun SystemScreen(state: UiState, vm: JarvisViewModel, modifier: Modifier
 
 @Composable
 private fun NotesScreen(state: UiState, vm: JarvisViewModel, modifier: Modifier, theme: ThemeController) {
+    var noteField by rememberSyncedField(state.noteDraft) { vm.state.value.noteDraft }
     val preset by theme.currentPreset.collectAsState()
     val accent = preset.accent
     Column(modifier.padding(16.dp)) {
@@ -1083,8 +1109,8 @@ private fun NotesScreen(state: UiState, vm: JarvisViewModel, modifier: Modifier,
         GlassCard(theme, Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
-                    value = state.noteDraft,
-                    onValueChange = vm::setNoteDraft,
+                    value = noteField,
+                    onValueChange = { noteField = it; vm.setNoteDraft(it.text) },
                     modifier = Modifier.fillMaxWidth(),
                     placeholder = { Text("Текст заметки", color = Color.White.copy(alpha = 0.45f)) },
                     colors = fieldColors()
@@ -1103,7 +1129,7 @@ private fun NotesScreen(state: UiState, vm: JarvisViewModel, modifier: Modifier,
             }
         }
         LazyColumn(Modifier.weight(1f).padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(state.notes, contentType = { "note" }) { note ->
+            items(state.notes, key = { it.id }, contentType = { "note" }) { note ->
                 GlassCard(theme, Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp)) {
                         Text(note.text, color = Color.White)

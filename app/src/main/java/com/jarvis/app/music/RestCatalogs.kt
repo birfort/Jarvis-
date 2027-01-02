@@ -351,3 +351,33 @@ internal class VkCatalog(private val config: MusicConfig) : MusicCatalog {
         )
     }
 }
+
+// ============================================================================
+// AUDIUS: открытый API без ключа, полные потоки.
+// ============================================================================
+internal class AudiusCatalog : MusicCatalog {
+    override val source = MusicSource.AUDIUS
+
+    override suspend fun search(query: String, limit: Int): CatalogResult = withContext(Dispatchers.IO) {
+        val url = "https://api.audius.co/v1/tracks/search?query=${CatalogHttp.enc(query)}&limit=$limit&app_name=BirfortPlayer"
+        val found = CatalogHttp.getJson(url).optJSONArray("data").mapObjects { o ->
+            val id = o.str("id")
+            val title = o.str("title")
+            if (id.isEmpty() || title.isEmpty() || !o.optBoolean("is_streamable", true)) return@mapObjects null
+            val art = o.optJSONObject("artwork")
+            MusicTrack(
+                source = source,
+                externalId = id,
+                title = title,
+                artist = o.optJSONObject("user")?.str("name").orEmpty(),
+                coverUrl = art?.let { it.str("480x480").ifEmpty { it.str("150x150") } }?.ifEmpty { null },
+                durationMs = o.optLong("duration", 0L) * 1000L
+            )
+        }
+        CatalogResult(tracks = found.take(limit))
+    }
+
+    companion object {
+        fun streamUrl(id: String) = "https://api.audius.co/v1/tracks/$id/stream?app_name=BirfortPlayer"
+    }
+}

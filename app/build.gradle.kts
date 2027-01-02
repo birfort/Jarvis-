@@ -126,7 +126,7 @@ dependencies {
     // common / datasource / database приходят транзитивно через exoplayer; media3-ui не используется
     implementation("androidx.media3:media3-datasource-okhttp:1.5.1")
     // полные треки: поиск и потоки (JitPack, репозиторий в settings.gradle.kts)
-    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.26.5")
+    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.2")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.0.4")
     // v10: облачный менеджер (supabase-kt 3.x: пакет io.github.jan.supabase) + @Serializable-модели
     implementation(platform("io.github.jan-tennert.supabase:bom:3.0.3"))

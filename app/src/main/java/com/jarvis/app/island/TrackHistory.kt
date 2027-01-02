@@ -21,11 +21,16 @@ object TrackHistory {
 
     fun all(ctx: Context): List<Entry> = try {
         val arr = JSONArray(sp(ctx).getString("list", "[]") ?: "[]")
-        List(arr.length()) {
-            val o = arr.getJSONObject(it)
-            Entry(o.optLong("t"), o.optString("title"), o.optString("artist"), o.optString("link"))
+        (0 until arr.length()).mapNotNull {
+            val o = arr.optJSONObject(it)
+            val title = o?.optString("title").orEmpty()
+            if (o == null || title.isBlank()) {
+                android.util.Log.w("TrackHistory", "битая запись #$it пропущена")
+                null
+            } else Entry(o.optLong("t"), title, o.optString("artist"), o.optString("link"))
         }
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+        android.util.Log.e("TrackHistory", "история не читается", e)
         emptyList()
     }
 

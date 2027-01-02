@@ -3,11 +3,9 @@ package com.jarvis.app.island
 import android.app.Notification
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.os.BatteryManager
 import android.provider.Settings
 import android.service.notification.StatusBarNotification
-import com.jarvis.app.JarvisApp
 import java.util.Calendar
 import kotlin.math.abs
 

@@ -1,5 +1,7 @@
 package com.jarvis.app.ui.lyrics
 
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.draw.drawWithCache
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -623,6 +625,45 @@ private class LayoutHolder {
     var frontX = 0f
     var wordIdx = -1
     var wordRect: Rect? = null
+
+    // кисти создаются один раз и переиспользуются: прозрачность — через alpha, положение — через translate
+    private var haloKey: TextLayoutResult? = null
+    private var haloColor = Color.Unspecified
+    private var halos: Array<Brush?> = emptyArray()
+    private var haloNeon = false
+    private var frontColor = Color.Unspecified
+    private var frontRadius = 0f
+    private var frontBrush: Brush? = null
+    private var maskSoft = 0f
+    private var maskBrush: Brush? = null
+
+    fun halo(layout: TextLayoutResult, line: Int, neon: Boolean, color: Color, center: Offset, radius: Float): Brush {
+        if (haloKey !== layout || haloColor != color || haloNeon != neon) {
+            haloNeon = neon
+            haloKey = layout
+            haloColor = color
+            halos = arrayOfNulls(layout.lineCount)
+        }
+        return halos[line] ?: Brush.radialGradient(0f to color, 1f to Color.Transparent, center = center, radius = radius)
+            .also { halos[line] = it }
+    }
+
+    fun front(color: Color, radius: Float): Brush {
+        if (frontColor != color || frontRadius != radius) {
+            frontColor = color
+            frontRadius = radius
+            frontBrush = Brush.radialGradient(0f to color, 1f to Color.Transparent, center = Offset.Zero, radius = radius)
+        }
+        return frontBrush!!
+    }
+
+    fun mask(soft: Float): Brush {
+        if (maskSoft != soft) {
+            maskSoft = soft
+            maskBrush = Brush.horizontalGradient(listOf(Color.Black, Color.Transparent), startX = 0f, endX = soft)
+        }
+        return maskBrush!!
+    }
 }
 
 /** Положение «фронта» заливки: визуальная строка и X внутри неё. */
@@ -770,14 +811,10 @@ private fun DotifyLyricRow(
                             val c = Offset(cx, cy)
                             scale(scaleX = rx / ry, scaleY = 1f, pivot = c) {
                                 drawCircle(
-                                    brush = Brush.radialGradient(
-                                        0f to c1.copy(alpha = wideA),
-                                        1f to Color.Transparent,
-                                        center = c,
-                                        radius = ry
-                                    ),
+                                    brush = holder.halo(layout, ln, neon, c1, c, ry),
                                     radius = ry,
-                                    center = c
+                                    center = c,
+                                    alpha = wideA
                                 )
                             }
                         }
@@ -789,17 +826,9 @@ private fun DotifyLyricRow(
                                 val ln = holder.frontLine.coerceIn(0, layout.lineCount - 1)
                                 val cy = (layout.getLineTop(ln) + layout.getLineBottom(ln)) / 2f
                                 val rr = (layout.getLineBottom(ln) - layout.getLineTop(ln)) * 1.25f
-                                val c = Offset(holder.frontX, cy)
-                                drawCircle(
-                                    brush = Brush.radialGradient(
-                                        0f to c2.copy(alpha = 0.50f * f),
-                                        1f to Color.Transparent,
-                                        center = c,
-                                        radius = rr
-                                    ),
-                                    radius = rr,
-                                    center = c
-                                )
+                                translate(holder.frontX, cy) {
+                                    drawCircle(brush = holder.front(c2, rr), radius = rr, center = Offset.Zero, alpha = 0.50f * f)
+                                }
                             }
                         }
                     }
@@ -904,16 +933,16 @@ private fun DotifyLyricRow(
                                         val bottom = if (ln == lastLine) size.height + 4000f else layout.getLineBottom(ln)
                                         if (ln == holder.frontLine) {
                                             val x = holder.frontX
-                                            drawRect(
-                                                brush = Brush.horizontalGradient(
-                                                    colors = listOf(Color.Black, Color.Transparent),
-                                                    startX = x - soft * 0.4f,
-                                                    endX = x + soft * 0.6f
-                                                ),
-                                                topLeft = Offset(-4000f, top),
-                                                size = Size(bigW, bottom - top),
-                                                blendMode = BlendMode.DstIn
-                                            )
+                                            // кисть лежит в [0, soft]; сдвигаем её к фронту, края прямоугольника компенсируем
+                                            val shift = holder.frontX - soft * 0.4f
+                                            translate(left = shift) {
+                                                drawRect(
+                                                    brush = holder.mask(soft),
+                                                    topLeft = Offset(-4000f - shift, top),
+                                                    size = Size(bigW, bottom - top),
+                                                    blendMode = BlendMode.DstIn
+                                                )
+                                            }
                                         } else {
                                             drawRect(
                                                 color = Color.Transparent,
@@ -1039,15 +1068,16 @@ private fun GraphicsLayerScope.applyParallax(
 
 private fun Modifier.drawVerticalEdgeFade(): Modifier = this
     .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-    .drawWithContent {
-        drawContent()
-        drawRect(
-            brush = Brush.verticalGradient(
-                0.0f to Color.Transparent,
-                0.08f to Color.Black,
-                0.90f to Color.Black,
-                1.0f to Color.Transparent
-            ),
-            blendMode = BlendMode.DstIn
+    .drawWithCache {
+        val brush = Brush.verticalGradient(
+            0.0f to Color.Transparent,
+            0.08f to Color.Black,
+            0.90f to Color.Black,
+            1.0f to Color.Transparent,
+            endY = size.height
         )
+        onDrawWithContent {
+            drawContent()
+            drawRect(brush = brush, blendMode = BlendMode.DstIn)
+        }
     }
