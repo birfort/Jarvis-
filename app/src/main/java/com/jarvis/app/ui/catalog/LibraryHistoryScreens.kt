@@ -110,18 +110,6 @@ private fun LibraryHome(
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             CText("Библиотека", size = 28.sp, weight = FontWeight.Bold)
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                FilterPill("Плейлисты", false) { playlists = PlaylistStart.LIST }
-                FilterPill("Импорт плейлиста", false) { playlists = PlaylistStart.IMPORT }
-            }
-            val app = androidx.compose.ui.platform.LocalContext.current.applicationContext
-            // всегда вся библиотека, а не результат поиска
-            ExportActions("Мои лайки") {
-                withContext(Dispatchers.IO) {
-                    MusicDb.get(app).music().libraryNow().sortedByDescending { it.addedAt }
-                        .map { it.toMusicTrack() }.map { it.artist to it.title }
-                }
-            }
             GlassSearchField(vm.filter, "Поиск в библиотеке", { vm.filter = it }, { vm.filter = "" }, {}, Modifier.fillMaxWidth())
         }
         if (vm.filter.isNotBlank()) {
@@ -273,8 +261,6 @@ private fun LibraryRow(icon: ImageVector, tint: Color, title: String, subtitle: 
             CText(subtitle, size = 12.sp, color = j.muted)
         }
     }
-
-    playlists?.let { PlaylistsDialog(it) { playlists = null } }
 }
 
 // ───────────────────────── История ─────────────────────────
